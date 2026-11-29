@@ -586,6 +586,19 @@ export class SkillFlowApp {
     if (existingSource) {
       const sourceLock = state.lockFile.sources[BUILT_IN_SKILL_SOURCE_ID];
       if (sourceLock && await pathExists(sourceLock.localPath)) {
+        if (await this.builtInSourceNeedsRefresh(resolved.path, sourceLock.localPath)) {
+          const refreshed = await this.sourceLifecycle.updateSources([BUILT_IN_SKILL_SOURCE_ID]);
+          if (!refreshed.ok) {
+            return ok({ sourceIds: [] }, [
+              ...refreshed.warnings,
+              ...refreshed.errors.map((error) => ({
+                code: "BUILT_IN_SKILL_SOURCE_UPDATE_FAILED",
+                message: error.message,
+              })),
+            ]);
+          }
+          return ok({ sourceIds: [] }, refreshed.warnings);
+        }
         return ok({ sourceIds: [] });
       }
       return ok({ sourceIds: [] }, [{
@@ -614,6 +627,21 @@ export class SkillFlowApp {
     }
 
     return ok({ sourceIds: [BUILT_IN_SKILL_SOURCE_ID] }, added.warnings);
+  }
+
+  private async builtInSourceNeedsRefresh(
+    packagedPath: string,
+    checkoutPath: string,
+  ): Promise<boolean> {
+    try {
+      const [packagedHash, checkoutHash] = await Promise.all([
+        hashDirectory(packagedPath, { symlinkPolicy: "preserve-safe" }),
+        hashDirectory(checkoutPath, { symlinkPolicy: "preserve-safe" }),
+      ]);
+      return packagedHash !== checkoutHash;
+    } catch {
+      return true;
+    }
   }
 
   private async resolveBuiltInSkillFlowPath(): Promise<{ path?: string; explicit: boolean }> {

@@ -71,6 +71,12 @@ describe.sequential("npm package", () => {
     await expect(
       fs.stat(path.join(packedPackageRoot, "skills", "skill-flow", "SKILL.md")),
     ).resolves.toBeTruthy();
+    await expect(
+      fs.stat(path.join(packedPackageRoot, "skills", "skill-flow", "ask-skillflow", "SKILL.md")),
+    ).resolves.toBeTruthy();
+    await expect(
+      fs.stat(path.join(packedPackageRoot, "skills", "skill-flow", "ask-skillflow", "agents", "openai.yaml")),
+    ).resolves.toBeTruthy();
   });
 
   test("staged publish manifest strips internal workspace dependencies", async () => {
@@ -93,6 +99,10 @@ describe.sequential("npm package", () => {
     await expect(fs.stat(path.join(stageRoot, "dist", "cli.js"))).resolves.toBeTruthy();
     await expect(fs.stat(path.join(stageRoot, "dist", "desktop-bridge.js"))).resolves.toBeTruthy();
     await expect(fs.stat(path.join(stageRoot, "skills", "skill-flow", "SKILL.md"))).resolves.toBeTruthy();
+    await expect(fs.stat(path.join(stageRoot, "skills", "skill-flow", "ask-skillflow", "SKILL.md"))).resolves.toBeTruthy();
+    await expect(
+      fs.stat(path.join(stageRoot, "skills", "skill-flow", "ask-skillflow", "agents", "openai.yaml")),
+    ).resolves.toBeTruthy();
   });
 
   test("desktop helper packaging includes built-in skills resource", async () => {

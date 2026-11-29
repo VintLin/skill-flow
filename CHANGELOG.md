@@ -4,6 +4,22 @@ All notable changes to `skill-flow` will be documented in this file.
 
 ## Unreleased
 
+## v1.6.21 - 2026-11-29
+
+### Added
+
+- Added the built-in `ask-skillflow` skill for finding and comparing local skills through the machine-readable `skill-flow find` command.
+- Packaged `ask-skillflow` with its OpenAI agent metadata in the built-in Skill Flow source.
+
+### Changed
+
+- Refreshes an existing built-in Skill Flow source when packaged resources change during bootstrap.
+- Preserves existing skill selections and agent targets while registering newly packaged built-in skills.
+
+### Fixed
+
+- Existing installations now discover and register new built-in skills after upgrading Skill Flow.
+
 ## v1.6.20 - 2026-11-25
 
 ### Changed
