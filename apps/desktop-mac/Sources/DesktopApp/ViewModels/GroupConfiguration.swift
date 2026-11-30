@@ -1,0 +1,371 @@
+import Foundation
+import Observation
+
+@MainActor
+@Observable
+final class GroupConfiguration {
+    enum Phase: Equatable {
+        case idle
+        case saving
+        case saved
+        case failed
+    }
+
+    struct Configuration: Equatable {
+        var selectedLeafIds: [String]
+        var enabledTargets: [String]
+
+        init(selectedLeafIds: [String], enabledTargets: [String]) {
+            self.selectedLeafIds = selectedLeafIds
+            self.enabledTargets = enabledTargets
+        }
+    }
+
+    struct Leaf: Equatable {
+        let id: String
+        let linkName: String
+
+        init(id: String, linkName: String) {
+            self.id = id
+            self.linkName = linkName
+        }
+    }
+
+    struct SourceSnapshot: Equatable {
+        let sourceId: String
+        let ownership: String
+        let selectionMode: String?
+        let leafs: [Leaf]
+        let selectedLeafIds: [String]
+        let enabledTargets: [String]
+        let targetLeafIdsByTarget: [String: [String]]
+
+        init(
+            sourceId: String,
+            ownership: String,
+            selectionMode: String? = nil,
+            leafs: [Leaf],
+            selectedLeafIds: [String],
+            enabledTargets: [String],
+            targetLeafIdsByTarget: [String: [String]]
+        ) {
+            self.sourceId = sourceId
+            self.ownership = ownership
+            self.selectionMode = selectionMode
+            self.leafs = leafs
+            self.selectedLeafIds = selectedLeafIds
+            self.enabledTargets = enabledTargets
+            self.targetLeafIdsByTarget = targetLeafIdsByTarget
+        }
+    }
+
+    struct State {
+        let configuration: Configuration
+        let phase: Phase
+        let detail: String?
+    }
+
+    enum EditIntent: Equatable {
+        case setSkill(identifier: String, enabled: Bool)
+        case setTarget(identifier: String, enabled: Bool)
+        case replace(Configuration)
+    }
+
+    private struct Key: Hashable {
+        let sourceId: String
+        let scope: ProjectScopeSelection
+    }
+
+    private final class Entry {
+        var snapshot: SourceSnapshot
+        var saved: Configuration
+        var desired: Configuration
+        var phase: Phase
+        var detail: String?
+        var task: Task<Void, Never>?
+
+        init(snapshot: SourceSnapshot, configuration: Configuration, phase: Phase) {
+            self.snapshot = snapshot
+            self.saved = configuration
+            self.desired = configuration
+            self.phase = phase
+        }
+    }
+
+    private let commandFacade: any DesktopSourceApplying
+    private var snapshotsBySourceId: [String: SourceSnapshot] = [:]
+    private var entries: [Key: Entry] = [:]
+    private var persistedConfigurations: [Key: Configuration] = [:]
+
+    var onWarnings: (([BridgeIssue]) -> Void)?
+    var onResponse: ((BridgeResponse) -> Void)?
+    var onFailure: ((Error) -> Void)?
+    var onSaved: ((String, ProjectScopeSelection, Configuration) -> Void)?
+
+    init(commandFacade: any DesktopSourceApplying) {
+        self.commandFacade = commandFacade
+    }
+
+    func applySnapshots(_ snapshots: [SourceSnapshot]) {
+        let nextSnapshots = Dictionary(uniqueKeysWithValues: snapshots.map { ($0.sourceId, $0) })
+        snapshotsBySourceId = nextSnapshots
+        entries = entries.filter { nextSnapshots[$0.key.sourceId] != nil }
+
+        for snapshot in snapshots {
+            for key in entries.keys where key.sourceId == snapshot.sourceId {
+                guard let entry = entries[key] else { continue }
+                entry.snapshot = snapshot
+                guard entry.task == nil else {
+                    continue
+                }
+                let configuration = key.scope == .global
+                    ? baseline(for: snapshot)
+                    : (persistedConfigurations[key] ?? baseline(for: snapshot))
+                if key.scope == .global {
+                    persistedConfigurations.removeValue(forKey: key)
+                }
+                entry.saved = configuration
+                entry.desired = configuration
+                entry.phase = phase(for: snapshot)
+                entry.detail = nil
+            }
+
+            let globalKey = Key(sourceId: snapshot.sourceId, scope: .global)
+            if entries[globalKey] == nil {
+                let configuration = baseline(for: snapshot)
+                entries[globalKey] = Entry(
+                    snapshot: snapshot,
+                    configuration: configuration,
+                    phase: phase(for: snapshot)
+                )
+            }
+        }
+    }
+
+    func applyPersistedConfigurations(
+        global: [String: Configuration],
+        projects: [String: [String: Configuration]]
+    ) {
+        for (sourceId, configuration) in global {
+            persistedConfigurations[Key(sourceId: sourceId, scope: .global)] = normalize(configuration)
+        }
+        for (projectId, sourceConfigurations) in projects {
+            for (sourceId, configuration) in sourceConfigurations {
+                persistedConfigurations[Key(sourceId: sourceId, scope: .project(projectId))] = normalize(configuration)
+            }
+        }
+
+        for (key, configuration) in persistedConfigurations {
+            guard let snapshot = snapshotsBySourceId[key.sourceId], let entry = entries[key], entry.task == nil else {
+                continue
+            }
+            entry.snapshot = snapshot
+            entry.saved = configuration
+            entry.desired = configuration
+            entry.phase = phase(for: snapshot)
+            entry.detail = nil
+        }
+    }
+
+    @discardableResult
+    func ensureProjectScopeInitializedIfNeeded(for scope: ProjectScopeSelection) -> Bool {
+        guard case .project = scope else { return false }
+
+        var didInitialize = false
+        for snapshot in snapshotsBySourceId.values {
+            let key = Key(sourceId: snapshot.sourceId, scope: scope)
+            guard entries[key] == nil else { continue }
+            let configuration = persistedConfigurations[key] ?? baseline(for: snapshot)
+            entries[key] = Entry(snapshot: snapshot, configuration: configuration, phase: phase(for: snapshot))
+            if persistedConfigurations[key] == nil {
+                didInitialize = true
+            }
+        }
+        return didInitialize
+    }
+
+    func configuration(for sourceId: String, scope: ProjectScopeSelection) -> Configuration? {
+        guard let entry = entry(for: sourceId, scope: scope) else { return nil }
+        return entry.desired
+    }
+
+    func state(for sourceId: String, scope: ProjectScopeSelection) -> State? {
+        guard let entry = entry(for: sourceId, scope: scope) else { return nil }
+        return State(configuration: entry.desired, phase: entry.phase, detail: entry.detail)
+    }
+
+    func edit(
+        sourceId: String,
+        scope: ProjectScopeSelection,
+        intent: EditIntent
+    ) {
+        guard let entry = entry(for: sourceId, scope: scope) else { return }
+        guard let nextConfiguration = resolve(intent, against: entry) else { return }
+
+        let normalized = normalize(nextConfiguration)
+        guard normalized != entry.desired else { return }
+        entry.desired = normalized
+        entry.detail = nil
+        guard entry.task == nil else {
+            return
+        }
+
+        startSave(for: Key(sourceId: sourceId, scope: scope), entry: entry)
+    }
+
+    func waitForSettled(sourceId: String, scope: ProjectScopeSelection) async {
+        while let task = entry(for: sourceId, scope: scope)?.task {
+            await task.value
+        }
+    }
+
+    func removeSource(_ sourceId: String) {
+        snapshotsBySourceId.removeValue(forKey: sourceId)
+        entries = entries.filter { $0.key.sourceId != sourceId }
+        persistedConfigurations = persistedConfigurations.filter { $0.key.sourceId != sourceId }
+    }
+
+    private func entry(for sourceId: String, scope: ProjectScopeSelection) -> Entry? {
+        let key = Key(sourceId: sourceId, scope: scope)
+        if let entry = entries[key] { return entry }
+        guard let snapshot = snapshotsBySourceId[sourceId] else { return nil }
+        let configuration = persistedConfigurations[key] ?? baseline(for: snapshot)
+        let entry = Entry(snapshot: snapshot, configuration: configuration, phase: phase(for: snapshot))
+        entries[key] = entry
+        return entry
+    }
+
+    private func startSave(for key: Key, entry: Entry) {
+        entry.phase = .saving
+        let submitted = entry.desired
+        entry.task = Task { @MainActor [weak self, weak entry] in
+            guard let self, let entry else { return }
+            do {
+                let response = try await self.commandFacade.apply(
+                    sourceId: key.sourceId,
+                    scope: key.scope,
+                    selectedLeafIds: submitted.selectedLeafIds,
+                    enabledTargets: submitted.enabledTargets
+                )
+                self.finishSave(for: key, entry: entry, submitted: submitted, response: response)
+            } catch {
+                self.finishFailure(for: key, entry: entry, error: error)
+            }
+        }
+    }
+
+    private func finishSave(
+        for key: Key,
+        entry: Entry,
+        submitted: Configuration,
+        response: BridgeResponse
+    ) {
+        entry.task = nil
+        let acknowledged = configuration(from: response, fallback: submitted)
+        entry.saved = acknowledged
+        persistedConfigurations[key] = acknowledged
+        onResponse?(response)
+        onWarnings?(response.warnings)
+
+        entry.phase = response.warnings.isEmpty ? .saved : .failed
+        entry.detail = response.warnings.first?.message
+        if response.warnings.isEmpty {
+            onSaved?(key.sourceId, key.scope, acknowledged)
+        }
+    }
+
+    private func finishFailure(for key: Key, entry: Entry, error: Error) {
+        entry.task = nil
+        entry.phase = .failed
+        entry.detail = error.localizedDescription.split(separator: "\n").first.map(String.init) ?? error.localizedDescription
+        entry.desired = entry.saved
+
+        if let bridgeError = error as? BridgeClientError,
+           case .commandFailed(_, let response) = bridgeError,
+           let response {
+            onResponse?(response)
+            onWarnings?(response.warnings)
+        }
+        onFailure?(error)
+    }
+
+    private func resolve(_ intent: EditIntent, against entry: Entry) -> Configuration? {
+        switch intent {
+        case .replace(let configuration):
+            return configuration
+        case .setSkill(let identifier, let enabled):
+            guard let leafId = resolveLeafId(identifier, in: entry.snapshot) else { return nil }
+            var selected = Set(entry.desired.selectedLeafIds)
+            if enabled {
+                selected.insert(leafId)
+            } else {
+                selected.remove(leafId)
+            }
+            return Configuration(selectedLeafIds: Array(selected), enabledTargets: entry.desired.enabledTargets)
+        case .setTarget(let identifier, let enabled):
+            var targets = Set(entry.desired.enabledTargets)
+            if enabled {
+                targets.insert(identifier)
+            } else {
+                targets.remove(identifier)
+            }
+            return Configuration(selectedLeafIds: entry.desired.selectedLeafIds, enabledTargets: Array(targets))
+        }
+    }
+
+    private func resolveLeafId(_ identifier: String, in snapshot: SourceSnapshot) -> String? {
+        snapshot.leafs.first { leaf in
+            leaf.id == identifier || leaf.linkName == identifier || leaf.id.hasSuffix(":\(identifier)")
+        }?.id
+    }
+
+    private func baseline(for snapshot: SourceSnapshot) -> Configuration {
+        let selectedLeafIds: [String]
+        if snapshot.selectionMode == "all" {
+            selectedLeafIds = snapshot.leafs.map(\.id)
+        } else if !snapshot.selectedLeafIds.isEmpty {
+            selectedLeafIds = snapshot.selectedLeafIds
+        } else {
+            selectedLeafIds = snapshot.enabledTargets.flatMap { snapshot.targetLeafIdsByTarget[$0] ?? [] }
+        }
+
+        return normalize(Configuration(
+            selectedLeafIds: selectedLeafIds,
+            enabledTargets: snapshot.enabledTargets
+        ))
+    }
+
+    private func phase(for snapshot: SourceSnapshot) -> Phase {
+        .idle
+    }
+
+    private func configuration(from response: BridgeResponse, fallback: Configuration) -> Configuration {
+        guard let data = response.data?.value as? [String: Any] else { return fallback }
+        let summary = data["summary"] as? [String: Any] ?? data
+        return normalize(Configuration(
+            selectedLeafIds: summary["selectedLeafIds"] as? [String] ?? fallback.selectedLeafIds,
+            enabledTargets: summary["enabledTargets"] as? [String] ?? fallback.enabledTargets
+        ))
+    }
+
+    private func normalize(_ configuration: Configuration) -> Configuration {
+        Configuration(
+            selectedLeafIds: Array(Set(configuration.selectedLeafIds)).sorted(),
+            enabledTargets: Array(Set(configuration.enabledTargets)).sorted()
+        )
+    }
+}
+
+extension GroupConfiguration.SourceSnapshot {
+    init(summary: SourceManagement.WorkflowSummary) {
+        self.init(
+            sourceId: summary.sourceId,
+            ownership: summary.ownership,
+            selectionMode: summary.selectionMode?.rawValue,
+            leafs: summary.leafs.map { .init(id: $0.id, linkName: $0.linkName) },
+            selectedLeafIds: summary.selectedLeafIds,
+            enabledTargets: summary.enabledTargets,
+            targetLeafIdsByTarget: summary.targetLeafIdsByTarget
+        )
+    }
+}

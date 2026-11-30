@@ -12,7 +12,7 @@ final class DetailLogic {
 
     struct DetailInput {
         let summary: SourceManagement.WorkflowSummary
-        let draft: SourceManagement.DraftState
+        let draft: GroupConfiguration.Configuration
         let inspectedPayload: [String: Any]
         let groupStats: GroupCardStats
         let visibleTargetIds: [String]

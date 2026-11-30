@@ -55,6 +55,25 @@ enum SavePhase: String, Equatable {
 struct SaveState: Equatable {
     var phase: SavePhase
     var detail: String?
+
+    init(phase: SavePhase, detail: String?) {
+        self.phase = phase
+        self.detail = detail
+    }
+
+    init(groupConfigurationPhase: GroupConfiguration.Phase, detail: String?) {
+        switch groupConfigurationPhase {
+        case .idle:
+            phase = .idle
+        case .saving:
+            phase = .saving
+        case .saved:
+            phase = .saved
+        case .failed:
+            phase = .failed
+        }
+        self.detail = detail
+    }
 }
 
 enum ToastStyle {

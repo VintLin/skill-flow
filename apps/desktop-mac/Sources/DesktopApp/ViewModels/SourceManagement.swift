@@ -9,11 +9,6 @@ final class SourceManagement {
         let sourceId: String
     }
 
-    struct DraftState: Equatable {
-        var selectedLeafIds: [String]
-        var enabledTargets: [String]
-    }
-
     enum InspectIntent: Equatable {
         case navigation
         case postCommit
@@ -117,14 +112,11 @@ final class SourceManagement {
 
     private let bridgeClient: BridgeClient
     private let queryFacade: any DesktopSourceQuerying
-    private let commandFacade: any DesktopSourceApplying
     private let mutationCoordinator: DesktopMutationCoordinator
     private weak var delegate: SourceManagementDelegate?
 
     private var allSummaries: [WorkflowSummary] = []
-    private var workingDrafts: [ScopedSourceKey: DraftState] = [:]
     private var detectedTargets: Set<String> = []
-    private var saveStateBySourceId: [ScopedSourceKey: SaveState] = [:]
     private var recentlyUpdatedSourceKeys: Set<ScopedSourceKey> = []
     private var renamedSourceDisplayNameOverridesBySourceId: [String: String] = [:]
     private var renamedSourceOriginalDisplayNameOverridesBySourceId: [String: String] = [:]
@@ -138,7 +130,6 @@ final class SourceManagement {
     @ObservationIgnored private var inspectRequestTasksBySourceId: [ScopedSourceKey: Task<BridgeResponse, Error>] = [:]
     private var inspectRequestTokensBySourceId: [ScopedSourceKey: UInt64] = [:]
     private var inspectRequestTokenSeed: UInt64 = 0
-    @ObservationIgnored private var saveStateResetTasksBySourceId: [ScopedSourceKey: Task<Void, Never>] = [:]
     @ObservationIgnored private var recentlyUpdatedClearTasksBySourceId: [ScopedSourceKey: Task<Void, Never>] = [:]
     @ObservationIgnored var recentlyUpdatedIndicatorDuration: Duration = .seconds(2)
 
@@ -149,13 +140,11 @@ final class SourceManagement {
     init(
         bridgeClient: BridgeClient,
         queryFacade: any DesktopSourceQuerying,
-        commandFacade: any DesktopSourceApplying,
         mutationCoordinator: DesktopMutationCoordinator,
         delegate: SourceManagementDelegate? = nil
     ) {
         self.bridgeClient = bridgeClient
         self.queryFacade = queryFacade
-        self.commandFacade = commandFacade
         self.mutationCoordinator = mutationCoordinator
         self.delegate = delegate
     }
@@ -175,46 +164,8 @@ final class SourceManagement {
         allSummaries
     }
 
-    func draft(for sourceId: String?) -> DraftState? {
-        draft(for: sourceId, scope: .global)
-    }
-
-    func draft(for sourceId: String?, scope: ProjectScopeSelection) -> DraftState? {
-        guard let sourceId = resolveSourceId(sourceId) else {
-            return nil
-        }
-        guard let summary = summary(for: sourceId) else {
-            return nil
-        }
-
-        let serverDraft = buildInitialDraftFromSummary(summary: summary)
-        guard let key = scopedSourceKey(sourceId: sourceId, scope: scope) else {
-            return serverDraft
-        }
-        return workingDrafts[key] ?? serverDraft
-    }
-
     func detectedTargetIds() -> Set<String> {
         detectedTargets
-    }
-
-    func saveState(for sourceId: String) -> SaveState {
-        saveState(for: sourceId, scope: .global)
-    }
-
-    func saveState(for sourceId: String, scope: ProjectScopeSelection) -> SaveState {
-        guard let key = scopedSourceKey(sourceId: sourceId, scope: scope) else {
-            return SaveState(phase: .idle, detail: nil)
-        }
-        return saveStateBySourceId[key] ?? SaveState(phase: .idle, detail: nil)
-    }
-
-    func isSaving(sourceId: String? = nil) -> Bool {
-        saveState(for: resolveSourceId(sourceId) ?? "").phase == .saving
-    }
-
-    func isSaving(sourceId: String? = nil, scope: ProjectScopeSelection) -> Bool {
-        saveState(for: resolveSourceId(sourceId) ?? "", scope: scope).phase == .saving
     }
 
     func recentlyUpdatedSourceIds(scope: ProjectScopeSelection) -> Set<String> {
@@ -342,46 +293,6 @@ final class SourceManagement {
         return nil
     }
 
-    func commitDraftChange(
-        sourceId: String,
-        scope: ProjectScopeSelection,
-        nextDraft: DraftState,
-        successMessage: PresentationText,
-        successStyle: ToastStyle
-    ) async throws {
-        let normalizedDraft = normalizeDraft(nextDraft)
-        let currentDraft = normalizeDraft(draft(for: sourceId, scope: scope) ?? normalizedDraft)
-        guard currentDraft != normalizedDraft else {
-            return
-        }
-
-        let key = ScopedSourceKey(scope: scope, sourceId: sourceId)
-
-        let previousDraft = currentDraft
-        workingDrafts[key] = normalizedDraft
-        saveStateBySourceId[key] = SaveState(phase: .saving, detail: nil)
-
-        do {
-            let response = try await commandFacade.apply(
-                sourceId: sourceId,
-                scope: scope,
-                selectedLeafIds: normalizedDraft.selectedLeafIds,
-                enabledTargets: normalizedDraft.enabledTargets
-            )
-            workingDrafts[key] = normalizedDraft
-            saveStateBySourceId[key] = SaveState(phase: .saved, detail: nil)
-            applyPostApplyResponse(response, sourceId: sourceId, scope: scope)
-            scheduleSaveStateReset(for: key)
-            delegate?.showToast(style: successStyle, text: successMessage)
-        } catch {
-            let firstReason = firstErrorLine(from: error)
-            applyProjectScopeStateIfAvailable(from: error)
-            workingDrafts[key] = previousDraft
-            saveStateBySourceId[key] = SaveState(phase: .failed, detail: firstReason)
-            throw error
-        }
-    }
-
     func applyRenamedSource(sourceId: String, displayName: String, originalDisplayName: String) {
         renamedSourceDisplayNameOverridesBySourceId[sourceId] = displayName
         renamedSourceOriginalDisplayNameOverridesBySourceId[sourceId] = originalDisplayName
@@ -396,9 +307,6 @@ final class SourceManagement {
     }
 
     func pruneStateMaps(allowedSourceIds: Set<String>) {
-        workingDrafts = workingDrafts.filter { allowedSourceIds.contains($0.key.sourceId) }
-        saveStateBySourceId = saveStateBySourceId.filter { allowedSourceIds.contains($0.key.sourceId) }
-
         let removedInspectSourceIds = Set(
             inspectRequestTasksBySourceId.keys
                 .map(\.sourceId)
@@ -420,108 +328,8 @@ final class SourceManagement {
         recentlyUpdatedClearTasksBySourceId = recentlyUpdatedClearTasksBySourceId.filter { allowedSourceIds.contains($0.key.sourceId) }
     }
 
-    func buildInitialDraftFromSummary(summary: WorkflowSummary) -> DraftState {
-        let selectedLeafIds: [String]
-        if summary.selectionMode == .all {
-            selectedLeafIds = uniqueSorted(summary.leafs.map(\.id))
-        } else if summary.selectionMode == .selected {
-            selectedLeafIds = uniqueSorted(summary.selectedLeafIds)
-        } else {
-            if !summary.selectedLeafIds.isEmpty {
-                selectedLeafIds = uniqueSorted(summary.selectedLeafIds)
-            } else {
-                let enabledTargetLeafIds = normalizedTargets(summary.enabledTargets).flatMap { target in
-                    summary.targetLeafIdsByTarget[target] ?? []
-                }
-                selectedLeafIds = uniqueSorted(enabledTargetLeafIds)
-            }
-        }
-
-        return DraftState(
-            selectedLeafIds: selectedLeafIds,
-            enabledTargets: normalizedTargets(summary.enabledTargets)
-        )
-    }
-
-    func ensureProjectDraftsInitializedIfNeeded(for scope: ProjectScopeSelection) -> Bool {
-        guard case .project(let projectId) = scope else {
-            return false
-        }
-
-        var didInitialize = false
-        for summary in allSummaries {
-            let key = ScopedSourceKey(scope: .project(projectId), sourceId: summary.sourceId)
-            guard workingDrafts[key] == nil else {
-                continue
-            }
-
-            workingDrafts[key] = buildInitialDraftFromSummary(summary: summary)
-            saveStateBySourceId[key] = SaveState(phase: .idle, detail: nil)
-            didInitialize = true
-        }
-
-        return didInitialize
-    }
-
-    func deploymentRows(scope: ProjectScopeSelection) -> [DeploymentRow] {
-        var rows: [DeploymentRow] = []
-
-        for summary in allSummaries {
-            let draft = draft(for: summary.sourceId, scope: scope) ?? buildInitialDraftFromSummary(summary: summary)
-            let selectedLeafIds = draft.selectedLeafIds
-            let enabledTargets = draft.enabledTargets
-
-            if enabledTargets.isEmpty {
-                rows.append(
-                    DeploymentRow(
-                        id: "noop-\(summary.sourceId)",
-                        kind: "noop",
-                        skill: "-",
-                        target: "-",
-                        path: "-",
-                        result: "No enabled targets"
-                    )
-                )
-                continue
-            }
-
-            for target in enabledTargets {
-                if selectedLeafIds.isEmpty {
-                    rows.append(
-                        DeploymentRow(
-                            id: "blocked-\(summary.sourceId)-\(target)",
-                            kind: "blocked",
-                            skill: "-",
-                            target: target,
-                            path: "-",
-                            result: "No selected skills"
-                        )
-                    )
-                    continue
-                }
-
-                for leafId in selectedLeafIds {
-                    rows.append(
-                        DeploymentRow(
-                            id: "\(summary.sourceId)-\(target)-\(leafId)",
-                            kind: "update",
-                            skill: leafId,
-                            target: target,
-                            path: "~/.skillflow/<target>/\(leafId)",
-                            result: summary.health
-                        )
-                    )
-                }
-            }
-        }
-
-        return rows
-    }
-
     private func removeStateForSource(_ sourceId: String) {
         invalidateInspectState(for: sourceId)
-        workingDrafts = workingDrafts.filter { $0.key.sourceId != sourceId }
-        saveStateBySourceId = saveStateBySourceId.filter { $0.key.sourceId != sourceId }
     }
 
     private func resolveSourceId(_ sourceId: String?) -> String? {
@@ -537,13 +345,6 @@ final class SourceManagement {
             return nil
         }
         return ScopedSourceKey(scope: scope ?? .global, sourceId: sourceId)
-    }
-
-    private func normalizeDraft(_ draft: DraftState) -> DraftState {
-        DraftState(
-            selectedLeafIds: uniqueSorted(draft.selectedLeafIds),
-            enabledTargets: normalizedTargets(draft.enabledTargets)
-        )
     }
 
     private func normalizedTargets(_ values: [String]) -> [String] {
@@ -579,6 +380,9 @@ final class SourceManagement {
     private func parseWorkspaceState(_ value: Any?) {
         guard let data = value as? [String: Any] else { return }
 
+        var globalConfigurations: [String: GroupConfiguration.Configuration] = [:]
+        var projectConfigurations: [String: [String: GroupConfiguration.Configuration]] = [:]
+
         delegate?.applyCachedGroupCardEnrichment(data)
         applyPinnedSourceIds(data)
         applySummaries(parseSummariesPayload(data))
@@ -592,12 +396,12 @@ final class SourceManagement {
         if let initialDrafts = data["initialDrafts"] as? [String: Any] {
             for (sourceId, rawDraft) in initialDrafts {
                 guard let draftObject = rawDraft as? [String: Any] else { continue }
-                let key = ScopedSourceKey(scope: .global, sourceId: sourceId)
-                guard workingDrafts[key] == nil else { continue }
                 let selectedLeafIds = uniqueSorted(draftObject["selectedLeafIds"] as? [String] ?? [])
                 let enabledTargets = normalizedTargets(draftObject["enabledTargets"] as? [String] ?? [])
-                let draft = DraftState(selectedLeafIds: selectedLeafIds, enabledTargets: enabledTargets)
-                workingDrafts[key] = draft
+                globalConfigurations[sourceId] = GroupConfiguration.Configuration(
+                    selectedLeafIds: selectedLeafIds,
+                    enabledTargets: enabledTargets
+                )
             }
         }
 
@@ -608,11 +412,15 @@ final class SourceManagement {
                     guard let draftObject = rawDraft as? [String: Any] else { continue }
                     let selectedLeafIds = uniqueSorted(draftObject["selectedLeafIds"] as? [String] ?? [])
                     let enabledTargets = normalizedTargets(draftObject["enabledTargets"] as? [String] ?? [])
-                    let draft = DraftState(selectedLeafIds: selectedLeafIds, enabledTargets: enabledTargets)
-                    workingDrafts[ScopedSourceKey(scope: .project(projectId), sourceId: sourceId)] = draft
+                    projectConfigurations[projectId, default: [:]][sourceId] = GroupConfiguration.Configuration(
+                        selectedLeafIds: selectedLeafIds,
+                        enabledTargets: enabledTargets
+                    )
                 }
             }
         }
+
+        delegate?.applyGroupConfigurationState(global: globalConfigurations, projects: projectConfigurations)
     }
 
     private func applyList(_ response: BridgeResponse) {
@@ -655,6 +463,7 @@ final class SourceManagement {
     private func applySummaries(_ summaries: [WorkflowSummary]) {
         pruneStateMaps(allowedSourceIds: Set(summaries.map(\.sourceId)))
         allSummaries = summaries
+        delegate?.applyGroupConfigurationSummaries(summaries)
         delegate?.updateSourceIds(summaries.map(\.sourceId))
 
         if let first = summaries.first, delegate?.selectedSourceId == nil || !(summaries.map(\.sourceId).contains(delegate?.selectedSourceId ?? "")) {
@@ -662,17 +471,6 @@ final class SourceManagement {
         }
 
         for summary in summaries {
-            let key = ScopedSourceKey(scope: .global, sourceId: summary.sourceId)
-            let savePhase = saveStateBySourceId[key]?.phase ?? .idle
-
-            if savePhase == .saving {
-                if workingDrafts[key] == nil {
-                    workingDrafts[key] = buildInitialDraftFromSummary(summary: summary)
-                }
-            } else {
-                workingDrafts[key] = buildInitialDraftFromSummary(summary: summary)
-            }
-
             detectedTargets.formUnion(summary.enabledTargets)
         }
     }
@@ -760,59 +558,6 @@ final class SourceManagement {
             inspectRequestTasksBySourceId.removeValue(forKey: key)
             inspectRequestTokensBySourceId.removeValue(forKey: key)
             throw error
-        }
-    }
-
-    private func applyPostApplyResponse(_ response: BridgeResponse, sourceId: String, scope: ProjectScopeSelection) {
-        delegate?.applyWarningsFromApplyResponse(response.warnings)
-
-        guard let data = response.data?.value as? [String: Any] else {
-            return
-        }
-
-        delegate?.applyProjectScopeState(data)
-
-        if let summaryPayload = data["summary"] as? [String: Any],
-           let summary = parseSummaryPayload(summaryPayload) {
-            if scope == .global {
-                replaceSummary(summary)
-            } else {
-                let key = ScopedSourceKey(scope: scope, sourceId: sourceId)
-                workingDrafts[key] = buildInitialDraftFromSummary(summary: summary)
-                saveStateBySourceId[key] = SaveState(phase: .saved, detail: nil)
-            }
-        }
-    }
-
-    private func applyProjectScopeStateIfAvailable(from error: Error) {
-        guard let bridgeError = error as? BridgeClientError,
-              case .commandFailed(_, let response) = bridgeError,
-              let data = response?.data?.value as? [String: Any] else {
-            return
-        }
-
-        delegate?.applyProjectScopeState(data)
-    }
-
-    private func replaceSummary(_ summary: WorkflowSummary) {
-        var nextSummaries = allSummaries
-        if let existingIndex = nextSummaries.firstIndex(where: { $0.sourceId == summary.sourceId }) {
-            nextSummaries[existingIndex] = summary
-        } else {
-            nextSummaries.append(summary)
-        }
-        applySummaries(nextSummaries)
-    }
-
-    private func scheduleSaveStateReset(for key: ScopedSourceKey) {
-        saveStateResetTasksBySourceId[key]?.cancel()
-        saveStateResetTasksBySourceId[key] = Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(250))
-            guard !Task.isCancelled else { return }
-            if saveStateBySourceId[key]?.phase == .saved {
-                saveStateBySourceId[key] = SaveState(phase: .idle, detail: nil)
-            }
-            saveStateResetTasksBySourceId.removeValue(forKey: key)
         }
     }
 
@@ -1050,6 +795,11 @@ protocol SourceManagementDelegate: AnyObject {
     func applyProjectScopeState(_ data: [String: Any])
     func applyCachedGroupCardEnrichment(_ data: [String: Any])
     func applyAgentDisplayOrder(_ ids: [String])
+    func applyGroupConfigurationSummaries(_ summaries: [SourceManagement.WorkflowSummary])
+    func applyGroupConfigurationState(
+        global: [String: GroupConfiguration.Configuration],
+        projects: [String: [String: GroupConfiguration.Configuration]]
+    )
     func customAgentsForSourceManagement() -> [CustomAgentDefinition]
     func currentProjectScopeForSourceManagement() -> ProjectScopeSelection
     var selectedSourceId: String? { get }

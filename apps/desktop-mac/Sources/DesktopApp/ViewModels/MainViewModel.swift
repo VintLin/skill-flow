@@ -42,6 +42,7 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
     private let stateManager: AppStateManager
     private let taskCoordinator: TaskCoordinator
     private let sourceManagement: SourceManagement
+    private let groupConfiguration: GroupConfiguration
     private let importLogic: ImportLogic
     private let settingsStore: DesktopSettingsStore
     @ObservationIgnored private lazy var detailLogic = DetailLogic()
@@ -195,10 +196,10 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
         self.detailEnrichmentQuery = resolvedQueryFacade
         self.usageQuery = resolvedQueryFacade
         self.settingsStore = settingsStore
+        self.groupConfiguration = GroupConfiguration(commandFacade: resolvedCommandFacade)
         self.sourceManagement = SourceManagement(
             bridgeClient: bridgeClient,
             queryFacade: resolvedQueryFacade,
-            commandFacade: resolvedCommandFacade,
             mutationCoordinator: resolvedMutationCoordinator,
             delegate: nil
         )
@@ -210,6 +211,26 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
         )
         self.collectionLogic = CollectionLogic(commandFacade: resolvedCommandFacade)
 
+        groupConfiguration.onWarnings = { [weak self] warnings in
+            self?.applyWarningsFromApplyResponse(warnings)
+        }
+        groupConfiguration.onResponse = { [weak self] response in
+            guard let data = response.data?.value as? [String: Any] else { return }
+            self?.applyProjectScopeState(data)
+        }
+        groupConfiguration.onFailure = { [weak self] error in
+            guard let self else { return }
+            if case BridgeClientError.commandFailed(_, let response) = error,
+               let response {
+                self.showBridgeCommandFailure(response)
+            } else {
+                self.showOperationFailureToast(
+                    fallbackKey: "toast.save.failed",
+                    fallbackArgument: self.firstErrorLine(from: error),
+                    error: error
+                )
+            }
+        }
         sourceManagement.setDelegate(self)
         importLogic.setDelegate(self)
 
@@ -664,8 +685,16 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
         sourceManagement.summary(for: sourceId)
     }
 
-    func draft(for sourceId: String?) -> SourceManagement.DraftState? {
-        sourceManagement.draft(for: sourceId, scope: currentProjectScope())
+    func draft(for sourceId: String?) -> GroupConfiguration.Configuration? {
+        guard let sourceId = sourceId?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !sourceId.isEmpty,
+              let configuration = groupConfiguration.configuration(for: sourceId, scope: currentProjectScope()) else {
+            return nil
+        }
+        return GroupConfiguration.Configuration(
+            selectedLeafIds: configuration.selectedLeafIds,
+            enabledTargets: configuration.enabledTargets
+        )
     }
 
     private func detailInput(for sourceId: String) -> DetailLogic.DetailInput? {
@@ -809,17 +838,50 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
     }
 
     private func deploymentRows() -> [DeploymentRow] {
-        sourceManagement.deploymentRows(scope: currentProjectScope()).map { row in
-            guard row.target != "-", row.target != "All" else { return row }
-            return DeploymentRow(
-                id: row.id,
-                kind: row.kind,
-                skill: row.skill,
-                target: AgentDisplayCatalog.label(for: row.target, customAgents: routeState?.settings.customAgents ?? []),
-                path: row.path,
-                result: row.result
-            )
+        var rows: [DeploymentRow] = []
+        for summary in sourceManagement.summaries() {
+            guard let configuration = groupConfiguration.configuration(for: summary.sourceId, scope: currentProjectScope()) else {
+                continue
+            }
+
+            if configuration.enabledTargets.isEmpty {
+                rows.append(DeploymentRow(
+                    id: "noop-\(summary.sourceId)",
+                    kind: "noop",
+                    skill: "-",
+                    target: "-",
+                    path: "-",
+                    result: "No enabled targets"
+                ))
+                continue
+            }
+
+            for target in configuration.enabledTargets {
+                if configuration.selectedLeafIds.isEmpty {
+                    rows.append(DeploymentRow(
+                        id: "blocked-\(summary.sourceId)-\(target)",
+                        kind: "blocked",
+                        skill: "-",
+                        target: AgentDisplayCatalog.label(for: target, customAgents: routeState?.settings.customAgents ?? []),
+                        path: "-",
+                        result: "No selected skills"
+                    ))
+                    continue
+                }
+
+                for leafId in configuration.selectedLeafIds {
+                    rows.append(DeploymentRow(
+                        id: "\(summary.sourceId)-\(target)-\(leafId)",
+                        kind: "update",
+                        skill: leafId,
+                        target: AgentDisplayCatalog.label(for: target, customAgents: routeState?.settings.customAgents ?? []),
+                        path: "~/.skillflow/<target>/\(leafId)",
+                        result: summary.health
+                    ))
+                }
+            }
         }
+        return rows
     }
 
     var overviewState: PageViewState {
@@ -875,15 +937,22 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
 
     var currentSaveState: SaveState {
         guard let groupId = selectedGroupId else { return SaveState(phase: .idle, detail: nil) }
-        return sourceManagement.saveState(for: groupId, scope: currentProjectScope())
+        return saveState(for: groupId)
     }
 
     func saveState(for sourceId: String) -> SaveState {
-        sourceManagement.saveState(for: sourceId, scope: currentProjectScope())
+        guard let state = groupConfiguration.state(for: sourceId, scope: currentProjectScope()) else {
+            return SaveState(phase: .idle, detail: nil)
+        }
+        return SaveState(groupConfigurationPhase: state.phase, detail: state.detail)
     }
 
     func isSaving(sourceId: String? = nil) -> Bool {
-        sourceManagement.isSaving(sourceId: sourceId, scope: currentProjectScope())
+        guard let sourceId else { return false }
+        guard let phase = groupConfiguration.state(for: sourceId, scope: currentProjectScope())?.phase else {
+            return false
+        }
+        return phase == .saving
     }
 
     func importConfigurationDraft(for card: ImportViewModel.Card) -> ImportDraftState? {
@@ -907,7 +976,7 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
         guard let summary = installedSummary(for: card) else {
             return SaveState(phase: .idle, detail: nil)
         }
-        return sourceManagement.saveState(for: summary.sourceId, scope: currentProjectScope())
+        return saveState(for: summary.sourceId)
     }
 
     func saveImportConfiguration(for card: ImportViewModel.Card, draft: ImportDraftState) async {
@@ -915,10 +984,7 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
               var nextDraft = self.draft(for: summary.sourceId) else {
             return
         }
-        guard !sourceManagement.isSaving(sourceId: summary.sourceId, scope: currentProjectScope()) else {
-            return
-        }
-
+        guard !isSaving(sourceId: summary.sourceId) else { return }
         if !card.skills.isEmpty {
             let selectedSkillIds = Set(ImportSkillSelectionResolver.selectedSkillIds(for: card.skills, draft: draft))
             nextDraft.selectedLeafIds = card.skills.compactMap { skill in
@@ -930,23 +996,23 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
         }
         nextDraft.enabledTargets = draft.enabledTargetIds
 
-        do {
-            try await sourceManagement.commitDraftChange(
-                sourceId: summary.sourceId,
-                scope: currentProjectScope(),
-                nextDraft: nextDraft,
-                successMessage: localizedText(
+        groupConfiguration.edit(
+            sourceId: summary.sourceId,
+            scope: currentProjectScope(),
+            intent: .replace(.init(
+                selectedLeafIds: nextDraft.selectedLeafIds,
+                enabledTargets: nextDraft.enabledTargets
+            ))
+        )
+        await groupConfiguration.waitForSettled(sourceId: summary.sourceId, scope: currentProjectScope())
+        if saveState(for: summary.sourceId).phase == .saved {
+            showToast(
+                style: nextDraft.enabledTargets.isEmpty ? .neutral : .success,
+                text: localizedText(
                     "toast.compact.agents",
                     nextDraft.enabledTargets.isEmpty ? localized("toast.compact.off") : localized("toast.compact.on"),
                     summary.sourceDisplayName
-                ),
-                successStyle: nextDraft.enabledTargets.isEmpty ? .neutral : .success
-            )
-        } catch {
-            showOperationFailureToast(
-                fallbackKey: "toast.save.failed",
-                fallbackArgument: firstErrorLine(from: error),
-                error: error
+                )
             )
         }
     }
@@ -979,16 +1045,10 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
         let treeState = TreeSelectionState(allLeafIds: summary.leafs.map(\.id), selectedLeafIds: draft.selectedLeafIds)
         let nextState = toggleParent(treeState)
         draft.selectedLeafIds = nextState.selectedLeafIds
-        do {
-            try await sourceManagement.commitDraftChange(
-                sourceId: sourceId,
-                scope: currentProjectScope(),
-                nextDraft: draft,
-                successMessage: localizedText("toast.compact.skills", nextState.selectedLeafIds.isEmpty ? localized("toast.compact.off") : localized("toast.compact.on"), sourceManagement.summary(for: sourceId)?.sourceDisplayName ?? sourceId),
-                successStyle: nextState.selectedLeafIds.isEmpty ? .neutral : .success
-            )
-        } catch {
-            showOperationFailureToast(fallbackKey: "toast.save.failed", fallbackArgument: firstErrorLine(from: error), error: error)
+        submitGroupConfiguration(sourceId: sourceId, configuration: draft)
+        await groupConfiguration.waitForSettled(sourceId: sourceId, scope: currentProjectScope())
+        if saveState(for: sourceId).phase == .saved {
+            showToast(style: nextState.selectedLeafIds.isEmpty ? .neutral : .success, text: localizedText("toast.compact.skills", nextState.selectedLeafIds.isEmpty ? localized("toast.compact.off") : localized("toast.compact.on"), summary.sourceDisplayName))
         }
     }
 
@@ -1008,16 +1068,14 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
         }
 
         draft.selectedLeafIds = nextSelectedLeafIds
-        do {
-            try await sourceManagement.commitDraftChange(
-                sourceId: sourceId,
-                scope: currentProjectScope(),
-                nextDraft: draft,
-                successMessage: localizedText("toast.compact.skill", enabled ? localized("toast.compact.on") : localized("toast.compact.off"), sourceManagement.summary(for: sourceId)?.sourceDisplayName ?? sourceId, leafId),
-                successStyle: enabled ? .success : .neutral
-            )
-        } catch {
-            showOperationFailureToast(fallbackKey: "toast.save.failed", fallbackArgument: firstErrorLine(from: error), error: error)
+        groupConfiguration.edit(
+            sourceId: sourceId,
+            scope: currentProjectScope(),
+            intent: .setSkill(identifier: leafId, enabled: enabled)
+        )
+        await groupConfiguration.waitForSettled(sourceId: sourceId, scope: currentProjectScope())
+        if saveState(for: sourceId).phase == .saved {
+            showToast(style: enabled ? .success : .neutral, text: localizedText("toast.compact.skill", enabled ? localized("toast.compact.on") : localized("toast.compact.off"), summary.sourceDisplayName, leafId))
         }
     }
 
@@ -1031,16 +1089,10 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
         let hiddenTargets = draft.enabledTargets.filter { !targetIds.contains($0) }
         let nextVisibleTargets = visibleEnabledTargets.count == targetIds.count ? [] : targetIds
         draft.enabledTargets = normalizedTargets(hiddenTargets + nextVisibleTargets)
-        do {
-            try await sourceManagement.commitDraftChange(
-                sourceId: sourceId,
-                scope: currentProjectScope(),
-                nextDraft: draft,
-                successMessage: localizedText("toast.compact.agents", draft.enabledTargets.isEmpty ? localized("toast.compact.off") : localized("toast.compact.on"), sourceManagement.summary(for: sourceId)?.sourceDisplayName ?? sourceId),
-                successStyle: draft.enabledTargets.isEmpty ? .neutral : .success
-            )
-        } catch {
-            showOperationFailureToast(fallbackKey: "toast.save.failed", fallbackArgument: firstErrorLine(from: error), error: error)
+        submitGroupConfiguration(sourceId: sourceId, configuration: draft)
+        await groupConfiguration.waitForSettled(sourceId: sourceId, scope: currentProjectScope())
+        if saveState(for: sourceId).phase == .saved {
+            showToast(style: draft.enabledTargets.isEmpty ? .neutral : .success, text: localizedText("toast.compact.agents", draft.enabledTargets.isEmpty ? localized("toast.compact.off") : localized("toast.compact.on"), sourceManagement.summary(for: sourceId)?.sourceDisplayName ?? sourceId))
         }
     }
 
@@ -1063,17 +1115,29 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
             draft.enabledTargets.removeAll { $0 == target }
         }
 
-        do {
-            try await sourceManagement.commitDraftChange(
-                sourceId: groupId,
-                scope: currentProjectScope(),
-                nextDraft: draft,
-                successMessage: localizedText("toast.compact.agent", enabled ? localized("toast.compact.on") : localized("toast.compact.off"), sourceManagement.summary(for: groupId)?.sourceDisplayName ?? groupId, target),
-                successStyle: enabled ? .success : .neutral
-            )
-        } catch {
-            showOperationFailureToast(fallbackKey: "toast.save.failed", fallbackArgument: firstErrorLine(from: error), error: error)
+        groupConfiguration.edit(
+            sourceId: groupId,
+            scope: currentProjectScope(),
+            intent: .setTarget(identifier: target, enabled: enabled)
+        )
+        await groupConfiguration.waitForSettled(sourceId: groupId, scope: currentProjectScope())
+        if saveState(for: groupId).phase == .saved {
+            showToast(style: enabled ? .success : .neutral, text: localizedText("toast.compact.agent", enabled ? localized("toast.compact.on") : localized("toast.compact.off"), sourceManagement.summary(for: groupId)?.sourceDisplayName ?? groupId, target))
         }
+    }
+
+    private func submitGroupConfiguration(
+        sourceId: String,
+        configuration: GroupConfiguration.Configuration
+    ) {
+        groupConfiguration.edit(
+            sourceId: sourceId,
+            scope: currentProjectScope(),
+            intent: .replace(.init(
+                selectedLeafIds: configuration.selectedLeafIds,
+                enabledTargets: configuration.enabledTargets
+            ))
+        )
     }
 
     func bootstrap() async {
@@ -1591,7 +1655,7 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
             return
         }
 
-        let didInitializeProjectDrafts = sourceManagement.ensureProjectDraftsInitializedIfNeeded(for: normalizedScope)
+        let didInitializeProjectDrafts = groupConfiguration.ensureProjectScopeInitializedIfNeeded(for: normalizedScope)
 
         cachedSelectedProjectScope = normalizedScope
         routeState?.settings.selectedProjectScope = normalizedScope
@@ -1797,6 +1861,17 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
                 sortOrder: index
             )
         }
+    }
+
+    func applyGroupConfigurationSummaries(_ summaries: [SourceManagement.WorkflowSummary]) {
+        groupConfiguration.applySnapshots(summaries.map(GroupConfiguration.SourceSnapshot.init(summary:)))
+    }
+
+    func applyGroupConfigurationState(
+        global: [String: GroupConfiguration.Configuration],
+        projects: [String: [String: GroupConfiguration.Configuration]]
+    ) {
+        groupConfiguration.applyPersistedConfigurations(global: global, projects: projects)
     }
 
     func applyProjectScopeState(_ data: [String: Any]) {

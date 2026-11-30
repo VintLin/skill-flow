@@ -35,7 +35,7 @@ final class DetailLogicInputTests: XCTestCase {
         )
         let input = DetailLogic.DetailInput(
             summary: summary,
-            draft: SourceManagement.DraftState(
+            draft: GroupConfiguration.Configuration(
                 selectedLeafIds: ["leaf-1"],
                 enabledTargets: ["claude-code"]
             ),
