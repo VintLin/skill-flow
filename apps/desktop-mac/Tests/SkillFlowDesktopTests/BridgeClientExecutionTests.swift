@@ -564,6 +564,25 @@ final class BridgeClientExecutionTests: XCTestCase {
         XCTAssertEqual(draft["enabledTargets"] as? [String], ["codex"])
     }
 
+    func testCommitImportSourceSendsSelectedProjectScope() async throws {
+        let fixture = try RecordingBridgeFixture.install()
+        recordingFixture = fixture
+
+        let bridge = await MainActor.run { BridgeClient() }
+
+        _ = try await bridge.commitImportSource(
+            preparationId: "prep-1",
+            selectedSkills: [],
+            enabledTargets: ["codex"],
+            scope: .project("project-a")
+        )
+
+        let payload = try fixture.lastPayload()
+        let scope = try XCTUnwrap(payload["scope"] as? [String: Any])
+        XCTAssertEqual(scope["kind"] as? String, "project")
+        XCTAssertEqual(scope["projectId"] as? String, "project-a")
+    }
+
     func testCommitImportSourceSendsSelectedSkillsPayloadAfterImportDraftCapability() async throws {
         let fixture = try RecordingBridgeFixture.install()
         recordingFixture = fixture

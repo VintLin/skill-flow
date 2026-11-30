@@ -956,7 +956,11 @@ struct MainView: View {
     }
 
     private var importButton: some View {
-        toolbarIconButton(.import) { navigation.showImportPage() }
+        toolbarIconButton(.import) {
+            Task {
+                await homeContainer.showImportPage()
+            }
+        }
     }
 
     private var usageButton: some View {

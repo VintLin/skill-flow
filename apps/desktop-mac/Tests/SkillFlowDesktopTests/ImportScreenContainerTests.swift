@@ -88,7 +88,7 @@ final class ImportScreenContainerTests: XCTestCase {
         XCTAssertEqual(container.mainViewModel.searchImportGroups, [searchItem])
     }
 
-    func testHomeSearchSubmitKeepsPlainTextOnHome() async {
+    func testHomeSearchSubmitRoutesPlainTextToImportPage() async {
         let runtime = DesktopRuntime()
         let container = DesktopAppContainer(runtime: runtime)
         container.importContainer.screenState.searchText = "previous/import"
@@ -96,10 +96,36 @@ final class ImportScreenContainerTests: XCTestCase {
 
         let handled = await container.homeContainer.handleHomeSearchSubmit("anthropics")
 
-        XCTAssertFalse(handled)
-        XCTAssertEqual(runtime.state.view.currentRoute, .home)
-        XCTAssertEqual(container.importContainer.screenState.searchText, "previous/import")
-        XCTAssertEqual(container.mainViewModel.importSubmittedQuery, "previous/import")
+        XCTAssertTrue(handled)
+        XCTAssertEqual(runtime.state.view.currentRoute, .importPage)
+        XCTAssertEqual(container.importContainer.screenState.searchText, "anthropics")
+        XCTAssertEqual(container.mainViewModel.importSubmittedQuery, "anthropics")
+    }
+
+    func testHomeImportButtonCarriesCurrentSearchToImportPage() async {
+        let runtime = DesktopRuntime()
+        let container = DesktopAppContainer(runtime: runtime)
+        container.mainViewModel.searchQuery = "  anthropic/skills  "
+
+        await container.homeContainer.showImportPage()
+
+        XCTAssertEqual(runtime.state.view.currentRoute, .importPage)
+        XCTAssertEqual(container.importContainer.screenState.searchText, "anthropic/skills")
+        XCTAssertEqual(container.mainViewModel.importSubmittedQuery, "anthropic/skills")
+    }
+
+    func testHomeImportButtonOpensRecommendationsWhenSearchIsEmpty() async {
+        let runtime = DesktopRuntime()
+        let container = DesktopAppContainer(runtime: runtime)
+        container.mainViewModel.searchQuery = ""
+        container.importContainer.screenState.searchText = "previous/import"
+        container.mainViewModel.importSubmittedQuery = "previous/import"
+
+        await container.homeContainer.showImportPage()
+
+        XCTAssertEqual(runtime.state.view.currentRoute, .importPage)
+        XCTAssertEqual(container.importContainer.screenState.searchText, "")
+        XCTAssertEqual(container.mainViewModel.importSubmittedQuery, "")
     }
 
     func testSupportedImportLocatorMatrix() {

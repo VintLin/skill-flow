@@ -251,14 +251,16 @@ final class ImportLogic {
                     preparationId: preparationId,
                     selectedSkills: finalSelectedSkills,
                     enabledTargets: finalEnabledTargets,
-                    skillSelectionMode: skillSelectionMode
+                    skillSelectionMode: skillSelectionMode,
+                    scope: delegate?.importScope ?? .global
                 )
             } else {
                 response = try await commandFacade.importSource(
                     locator: locator,
                     selectedSkills: finalSelectedSkills,
                     enabledTargets: finalEnabledTargets,
-                    skillSelectionMode: skillSelectionMode
+                    skillSelectionMode: skillSelectionMode,
+                    scope: delegate?.importScope ?? .global
                 )
             }
             guard var payload = response.data?.value as? [String: Any],
@@ -281,7 +283,8 @@ final class ImportLogic {
                             preparationId: preparationId,
                             selectedSkills: finalSelectedSkills,
                             enabledTargets: finalEnabledTargets,
-                            skillSelectionMode: skillSelectionMode
+                            skillSelectionMode: skillSelectionMode,
+                            scope: delegate?.importScope ?? .global
                         )
                         guard let retryPayload = retryResponse.data?.value as? [String: Any],
                               let retryStatus = retryPayload["status"] as? String
@@ -1197,6 +1200,7 @@ final class ImportLogic {
 @MainActor
 protocol ImportLogicDelegate: AnyObject {
     var currentRoute: DesktopRoute { get }
+    var importScope: ProjectScopeSelection { get }
     func showToast(style: ToastStyle, text: PresentationText)
     func synchronizeAfterMutation(_ response: BridgeResponse, inspectSourceId: String?) async
     func applyWarningsFromApplyResponse(_ warnings: [BridgeIssue])

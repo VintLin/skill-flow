@@ -152,6 +152,10 @@ final class ImportScreenContainer {
             skillSelectionMode: skillSelectionMode,
             enabledTargets: draft.enabledTargetIds
         )
+
+        if mainViewModel.importDisplayGroups.first(where: { $0.id == card.id })?.isInstalledLocally == true {
+            state.importState.draftsByItemId.removeValue(forKey: card.id)
+        }
     }
 
     func handleImportAction(for card: ImportViewModel.Card) async {
@@ -186,8 +190,16 @@ final class ImportScreenContainer {
         mainViewModel.importTargetLabel(for: targetId)
     }
 
+    func configurationSaveState(for card: ImportViewModel.Card) -> SaveState {
+        mainViewModel.configurationSaveState(for: card)
+    }
+
     func draft(for card: ImportViewModel.Card) -> ImportDraftState {
-        state.importState.draftsByItemId[card.id]
+        if card.isInstalledLocally,
+           let installedDraft = mainViewModel.importConfigurationDraft(for: card) {
+            return installedDraft
+        }
+        return state.importState.draftsByItemId[card.id]
             ?? ImportDraftState(
                 selectedSkills: card.skills.map(\.selection),
                 enabledTargetIds: card.targets.filter(\.selectedByDefault).map(\.id)
@@ -244,10 +256,11 @@ final class ImportScreenContainer {
             nextSelectedIds = card.skills.map(\.id).filter { selectedIds.subtracting([skillId]).contains($0) }
         }
 
-        state.importState.draftsByItemId[card.id] = ImportDraftState(
+        let nextDraft = ImportDraftState(
             selectedSkills: card.skills.filter { nextSelectedIds.contains($0.id) }.map(\.selection),
             enabledTargetIds: current.enabledTargetIds
         )
+        persistDraft(nextDraft, for: card)
     }
 
     func toggleAllSkills(for card: ImportViewModel.Card) {
@@ -255,10 +268,11 @@ final class ImportScreenContainer {
         let selectedIds = ImportSkillSelectionResolver.selectedSkillIds(for: card.skills, draft: current)
         let nextSelectedIds = selectedIds.count == card.skills.count ? [] : card.skills.map(\.id)
 
-        state.importState.draftsByItemId[card.id] = ImportDraftState(
+        let nextDraft = ImportDraftState(
             selectedSkills: card.skills.filter { nextSelectedIds.contains($0.id) }.map(\.selection),
             enabledTargetIds: current.enabledTargetIds
         )
+        persistDraft(nextDraft, for: card)
     }
 
     func setTarget(_ targetId: String, enabled: Bool, for card: ImportViewModel.Card) {
@@ -275,10 +289,11 @@ final class ImportScreenContainer {
             nextTargetIds = card.targets.map(\.id).filter { enabledTargetIds.subtracting([targetId]).contains($0) }
         }
 
-        state.importState.draftsByItemId[card.id] = ImportDraftState(
+        let nextDraft = ImportDraftState(
             selectedSkills: current.selectedSkills,
             enabledTargetIds: nextTargetIds
         )
+        persistDraft(nextDraft, for: card)
     }
 
     func toggleAllTargets(for card: ImportViewModel.Card) {
@@ -292,10 +307,11 @@ final class ImportScreenContainer {
             lockedTargetIds.contains($0) || nextEditableTargetIds.contains($0)
         }
 
-        state.importState.draftsByItemId[card.id] = ImportDraftState(
+        let nextDraft = ImportDraftState(
             selectedSkills: current.selectedSkills,
             enabledTargetIds: nextTargetIds
         )
+        persistDraft(nextDraft, for: card)
     }
 
     func handleTargetToggle(_ targetId: String, enabled: Bool, for card: ImportViewModel.Card) {
@@ -308,6 +324,17 @@ final class ImportScreenContainer {
 
     private func isLockedTarget(_ targetId: String, for card: ImportViewModel.Card) -> Bool {
         card.targets.first(where: { $0.id == targetId })?.isLocked ?? false
+    }
+
+    private func persistDraft(_ draft: ImportDraftState, for card: ImportViewModel.Card) {
+        guard card.isInstalledLocally else {
+            state.importState.draftsByItemId[card.id] = draft
+            return
+        }
+
+        Task {
+            await mainViewModel.saveImportConfiguration(for: card, draft: draft)
+        }
     }
 
     private func refreshedImportCard(for card: ImportViewModel.Card) -> ImportViewModel.Card? {

@@ -118,6 +118,8 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
         get { importLogic.importSubmittedQuery }
         set { importLogic.importSubmittedQuery = newValue }
     }
+
+    var importScope: ProjectScopeSelection { currentProjectScope() }
     var importSearchPhase: ImportLoadPhase {
         get { importLogic.importSearchPhase }
         set { importLogic.importSearchPhase = newValue }
@@ -884,6 +886,71 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
         sourceManagement.isSaving(sourceId: sourceId, scope: currentProjectScope())
     }
 
+    func importConfigurationDraft(for card: ImportViewModel.Card) -> ImportDraftState? {
+        guard let summary = installedSummary(for: card),
+              let currentDraft = draft(for: summary.sourceId) else {
+            return nil
+        }
+
+        return ImportDraftState(
+            selectedSkills: card.skills.filter { skill in
+                guard let leafId = importLeafId(for: skill, summary: summary) else {
+                    return false
+                }
+                return currentDraft.selectedLeafIds.contains(leafId)
+            }.map(\.selection),
+            enabledTargetIds: currentDraft.enabledTargets
+        )
+    }
+
+    func configurationSaveState(for card: ImportViewModel.Card) -> SaveState {
+        guard let summary = installedSummary(for: card) else {
+            return SaveState(phase: .idle, detail: nil)
+        }
+        return sourceManagement.saveState(for: summary.sourceId, scope: currentProjectScope())
+    }
+
+    func saveImportConfiguration(for card: ImportViewModel.Card, draft: ImportDraftState) async {
+        guard let summary = installedSummary(for: card),
+              var nextDraft = self.draft(for: summary.sourceId) else {
+            return
+        }
+        guard !sourceManagement.isSaving(sourceId: summary.sourceId, scope: currentProjectScope()) else {
+            return
+        }
+
+        if !card.skills.isEmpty {
+            let selectedSkillIds = Set(ImportSkillSelectionResolver.selectedSkillIds(for: card.skills, draft: draft))
+            nextDraft.selectedLeafIds = card.skills.compactMap { skill in
+                guard selectedSkillIds.contains(skill.id) else {
+                    return nil
+                }
+                return importLeafId(for: skill, summary: summary)
+            }
+        }
+        nextDraft.enabledTargets = draft.enabledTargetIds
+
+        do {
+            try await sourceManagement.commitDraftChange(
+                sourceId: summary.sourceId,
+                scope: currentProjectScope(),
+                nextDraft: nextDraft,
+                successMessage: localizedText(
+                    "toast.compact.agents",
+                    nextDraft.enabledTargets.isEmpty ? localized("toast.compact.off") : localized("toast.compact.on"),
+                    summary.sourceDisplayName
+                ),
+                successStyle: nextDraft.enabledTargets.isEmpty ? .neutral : .success
+            )
+        } catch {
+            showOperationFailureToast(
+                fallbackKey: "toast.save.failed",
+                fallbackArgument: firstErrorLine(from: error),
+                error: error
+            )
+        }
+    }
+
     func skillSelectionState(sourceId: String? = nil) -> SelectionState {
         guard let summary = sourceManagement.summary(for: sourceId), let draft = draft(for: sourceId) else {
             return .empty
@@ -1638,6 +1705,39 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
     }
 
     // MARK: - Private Helper Methods
+
+    private func installedSummary(for card: ImportViewModel.Card) -> SourceManagement.WorkflowSummary? {
+        let canonicalRepo = ImportRepositoryIdentity.normalizedGitHubRepo(card.canonicalRepo)
+            ?? ImportRepositoryIdentity.normalizedGitHubRepo(card.locator)
+        return sourceManagement.summaries().first { summary in
+            if let canonicalRepo,
+               ImportRepositoryIdentity.normalizedGitHubRepo(summary.sourceCanonicalRepo)
+                    == canonicalRepo {
+                return true
+            }
+            return ImportLocatorParser.normalize(summary.sourceLocator).lowercased()
+                == ImportLocatorParser.normalize(card.locator).lowercased()
+        }
+    }
+
+    private func importLeafId(
+        for skill: ImportViewModel.Skill,
+        summary: SourceManagement.WorkflowSummary
+    ) -> String? {
+        let selectorPath: String
+        switch skill.selection.selector {
+        case .repoPath(let path):
+            selectorPath = path.trimmingCharacters(in: CharacterSet(charactersIn: "/")).replacingOccurrences(of: "./", with: "")
+        }
+
+        return summary.leafs.first { leaf in
+            leaf.id == skill.id
+                || leaf.id == skill.selection.uiId
+                || leaf.id == "\(summary.sourceId):\(selectorPath)"
+                || leaf.id.hasSuffix(":\(selectorPath)")
+                || leaf.linkName == selectorPath
+        }?.id
+    }
 
     private func resolveSourceId(_ sourceId: String?) -> String? {
         (sourceId ?? selectedSourceId)?.trimmingCharacters(in: .whitespacesAndNewlines)

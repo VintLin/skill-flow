@@ -503,6 +503,7 @@ export class SourceLifecycle {
     draft?: ImportDraft,
     canonicalRepo?: string,
     localSkillPath?: string,
+    scope: ProjectScope = { kind: "global" },
   ): Promise<Result<ImportSourceResult>> {
     const {
       stateStore,
@@ -568,7 +569,7 @@ export class SourceLifecycle {
           const applied = await applyDraft(
             committed.sourceId,
             finalDraft.data,
-            { kind: "global" },
+            scope,
             transaction,
           );
           if (!applied.ok) {

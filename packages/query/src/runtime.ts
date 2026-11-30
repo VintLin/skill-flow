@@ -1507,6 +1507,7 @@ export class SkillFlowApp {
   async commitPreparedImportSource(
     preparationId: string,
     draft?: ImportDraft,
+    scope: ProjectScope = { kind: "global" },
   ): Promise<Result<ImportSourceResult>> {
     return this.runAuditedMutation(
       "import-source",
@@ -1514,14 +1515,16 @@ export class SkillFlowApp {
         preparationId,
         selectedSkillUiIds: draft?.selectedSkills?.map((skill) => skill.uiId) ?? [],
         enabledTargets: draft?.enabledTargets ?? [],
+        scope,
       },
-      () => this.commitPreparedImportSourceImpl(preparationId, draft),
+      () => this.commitPreparedImportSourceImpl(preparationId, draft, undefined, undefined, scope),
     );
   }
 
   async importSource(
     locator: string,
     draft?: ImportDraft,
+    scope: ProjectScope = { kind: "global" },
   ): Promise<Result<ImportSourceResult>> {
     return this.runAuditedMutation(
       "import-source",
@@ -1529,8 +1532,9 @@ export class SkillFlowApp {
         locator,
         selectedSkillUiIds: draft?.selectedSkills?.map((skill) => skill.uiId) ?? [],
         enabledTargets: draft?.enabledTargets ?? [],
+        scope,
       },
-      () => this.importSourceImpl(locator, draft),
+      () => this.importSourceImpl(locator, draft, scope),
     );
   }
 
@@ -2329,12 +2333,14 @@ export class SkillFlowApp {
     draft?: ImportDraft,
     canonicalRepo?: string,
     localSkillPath?: string,
+    scope: ProjectScope = { kind: "global" },
   ): Promise<Result<ImportSourceResult>> {
     return this.sourceLifecycle.commitPreparedImportSource(
       preparationId,
       draft,
       canonicalRepo,
       localSkillPath,
+      scope,
     );
   }
 
@@ -2434,6 +2440,7 @@ export class SkillFlowApp {
   private async importSourceImpl(
     locator: string,
     draft?: ImportDraft,
+    scope: ProjectScope = { kind: "global" },
   ): Promise<Result<ImportSourceResult>> {
     const githubLocator = this.importSourcePolicy.parseGitHubLocator(locator);
     const normalizedLocator = githubLocator?.locator ?? locator.trim();
@@ -2486,6 +2493,7 @@ export class SkillFlowApp {
       importDraft,
       canonicalRepo,
       localSkillPath,
+      scope,
     );
   }
 

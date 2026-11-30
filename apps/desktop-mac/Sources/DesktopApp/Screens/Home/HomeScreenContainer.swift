@@ -54,6 +54,16 @@ final class HomeScreenContainer {
         observeMainViewModelState()
     }
 
+    func showImportPage() async {
+        state.view.currentRoute = .importPage
+        let query = ImportLocatorParser.normalize(mainViewModel.searchQuery)
+        guard !query.isEmpty else {
+            await importContainer.clearSearch()
+            return
+        }
+        await importContainer.submitDirectLocator(query)
+    }
+
     func visibleGroupCards(locale: Locale) -> [GroupCardModel] {
         return mainViewModel.filteredHomeGroupCards(locale: locale).filter { card in
             groupTagController.matchesHomeFilter(
@@ -264,7 +274,7 @@ final class HomeScreenContainer {
 
     func handleHomeSearchSubmit(_ query: String) async -> Bool {
         let locator = ImportLocatorParser.normalize(query)
-        guard ImportLocatorParser.isSupported(locator) else {
+        guard !locator.isEmpty else {
             return false
         }
 

@@ -333,12 +333,29 @@ final class BridgeClient: @unchecked Sendable {
         enabledTargets: [String],
         skillSelectionMode: ImportSkillSelectionMode = .selected
     ) async throws -> BridgeResponse {
+        try await commitImportSource(
+            preparationId: preparationId,
+            selectedSkills: selectedSkills,
+            enabledTargets: enabledTargets,
+            skillSelectionMode: skillSelectionMode,
+            scope: .global
+        )
+    }
+
+    func commitImportSource(
+        preparationId: String,
+        selectedSkills: [ImportSkillSelection],
+        enabledTargets: [String],
+        skillSelectionMode: ImportSkillSelectionMode = .selected,
+        scope: ProjectScopeSelection
+    ) async throws -> BridgeResponse {
         try await mutationCoordinator.runMutation {
             try await self.sendCommitImportSourceDraft(
                 preparationId: preparationId,
                 selectedSkills: selectedSkills,
                 enabledTargets: enabledTargets,
-                skillSelectionMode: skillSelectionMode
+                skillSelectionMode: skillSelectionMode,
+                scope: scope
             )
         }
     }
@@ -348,6 +365,22 @@ final class BridgeClient: @unchecked Sendable {
         selectedSkills: [ImportSkillSelection],
         enabledTargets: [String],
         skillSelectionMode: ImportSkillSelectionMode = .selected
+    ) async throws -> BridgeResponse {
+        try await importSource(
+            locator: locator,
+            selectedSkills: selectedSkills,
+            enabledTargets: enabledTargets,
+            skillSelectionMode: skillSelectionMode,
+            scope: .global
+        )
+    }
+
+    func importSource(
+        locator: String,
+        selectedSkills: [ImportSkillSelection],
+        enabledTargets: [String],
+        skillSelectionMode: ImportSkillSelectionMode = .selected,
+        scope: ProjectScopeSelection
     ) async throws -> BridgeResponse {
         let prepared = try await prepareImportSource(locator: locator)
         guard
@@ -362,7 +395,8 @@ final class BridgeClient: @unchecked Sendable {
             preparationId: preparationId,
             selectedSkills: selectedSkills,
             enabledTargets: enabledTargets,
-            skillSelectionMode: skillSelectionMode
+            skillSelectionMode: skillSelectionMode,
+            scope: scope
         )
     }
 
@@ -370,7 +404,8 @@ final class BridgeClient: @unchecked Sendable {
         preparationId: String,
         selectedSkills: [ImportSkillSelection],
         enabledTargets: [String],
-        skillSelectionMode: ImportSkillSelectionMode
+        skillSelectionMode: ImportSkillSelectionMode,
+        scope: ProjectScopeSelection
     ) async throws -> BridgeResponse {
         try await send(
             command: .commitImportSource,
@@ -381,6 +416,7 @@ final class BridgeClient: @unchecked Sendable {
                     "selectedSkills": selectedSkills.map(\.bridgePayload),
                     "enabledTargets": enabledTargets,
                 ]),
+                "scope": AnyCodable(scope.bridgePayload),
             ]
         )
     }

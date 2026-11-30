@@ -171,13 +171,15 @@ const bridgeCommandHandlers = {
     const payload = expectObjectPayload(request.payload, "commit-import-source");
     const preparationId = expectString(payload.preparationId, "preparationId", "commit-import-source");
     const draft = expectOptionalImportDraft(payload.draft);
-    return runBridgeMutationWithWorkspace(app, request, () => app.commitPreparedImportSource(preparationId, draft));
+    const scope = expectProjectScope(payload.scope);
+    return runBridgeMutationWithWorkspace(app, request, () => app.commitPreparedImportSource(preparationId, draft, scope));
   },
   "import-source": async (app, request) => {
     const payload = expectObjectPayload(request.payload, "import-source");
     const locator = expectString(payload.locator, "locator", "import-source");
     const draft = expectOptionalImportDraft(payload.draft);
-    return runBridgeMutationWithWorkspace(app, request, () => app.importSource(locator, draft));
+    const scope = expectProjectScope(payload.scope);
+    return runBridgeMutationWithWorkspace(app, request, () => app.importSource(locator, draft, scope));
   },
   "toggle-pin": async (app, request) => {
     const payload = expectObjectPayload(request.payload, "toggle-pin");

@@ -261,7 +261,7 @@ struct ImportScreen: View {
                     isEnabled: enabledTargetIds.contains(target.id)
                 )
             },
-            saveState: SaveState(phase: .idle, detail: nil)
+            saveState: container.configurationSaveState(for: card)
         )
     }
 

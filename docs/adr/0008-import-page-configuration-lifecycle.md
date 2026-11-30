@@ -1,0 +1,3 @@
+# Import page configuration lifecycle
+
+The import page carries a home search query into the import route and submits it once. A remote group keeps an Import Draft for Skills and Agents until its Import Operation commits. After the group becomes an Installed Group, the same card remains on the import page and uses the home configuration save path for changes within the current Project Scope. Source registration remains global, while the initial and subsequent configuration apply to the selected scope. A successful import clears the Import Draft. A partial Agent application keeps the Installed Group available with a retryable Partial Configuration state and does not download the group again.
