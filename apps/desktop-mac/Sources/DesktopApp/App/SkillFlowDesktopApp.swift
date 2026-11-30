@@ -231,14 +231,22 @@ private struct WindowTitlebarConfigurator: NSViewRepresentable {
             // because the same process also owns MenuBarExtra. In that state
             // AX actions can still invoke child buttons, while real mouse input
             // remains with the previously active application.
-            let bringToFront = {
-                NSApp.activate(ignoringOtherApps: true)
-                window.makeKeyAndOrderFront(nil)
-                window.orderFrontRegardless()
+            bringToFront(window: window)
+            DispatchQueue.main.async { @MainActor [weak self, weak window] in
+                guard let self, let window else { return }
+                self.bringToFront(window: window)
             }
-            bringToFront()
-            DispatchQueue.main.async(execute: bringToFront)
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15, execute: bringToFront)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { @MainActor [weak self, weak window] in
+                guard let self, let window else { return }
+                self.bringToFront(window: window)
+            }
+        }
+
+        @MainActor
+        private func bringToFront(window: NSWindow) {
+            NSApp.activate(ignoringOtherApps: true)
+            window.makeKeyAndOrderFront(nil)
+            window.orderFrontRegardless()
         }
 
         private func observeWindowLayoutChanges(for window: NSWindow) {

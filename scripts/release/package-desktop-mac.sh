@@ -87,7 +87,7 @@ require_command() {
 require_command npm
 require_command swift
 require_command xcrun
-require_command hdiutil
+require_command diskutil
 require_command plutil
 require_command lipo
 require_command node
@@ -135,6 +135,7 @@ build_swift_binary() {
   local binary_path
   local bin_dir
 
+  rm -rf "$scratch_dir"
   mkdir -p "$scratch_dir"
   swift build \
     --package-path "$DESKTOP_DIR" \
@@ -404,11 +405,10 @@ mkdir -p "$DMG_STAGE"
 cp -R "$APP_BUNDLE" "$DMG_STAGE/"
 ln -s /Applications "$DMG_STAGE/Applications"
 
-hdiutil create \
-  -volname "$VOLNAME" \
-  -srcfolder "$DMG_STAGE" \
-  -ov \
-  -format UDZO \
+diskutil image create from \
+  --volumeName "$VOLNAME" \
+  --format UDZO \
+  "$DMG_STAGE" \
   "$DMG_PATH" >/dev/null
 
 rm -rf "$HELPER_STAGE" "$DMG_STAGE"
