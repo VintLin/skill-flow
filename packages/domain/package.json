@@ -1,6 +1,6 @@
 {
   "name": "@skill-flow/domain",
-  "version": "1.6.21",
+  "version": "1.6.22",
   "type": "module",
   "private": true,
   "main": "dist/index.js",

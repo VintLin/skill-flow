@@ -1,6 +1,6 @@
 {
   "name": "@skill-flow/query",
-  "version": "1.6.21",
+  "version": "1.6.22",
   "type": "module",
   "private": true,
   "main": "dist/index.js",
@@ -16,10 +16,10 @@
     "test:watch": "vitest --passWithNoTests"
   },
   "dependencies": {
-    "@skill-flow/core-engine": "1.6.21",
-    "@skill-flow/domain": "1.6.21",
-    "@skill-flow/integration": "1.6.21",
-    "@skill-flow/storage": "1.6.21"
+    "@skill-flow/core-engine": "1.6.22",
+    "@skill-flow/domain": "1.6.22",
+    "@skill-flow/integration": "1.6.22",
+    "@skill-flow/storage": "1.6.22"
   },
   "devDependencies": {
     "@types/node": "^25.5.0",

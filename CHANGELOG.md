@@ -4,6 +4,14 @@ All notable changes to `skill-flow` will be documented in this file.
 
 ## Unreleased
 
+## v1.6.22 - 2026-12-01
+
+### Fixed
+
+- Removed Swift concurrency warnings from the desktop window activation path.
+- Replaced the deprecated `hdiutil create` packaging command with `diskutil image create from`.
+- Cleared the dedicated Swift packaging scratch directory before each desktop build to avoid stale module cache warnings.
+
 ## v1.6.21 - 2026-11-29
 
 ### Added
