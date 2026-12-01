@@ -7,8 +7,11 @@ final class GroupConfiguration {
     enum Phase: Equatable {
         case idle
         case saving
+        case pending
         case saved
         case failed
+        case conflicted
+        case readOnly
     }
 
     struct Configuration: Equatable {
@@ -63,6 +66,7 @@ final class GroupConfiguration {
         let configuration: Configuration
         let phase: Phase
         let detail: String?
+        let failureResponse: BridgeResponse?
     }
 
     enum EditIntent: Equatable {
@@ -82,6 +86,8 @@ final class GroupConfiguration {
         var desired: Configuration
         var phase: Phase
         var detail: String?
+        var failureResponse: BridgeResponse?
+        var inFlightConfiguration: Configuration?
         var task: Task<Void, Never>?
 
         init(snapshot: SourceSnapshot, configuration: Configuration, phase: Phase) {
@@ -89,6 +95,8 @@ final class GroupConfiguration {
             self.saved = configuration
             self.desired = configuration
             self.phase = phase
+            self.failureResponse = nil
+            self.inFlightConfiguration = nil
         }
     }
 
@@ -115,7 +123,15 @@ final class GroupConfiguration {
             for key in entries.keys where key.sourceId == snapshot.sourceId {
                 guard let entry = entries[key] else { continue }
                 entry.snapshot = snapshot
-                guard entry.task == nil else {
+                if hasStaleSkillSelection(entry) {
+                    entry.phase = .conflicted
+                    entry.detail = "The requested Skill or Agent is no longer available."
+                    continue
+                }
+                guard entry.task == nil, entry.phase != .pending, entry.phase != .failed, entry.phase != .conflicted else {
+                    continue
+                }
+                if entry.phase == .saved {
                     continue
                 }
                 let configuration = key.scope == .global
@@ -128,6 +144,7 @@ final class GroupConfiguration {
                 entry.desired = configuration
                 entry.phase = phase(for: snapshot)
                 entry.detail = nil
+                entry.failureResponse = nil
             }
 
             let globalKey = Key(sourceId: snapshot.sourceId, scope: .global)
@@ -162,8 +179,14 @@ final class GroupConfiguration {
             entry.snapshot = snapshot
             entry.saved = configuration
             entry.desired = configuration
+            if hasStaleSkillSelection(entry) {
+                entry.phase = .conflicted
+                entry.detail = "The requested Skill or Agent is no longer available."
+                continue
+            }
             entry.phase = phase(for: snapshot)
             entry.detail = nil
+            entry.failureResponse = nil
         }
     }
 
@@ -191,7 +214,12 @@ final class GroupConfiguration {
 
     func state(for sourceId: String, scope: ProjectScopeSelection) -> State? {
         guard let entry = entry(for: sourceId, scope: scope) else { return nil }
-        return State(configuration: entry.desired, phase: entry.phase, detail: entry.detail)
+        return State(
+            configuration: entry.desired,
+            phase: entry.phase,
+            detail: entry.detail,
+            failureResponse: entry.failureResponse
+        )
     }
 
     func edit(
@@ -200,16 +228,35 @@ final class GroupConfiguration {
         intent: EditIntent
     ) {
         guard let entry = entry(for: sourceId, scope: scope) else { return }
-        guard let nextConfiguration = resolve(intent, against: entry) else { return }
+        guard entry.snapshot.ownership != "external" else {
+            entry.phase = .readOnly
+            return
+        }
+
+        guard let nextConfiguration = resolve(intent, against: entry) else {
+            entry.phase = .conflicted
+            entry.detail = "The requested Skill or Agent is no longer available."
+            return
+        }
 
         let normalized = normalize(nextConfiguration)
         guard normalized != entry.desired else { return }
         entry.desired = normalized
         entry.detail = nil
-        guard entry.task == nil else {
+        entry.failureResponse = nil
+
+        if entry.task != nil {
+            entry.phase = .pending
             return
         }
 
+        startSave(for: Key(sourceId: sourceId, scope: scope), entry: entry)
+    }
+
+    func retry(sourceId: String, scope: ProjectScopeSelection) {
+        guard let entry = entry(for: sourceId, scope: scope), entry.task == nil else { return }
+        guard entry.phase == .failed || entry.phase == .conflicted else { return }
+        entry.failureResponse = nil
         startSave(for: Key(sourceId: sourceId, scope: scope), entry: entry)
     }
 
@@ -225,6 +272,20 @@ final class GroupConfiguration {
         persistedConfigurations = persistedConfigurations.filter { $0.key.sourceId != sourceId }
     }
 
+    var hasRunningSave: Bool {
+        entries.values.contains { $0.task != nil }
+    }
+
+    func discardQueuedEditsForTermination() {
+        for entry in entries.values {
+            guard let inFlightConfiguration = entry.inFlightConfiguration else { continue }
+            entry.desired = inFlightConfiguration
+            entry.phase = .saving
+            entry.detail = nil
+            entry.failureResponse = nil
+        }
+    }
+
     private func entry(for sourceId: String, scope: ProjectScopeSelection) -> Entry? {
         let key = Key(sourceId: sourceId, scope: scope)
         if let entry = entries[key] { return entry }
@@ -238,6 +299,7 @@ final class GroupConfiguration {
     private func startSave(for key: Key, entry: Entry) {
         entry.phase = .saving
         let submitted = entry.desired
+        entry.inFlightConfiguration = submitted
         entry.task = Task { @MainActor [weak self, weak entry] in
             guard let self, let entry else { return }
             do {
@@ -263,11 +325,23 @@ final class GroupConfiguration {
         entry.task = nil
         let acknowledged = configuration(from: response, fallback: submitted)
         entry.saved = acknowledged
+        entry.inFlightConfiguration = nil
+        entry.failureResponse = nil
         persistedConfigurations[key] = acknowledged
         onResponse?(response)
         onWarnings?(response.warnings)
 
-        entry.phase = response.warnings.isEmpty ? .saved : .failed
+        if entry.phase == .conflicted {
+            return
+        }
+
+        if entry.desired != submitted {
+            entry.phase = .pending
+            startSave(for: key, entry: entry)
+            return
+        }
+
+        entry.phase = response.warnings.isEmpty ? .saved : .conflicted
         entry.detail = response.warnings.first?.message
         if response.warnings.isEmpty {
             onSaved?(key.sourceId, key.scope, acknowledged)
@@ -277,12 +351,14 @@ final class GroupConfiguration {
     private func finishFailure(for key: Key, entry: Entry, error: Error) {
         entry.task = nil
         entry.phase = .failed
+        entry.inFlightConfiguration = nil
         entry.detail = error.localizedDescription.split(separator: "\n").first.map(String.init) ?? error.localizedDescription
-        entry.desired = entry.saved
+        entry.failureResponse = nil
 
         if let bridgeError = error as? BridgeClientError,
            case .commandFailed(_, let response) = bridgeError,
            let response {
+            entry.failureResponse = response
             onResponse?(response)
             onWarnings?(response.warnings)
         }
@@ -303,6 +379,10 @@ final class GroupConfiguration {
             }
             return Configuration(selectedLeafIds: Array(selected), enabledTargets: entry.desired.enabledTargets)
         case .setTarget(let identifier, let enabled):
+            let availableTargetIds = entry.snapshot.targetLeafIdsByTarget.isEmpty
+                ? Set(entry.desired.enabledTargets).union([identifier])
+                : Set(entry.snapshot.targetLeafIdsByTarget.keys).union(entry.snapshot.enabledTargets)
+            guard availableTargetIds.contains(identifier) else { return nil }
             var targets = Set(entry.desired.enabledTargets)
             if enabled {
                 targets.insert(identifier)
@@ -317,6 +397,15 @@ final class GroupConfiguration {
         snapshot.leafs.first { leaf in
             leaf.id == identifier || leaf.linkName == identifier || leaf.id.hasSuffix(":\(identifier)")
         }?.id
+    }
+
+    private func hasStaleSkillSelection(_ entry: Entry) -> Bool {
+        let availableLeafIds = Set(entry.snapshot.leafs.map(\.id))
+        let availableTargetIds = entry.snapshot.targetLeafIdsByTarget.isEmpty
+            ? Set(entry.desired.enabledTargets)
+            : Set(entry.snapshot.targetLeafIdsByTarget.keys).union(entry.snapshot.enabledTargets)
+        return entry.desired.selectedLeafIds.contains { !availableLeafIds.contains($0) }
+            || entry.desired.enabledTargets.contains { !availableTargetIds.contains($0) }
     }
 
     private func baseline(for snapshot: SourceSnapshot) -> Configuration {
@@ -336,7 +425,7 @@ final class GroupConfiguration {
     }
 
     private func phase(for snapshot: SourceSnapshot) -> Phase {
-        .idle
+        snapshot.ownership == "external" ? .readOnly : .idle
     }
 
     private func configuration(from response: BridgeResponse, fallback: Configuration) -> Configuration {

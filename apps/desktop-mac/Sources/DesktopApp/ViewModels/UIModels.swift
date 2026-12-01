@@ -48,8 +48,11 @@ enum PageViewState {
 enum SavePhase: String, Equatable {
     case idle
     case saving
+    case pending
     case saved
     case failed
+    case conflicted
+    case readOnly
 }
 
 struct SaveState: Equatable {
@@ -67,10 +70,16 @@ struct SaveState: Equatable {
             phase = .idle
         case .saving:
             phase = .saving
+        case .pending:
+            phase = .pending
         case .saved:
             phase = .saved
         case .failed:
             phase = .failed
+        case .conflicted:
+            phase = .conflicted
+        case .readOnly:
+            phase = .readOnly
         }
         self.detail = detail
     }

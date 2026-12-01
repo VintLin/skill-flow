@@ -713,7 +713,7 @@ final class WorkflowCoverageTests: XCTestCase {
 
         await model.setTargetEnabled("claude-code", enabled: false)
 
-        XCTAssertTrue(model.isTargetEnabled("claude-code"))
+        XCTAssertFalse(model.isTargetEnabled("claude-code"))
         XCTAssertEqual(model.saveState(for: "alpha").phase, .failed)
         XCTAssertEqual(model.saveState(for: "alpha").detail, "Primary cause: missing leaf mapping")
         XCTAssertEqual(model.toast?.style, .error)

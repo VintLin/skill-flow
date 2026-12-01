@@ -287,6 +287,10 @@
 "toast.rename.failed" = "Rename failed: %@";
 "toast.save.no_source_id" = "Save failed: missing source id.";
 "toast.save.failed" = "Save failed: %@";
+"configuration.status.saved" = "Saved";
+"configuration.status.pending" = "Waiting to save…";
+"configuration.status.conflicted" = "Configuration needs attention";
+"configuration.status.read_only" = "Read-only source";
 "toast.pinned_migration.failed" = "Pinned groups migration failed: %@";
 "issue.detail.import.selection_not_found" = "A selected Skill could not be found. Issue code: %@.";
 "issue.detail.import.selection_ambiguous" = "A selected Skill matched multiple items. Issue code: %@.";

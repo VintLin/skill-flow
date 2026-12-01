@@ -194,6 +194,10 @@ final class ImportScreenContainer {
         mainViewModel.configurationSaveState(for: card)
     }
 
+    func retryConfiguration(for card: ImportViewModel.Card) {
+        mainViewModel.retryConfiguration(for: card)
+    }
+
     func draft(for card: ImportViewModel.Card) -> ImportDraftState {
         if card.isInstalledLocally,
            let installedDraft = mainViewModel.importConfigurationDraft(for: card) {
@@ -332,9 +336,7 @@ final class ImportScreenContainer {
             return
         }
 
-        Task {
-            await mainViewModel.saveImportConfiguration(for: card, draft: draft)
-        }
+        mainViewModel.saveImportConfiguration(for: card, draft: draft)
     }
 
     private func refreshedImportCard(for card: ImportViewModel.Card) -> ImportViewModel.Card? {

@@ -287,6 +287,10 @@
 "toast.rename.failed" = "重命名失败：%@";
 "toast.save.no_source_id" = "保存失败：缺少来源 id。";
 "toast.save.failed" = "保存失败：%@";
+"configuration.status.saved" = "已保存";
+"configuration.status.pending" = "等待保存…";
+"configuration.status.conflicted" = "配置需要处理";
+"configuration.status.read_only" = "只读来源";
 "toast.pinned_migration.failed" = "置顶分组迁移失败：%@";
 "issue.detail.import.selection_not_found" = "未找到所选技能。问题码：%@。";
 "issue.detail.import.selection_ambiguous" = "所选技能匹配到了多个条目。问题码：%@。";

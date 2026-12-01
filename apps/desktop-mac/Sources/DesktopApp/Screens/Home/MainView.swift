@@ -1565,6 +1565,9 @@ struct MainView: View {
                                 onToggleAllTargets: {
                                     Task { await viewModel.toggleAllTargets(sourceId: card.id) }
                                 },
+                                onRetryConfiguration: {
+                                    viewModel.retryConfiguration(sourceId: card.id)
+                                },
                                 groupTagItems: homeTagSnapshot.tagsBySourceID[card.id] ?? [],
                                 groupTagSuggestions: homeTagSnapshot.suggestionsBySourceID[card.id] ?? [],
                                 canCreateGroupTag: (homeTagSnapshot.tagsBySourceID[card.id] ?? []).count < GroupTagController.maximumTagCount,

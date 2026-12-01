@@ -158,6 +158,9 @@ struct ImportScreen: View {
                         await container.handleImportAction(for: card)
                     }
                 },
+                onRetryConfiguration: {
+                    container.retryConfiguration(for: card)
+                },
                 groupTagItems: [],
                 groupTagSuggestions: [],
                 canCreateGroupTag: false,

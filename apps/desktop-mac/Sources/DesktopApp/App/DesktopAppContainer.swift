@@ -100,6 +100,9 @@ final class DesktopAppContainer {
                     expectedCurrentEnabled: expectedCurrentEnabled
                 )
             },
+            retryConfiguration: { [weak mainViewModel] sourceId in
+                mainViewModel?.retryConfiguration(sourceId: sourceId)
+            },
             onRenameGroup: { [weak mainViewModel] sourceId, title, originalDisplayName in
                 mainViewModel?.pendingDetailRename = PendingDetailRename(
                     sourceId: sourceId,

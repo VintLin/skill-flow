@@ -404,6 +404,7 @@ struct SharedGroupCard: View {
     let actionButtonIcon: ActionIcon
     let isActionButtonDisabled: Bool
     let onActionButton: (() -> Void)?
+    let onRetryConfiguration: (() -> Void)?
     let groupTagItems: [GroupTagDisplayItem]
     let groupTagSuggestions: [GroupTagDisplayItem]
     let canCreateGroupTag: Bool
@@ -452,6 +453,7 @@ struct SharedGroupCard: View {
         actionButtonIcon: ActionIcon = .import,
         isActionButtonDisabled: Bool = false,
         onActionButton: (() -> Void)? = nil,
+        onRetryConfiguration: (() -> Void)? = nil,
         groupTagItems: [GroupTagDisplayItem] = [],
         groupTagSuggestions: [GroupTagDisplayItem] = [],
         canCreateGroupTag: Bool = false,
@@ -485,6 +487,7 @@ struct SharedGroupCard: View {
         self.actionButtonIcon = actionButtonIcon
         self.isActionButtonDisabled = isActionButtonDisabled
         self.onActionButton = onActionButton
+        self.onRetryConfiguration = onRetryConfiguration
         self.groupTagItems = groupTagItems
         self.groupTagSuggestions = groupTagSuggestions
         self.canCreateGroupTag = canCreateGroupTag
@@ -501,11 +504,23 @@ struct SharedGroupCard: View {
     }
 
     private var isSaving: Bool {
-        card.saveState.phase == .saving
+        card.saveState.phase == .saving || card.saveState.phase == .pending
+    }
+
+    private var isOperationBusy: Bool {
+        isUpdating || isQueued
+    }
+
+    private var isConfigurationReadOnly: Bool {
+        card.saveState.phase == .readOnly
+    }
+
+    private var configurationNeedsRetry: Bool {
+        card.saveState.phase == .failed || card.saveState.phase == .conflicted
     }
 
     private var isBusy: Bool {
-        isSaving || isUpdating || isQueued
+        isOperationBusy
     }
 
     private var originalNameHelpText: String? {
@@ -609,7 +624,7 @@ struct SharedGroupCard: View {
             isDeletingTags = false
         }
         .overlay {
-            if isBusy && displayMode.busyMessageStyle != .downloading {
+            if (isBusy || isSaving) && displayMode.busyMessageStyle != .downloading {
                 RoundedRectangle(cornerRadius: scale.cornerRadius)
                     .fill(Self.busyOverlayScrimColor(for: theme))
                     .overlay {
@@ -668,11 +683,27 @@ struct SharedGroupCard: View {
 
     @ViewBuilder
     private var headerAction: some View {
-        if showsPrimaryActionButton {
+        if configurationNeedsRetry, let onRetryConfiguration {
+            retryConfigurationButton(action: onRetryConfiguration)
+        } else if showsPrimaryActionButton {
             importButton
         } else {
             pinButton
         }
+    }
+
+    private func retryConfigurationButton(action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Label(t("import.action.retry_prepare"), systemImage: "arrow.clockwise")
+                .font(.system(size: scale.metaSize, weight: .semibold))
+                .foregroundStyle(AppTheme.textPrimary(for: theme))
+                .padding(.horizontal, 8)
+                .padding(.vertical, 6)
+                .background(AppTheme.documentBlock(for: theme))
+                .clipShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(t("import.action.retry_prepare"))
     }
 
     private var headerPrimaryContent: some View {
@@ -813,10 +844,10 @@ struct SharedGroupCard: View {
             kind: .icon,
             theme: theme,
             accent: accent,
-            isEnabled: !isBusy,
+            isEnabled: !isBusy && !isConfigurationReadOnly,
             isActive: isActionMenuOpen
         )
-        .disabled(isBusy)
+        .disabled(isOperationBusy || isConfigurationReadOnly)
         .onPreferenceChange(GroupCardActionButtonFrameKey.self) { frame in
             actionButtonFrame = frame
         }
@@ -1562,10 +1593,10 @@ struct SharedGroupCard: View {
             kind: .switch,
             theme: theme,
             accent: accent,
-            isEnabled: !isSaving,
+            isEnabled: !isOperationBusy && !isConfigurationReadOnly,
             isSelected: selection == .full
         )
-        .disabled(isSaving)
+        .disabled(isOperationBusy || isConfigurationReadOnly)
     }
 
     private var loadingPill: some View {

@@ -35,6 +35,7 @@ final class DetailScreenContainer {
     private let setSkillEnabledAction: (String, Bool, String) async -> Void
     private let toggleAllTargetsAction: (String) async -> Void
     private let setTargetEnabledAction: (String, Bool, Bool, String) async -> Void
+    private let retryConfigurationAction: (String) -> Void
     private var cachedDetailSourceId: String?
     private var cachedDetailRevision: String?
     var onRenameGroup: ((String, String, String) -> Void)?
@@ -69,6 +70,7 @@ final class DetailScreenContainer {
         setSkillEnabled: @escaping (String, Bool, String) async -> Void = { _, _, _ in },
         toggleAllTargets: @escaping (String) async -> Void = { _ in },
         setTargetEnabled: @escaping (String, Bool, Bool, String) async -> Void = { _, _, _, _ in },
+        retryConfiguration: @escaping (String) -> Void = { _ in },
         onRenameGroup: ((String, String, String) -> Void)? = nil
     ) {
         self.state = state
@@ -85,6 +87,7 @@ final class DetailScreenContainer {
         self.setSkillEnabledAction = setSkillEnabled
         self.toggleAllTargetsAction = toggleAllTargets
         self.setTargetEnabledAction = setTargetEnabled
+        self.retryConfigurationAction = retryConfiguration
         self.onRenameGroup = onRenameGroup
     }
 
@@ -102,6 +105,7 @@ final class DetailScreenContainer {
         setSkillEnabled: @escaping (String, Bool, String) async -> Void = { _, _, _ in },
         toggleAllTargets: @escaping (String) async -> Void = { _ in },
         setTargetEnabled: @escaping (String, Bool, Bool, String) async -> Void = { _, _, _, _ in },
+        retryConfiguration: @escaping (String) -> Void = { _ in },
         onRenameGroup: ((String, String, String) -> Void)? = nil
     ) {
         self.init(
@@ -118,7 +122,8 @@ final class DetailScreenContainer {
             toggleAllSkills: toggleAllSkills,
             setSkillEnabled: setSkillEnabled,
             toggleAllTargets: toggleAllTargets,
-            setTargetEnabled: setTargetEnabled
+            setTargetEnabled: setTargetEnabled,
+            retryConfiguration: retryConfiguration
         )
     }
 
@@ -276,6 +281,10 @@ final class DetailScreenContainer {
 
     func toggleAllTargets(sourceId: String) async {
         await toggleAllTargetsAction(sourceId)
+    }
+
+    func retryConfiguration(sourceId: String) {
+        retryConfigurationAction(sourceId)
     }
 
     func setTargetEnabled(

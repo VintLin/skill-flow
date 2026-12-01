@@ -75,6 +75,9 @@ struct MenuBarQuickConfigView: View {
                             onToggleAllTargets: {
                                 Task { await viewModel.toggleAllTargets(sourceId: card.id) }
                             },
+                            onRetryConfiguration: {
+                                viewModel.retryConfiguration(sourceId: card.id)
+                            },
                             groupTagItems: groupTagController.resolvedTags(forSourceId: card.id, locale: locale),
                             groupTagSuggestions: [],
                             canCreateGroupTag: false,

@@ -4,7 +4,7 @@ protocol DesktopSettingsCommanding: Sendable {
     func saveSettings(customTargets: [[String: String]], agentDisplayOrder: [String]) async throws -> BridgeResponse
 }
 
-protocol DesktopSourceMutationCommanding: Sendable {
+protocol DesktopSourceMutationCommanding: DesktopSourceApplying {
     func togglePinnedSource(sourceId: String) async throws -> BridgeResponse
     func updateSources(_ sourceIds: [String]?, onProgress: UpdateProgressHandler?) async throws -> BridgeResponse
     func renameSource(sourceId: String, displayName: String) async throws -> BridgeResponse

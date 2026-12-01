@@ -215,6 +215,7 @@ struct DetailScreen: View {
         fallbackRow: SourceRow?
     ) -> some View {
         let skills = detail?.skills ?? []
+        let isConfigurationReadOnly = detail?.saveState.phase == .readOnly
         let selectedItemId = DetailRouteBootstrap.selectedSidebarItemId(state: screenState, sourceId: groupId)
 
         return VStack(alignment: .leading, spacing: 0) {
@@ -229,10 +230,19 @@ struct DetailScreen: View {
                     }
 
                     VStack(alignment: .leading, spacing: 0) {
-                        detailGroupListRow(groupId: groupId, detail: detail, fallbackRow: fallbackRow)
+                        detailGroupListRow(
+                            groupId: groupId,
+                            detail: detail,
+                            fallbackRow: fallbackRow,
+                            isConfigurationReadOnly: isConfigurationReadOnly
+                        )
                         detailSkillsLabelRow
                         ForEach(skills) { skill in
-                            detailSkillListRow(groupId: groupId, skill: skill)
+                            detailSkillListRow(
+                                groupId: groupId,
+                                skill: skill,
+                                isConfigurationReadOnly: isConfigurationReadOnly
+                            )
                         }
                     }
                     .padding(.leading, 14)
@@ -275,10 +285,18 @@ struct DetailScreen: View {
                 detailSkillHeader(skill: selectedSkill, fallbackGroupId: groupId)
             }
 
+            if let saveState = detail?.saveState, saveState.phase != .idle {
+                configurationStatus(saveState, sourceId: groupId)
+            }
+
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     if showingGroupOverview {
-                        detailGroupOverview(groupId: groupId, detail: detail)
+                        detailGroupOverview(
+                            groupId: groupId,
+                            detail: detail,
+                            isConfigurationReadOnly: detail?.saveState.phase == .readOnly
+                        )
                     } else if isSkillLoading {
                         detailSkillLoadingPlaceholder()
                     } else if let selectedSkill {
@@ -308,13 +326,62 @@ struct DetailScreen: View {
         }
     }
 
+    private func configurationStatus(_ saveState: SaveState, sourceId: String) -> some View {
+        let statusText: String
+        switch saveState.phase {
+        case .idle:
+            statusText = ""
+        case .saving:
+            statusText = t("common.status.applying")
+        case .pending:
+            statusText = t("configuration.status.pending")
+        case .saved:
+            statusText = t("configuration.status.saved")
+        case .failed:
+            statusText = saveState.detail ?? t("toast.save.failed", "")
+        case .conflicted:
+            statusText = saveState.detail ?? t("configuration.status.conflicted")
+        case .readOnly:
+            statusText = t("configuration.status.read_only")
+        }
+
+        return HStack(spacing: 8) {
+            Text(statusText)
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(AppTheme.textPrimary(for: theme))
+                .lineLimit(2)
+
+            Spacer(minLength: 0)
+
+            if saveState.phase == .failed || saveState.phase == .conflicted {
+                Button(t("import.action.retry_prepare")) {
+                    container.retryConfiguration(sourceId: sourceId)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(AppTheme.documentBlock(for: theme))
+        .clipShape(RoundedRectangle(cornerRadius: 8))
+        .padding(.horizontal, 14)
+        .padding(.top, 10)
+    }
+
     private func detailGroupOverview(
         groupId: String,
-        detail: DetailViewModel?
+        detail: DetailViewModel?,
+        isConfigurationReadOnly: Bool
     ) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             detailTagRail(groupId: groupId)
-            detailAgentRail(groupId: groupId, detail: detail, isLoading: detail == nil)
+            detailAgentRail(
+                groupId: groupId,
+                detail: detail,
+                isLoading: detail == nil,
+                isConfigurationReadOnly: isConfigurationReadOnly
+            )
 
             if let detail, !detail.groupDocuments.isEmpty {
                 detailGroupDocuments(detail, groupId: groupId)
@@ -594,7 +661,8 @@ struct DetailScreen: View {
     private func detailGroupListRow(
         groupId: String,
         detail: DetailViewModel?,
-        fallbackRow: SourceRow?
+        fallbackRow: SourceRow?,
+        isConfigurationReadOnly: Bool
     ) -> some View {
         let isSelected = isShowingGroupOverview(groupId)
         return HStack(spacing: 10) {
@@ -611,7 +679,10 @@ struct DetailScreen: View {
 
             Spacer(minLength: 10)
 
-            detailToggleButton(selection: detail?.skillSelection ?? .empty) {
+            detailToggleButton(
+                selection: detail?.skillSelection ?? .empty,
+                isDisabled: isConfigurationReadOnly
+            ) {
                 Task { await container.toggleAllSkills(sourceId: groupId) }
             }
         }
@@ -632,7 +703,11 @@ struct DetailScreen: View {
         .frame(height: DetailSidebarLayout.skillDividerHeight)
     }
 
-    private func detailSkillListRow(groupId: String, skill: DetailViewModel.DetailSkill) -> some View {
+    private func detailSkillListRow(
+        groupId: String,
+        skill: DetailViewModel.DetailSkill,
+        isConfigurationReadOnly: Bool
+    ) -> some View {
         let isPending = screenState.pendingDetailSkillIdByGroup[groupId] == skill.id
         let isSelected = DetailRouteBootstrap.isSidebarSkillSelected(
             state: screenState,
@@ -665,11 +740,12 @@ struct DetailScreen: View {
                     .contentShape(RoundedRectangle(cornerRadius: 8))
             }
             .buttonStyle(.plain)
+            .disabled(isConfigurationReadOnly)
             .desktopMotionChip(
                 kind: .switch,
                 theme: theme,
                 accent: accent,
-                isEnabled: true,
+                isEnabled: !isConfigurationReadOnly,
                 isSelected: skill.isEnabled
             )
         }
@@ -813,7 +889,12 @@ struct DetailScreen: View {
         }
     }
 
-    private func detailAgentRail(groupId: String, detail: DetailViewModel?, isLoading: Bool = false) -> some View {
+    private func detailAgentRail(
+        groupId: String,
+        detail: DetailViewModel?,
+        isLoading: Bool = false,
+        isConfigurationReadOnly: Bool
+    ) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             Text(t("common.section.agents"))
                 .font(.system(size: 10, weight: .semibold))
@@ -822,7 +903,11 @@ struct DetailScreen: View {
 
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 10) {
-                    detailToggleButton(selection: detail?.targetSelection ?? .empty, isLoading: isLoading) {
+                    detailToggleButton(
+                        selection: detail?.targetSelection ?? .empty,
+                        isLoading: isLoading,
+                        isDisabled: isConfigurationReadOnly
+                    ) {
                         Task { await container.toggleAllTargets(sourceId: groupId) }
                     }
 
@@ -868,11 +953,12 @@ struct DetailScreen: View {
                             .clipShape(RoundedRectangle(cornerRadius: 10))
                         }
                         .buttonStyle(.plain)
+                        .disabled(isConfigurationReadOnly)
                         .desktopMotionChip(
                             kind: .pill,
                             theme: theme,
                             accent: accent,
-                            isEnabled: true,
+                            isEnabled: !isConfigurationReadOnly,
                             isSelected: target.isEnabled
                         )
                     }
@@ -1387,7 +1473,12 @@ struct DetailScreen: View {
         return sourceId
     }
 
-    private func detailToggleButton(selection: SelectionState, isLoading: Bool = false, action: @escaping () -> Void) -> some View {
+    private func detailToggleButton(
+        selection: SelectionState,
+        isLoading: Bool = false,
+        isDisabled: Bool = false,
+        action: @escaping () -> Void
+    ) -> some View {
         Button(action: action) {
             Group {
                 if isLoading {
@@ -1412,9 +1503,10 @@ struct DetailScreen: View {
             kind: .switch,
             theme: theme,
             accent: accent,
-            isEnabled: !isLoading,
+            isEnabled: !isLoading && !isDisabled,
             isSelected: selection == .full
         )
+        .disabled(isLoading || isDisabled)
     }
 
     private func detailSwitchLabel(_ selection: SelectionState) -> String {

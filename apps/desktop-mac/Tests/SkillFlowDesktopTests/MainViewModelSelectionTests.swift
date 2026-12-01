@@ -594,7 +594,7 @@ final class MainViewModelSelectionTests: XCTestCase {
         XCTAssertTrue(container.isHomeSidebarSectionExpanded("status"))
     }
 
-    func testSaveFailureRollsBackOptimisticEdit() async throws {
+    func testSaveFailureRetainsLatestDesiredEdit() async throws {
         let fixture = try TestFixture.install()
         try fixture.reset(state: .failureBaseline)
 
@@ -603,7 +603,7 @@ final class MainViewModelSelectionTests: XCTestCase {
         await model.setTargetEnabled("cursor", enabled: true)
         XCTAssertEqual(model.saveState(for: "alpha").phase, .failed)
         XCTAssertEqual(model.saveState(for: "alpha").detail, "Primary cause: missing leaf mapping")
-        XCTAssertFalse(model.isTargetEnabled("cursor"))
+        XCTAssertTrue(model.isTargetEnabled("cursor"))
         XCTAssertEqual(model.toast?.style, .error)
     }
 
