@@ -661,6 +661,42 @@ final class SettingsViewModelTests: XCTestCase {
     }
 
     @MainActor
+    func testInstallUpdateWaitsWhileProtectedOperationIsActive() async throws {
+        let defaults = UserDefaults(suiteName: suiteName)!
+        let archiveURL = URL(string: "https://github.com/VintLin/skill-flow/releases/download/v1.3.1/Skill-Flow-universal.zip")!
+        let checksumURL = URL(string: "https://github.com/VintLin/skill-flow/releases/download/v1.3.1/sha256.txt")!
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let stagedAppURL = root.appendingPathComponent("Skill Flow.app", isDirectory: true)
+        try FileManager.default.createDirectory(at: stagedAppURL, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        var installerCalled = false
+        let viewModel = SettingsViewModel(
+            state: DesktopAppState(),
+            store: DesktopSettingsStore(userDefaults: defaults),
+            updateChecker: FakeUpdateChecker(result: .success(.init(
+                version: "1.3.1",
+                releaseURL: URL(string: "https://github.com/VintLin/skill-flow/releases/tag/v1.3.1")!,
+                archiveURL: archiveURL,
+                checksumURL: checksumURL
+            ))),
+            currentVersionProvider: { "1.1.0" },
+            updatePreparer: { release, _ in
+                DesktopPreparedUpdate(version: release.version, archiveURL: root.appendingPathComponent("update.zip"), stagedAppURL: stagedAppURL)
+            },
+            preparedUpdateInstaller: { _ in installerCalled = true },
+            canInstallUpdate: { false }
+        )
+
+        await viewModel.checkForUpdates()
+        await viewModel.installUpdate()
+
+        XCTAssertEqual(viewModel.updateStatus, .readyToInstall)
+        XCTAssertTrue(viewModel.isInstallBlocked)
+        XCTAssertFalse(installerCalled)
+    }
+
+    @MainActor
     func testInstallUpdateFallsBackToReleasePageWhenInstallerURLIsMissing() async {
         let defaults = UserDefaults(suiteName: suiteName)!
         let releaseURL = URL(string: "https://github.com/VintLin/skill-flow/releases/tag/v1.3.1")!

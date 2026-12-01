@@ -30,9 +30,32 @@ _Avoid_: source scope, download scope
 An Installed Group whose source is available but whose requested Agent configuration has not fully applied.
 _Avoid_: import failure
 
+**Update Candidate**:
+A newer Stable release identified for the installed Skill Flow app before its update artifact has been downloaded and verified.
+_Avoid_: available installer
+
+**Downloaded Update**:
+A release artifact downloaded for the current app and retained for verification or later installation.
+_Avoid_: installed update
+
+**Ready to Install**:
+A Downloaded Update whose version, architecture, checksum, and app identity checks have passed and that awaits the user's confirmation to restart.
+_Avoid_: installed update
+
+**Install Attempt**:
+The user-confirmed transition that replaces the current app with a Ready to Install update and starts the new version.
+_Avoid_: silent update
+
+**Rollback**:
+Restoring the previously installed app after an Install Attempt fails before the new app is confirmed healthy.
+_Avoid_: update retry
+
 ## Relationships
 
 - **Import Discovery** produces an **Import Draft**.
 - An **Import Operation** turns an **Import Draft** into an **Installed Group**.
 - An **Installed Group** owns **Group Configuration** within a **Project Scope**.
 - **Partial Configuration** keeps the **Installed Group** available for retry.
+- An **Update Candidate** becomes a **Downloaded Update**, then **Ready to Install** after verification.
+- A **Ready to Install** update enters an **Install Attempt** only after explicit user confirmation.
+- A failed **Install Attempt** may trigger a **Rollback** while preserving the previous app version.

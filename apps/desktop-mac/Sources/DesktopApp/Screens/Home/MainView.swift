@@ -407,6 +407,7 @@ struct MainView: View {
     @State private var renameDraft = ""
     @State private var renameOriginalDisplayName = ""
     @State private var isGroupEditorPresented = false
+    @State private var isUpdateDetailPresented = false
     @State private var groupEditorTab: GroupEditorTab = .create
     @State private var groupEditorName = ""
     @State private var groupEditorSelectedSkills = Set<CollectionSkillRef>()
@@ -595,6 +596,13 @@ struct MainView: View {
             }
         }
         .tint(AppTheme.brand(for: accent))
+        .sheet(isPresented: $isUpdateDetailPresented) {
+            DesktopUpdateDetailView(
+                viewModel: settingsViewModel,
+                theme: theme,
+                onClose: { isUpdateDetailPresented = false }
+            )
+        }
         .onAppear {
             focusedSearchField = nil
             scheduleImplicitSearchFocusReset(for: homeViewModel.currentRoute)
@@ -1129,6 +1137,26 @@ struct MainView: View {
         toolbarIconButton(.settings) { navigation.showSettings() }
     }
 
+    @ViewBuilder
+    private var applicationUpdateIndicator: some View {
+        switch settingsViewModel.updateStatus {
+        case .available, .updateAvailable, .readyToInstall, .failed:
+            Button {
+                isUpdateDetailPresented = true
+            } label: {
+                Image(systemName: settingsViewModel.updateStatus == .failed ? "exclamationmark.triangle.fill" : "arrow.down.circle.fill")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(settingsViewModel.updateStatus == .failed ? .orange : AppTheme.brand(for: accent, in: theme))
+                    .frame(width: Self.toolbarButtonSize, height: Self.toolbarButtonSize)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help(t("settings.row.check_updates.title"))
+        default:
+            EmptyView()
+        }
+    }
+
     private var usageRefreshButton: some View {
         Button {
             Task { await viewModel.refreshUsageAnalytics() }
@@ -1436,6 +1464,7 @@ struct MainView: View {
             usageButton
             groupEditorButton
             homeUpdateButton
+            applicationUpdateIndicator
             settingsButton
         }
         .padding(.leading, leadingPadding)

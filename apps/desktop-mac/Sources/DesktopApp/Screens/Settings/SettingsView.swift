@@ -7,6 +7,7 @@ struct SettingsView: View {
     @State private var targetedAgentRowTargetId: String?
     @State private var isTargetingAgentListEnd = false
     @State private var draggingAgentTargetId: String?
+    @State private var isUpdateConfirmationPresented = false
     @Bindable var viewModel: SettingsViewModel
 
     var theme: DesktopThemeMode = .light
@@ -137,6 +138,17 @@ struct SettingsView: View {
 
     var body: some View {
         customContent
+            .alert(
+                t("settings.update.confirm.title"),
+                isPresented: $isUpdateConfirmationPresented
+            ) {
+                Button(t("settings.update.confirm.later"), role: .cancel) {}
+                Button(t("settings.update.confirm.restart")) {
+                    Task { await viewModel.installUpdate() }
+                }
+            } message: {
+                Text(t("settings.update.confirm.message", viewModel.latestVersion ?? "-"))
+            }
     }
 
     private var customContent: some View {
@@ -234,18 +246,65 @@ struct SettingsView: View {
                         }
 
                         settingsRow(title: t("settings.row.check_updates.title"), description: updateStatusDescription) {
-                            if viewModel.updateStatus == .checking || viewModel.updateStatus == .installing {
+                            if viewModel.updateStatus == .downloading {
+                                VStack(alignment: .trailing, spacing: 4) {
+                                    ProgressView(value: viewModel.updateProgress)
+                                        .frame(width: controlColumnWidth)
+                                    Text("\(Int(viewModel.updateProgress * 100))%")
+                                        .font(.system(size: 11, weight: .medium, design: .monospaced))
+                                        .foregroundStyle(AppTheme.textMuted(for: theme))
+                                    Text("\(formatBytes(viewModel.updateDownloadedBytes)) / \(formatBytes(viewModel.updateTotalBytes)) · \(formatBytes(Int64(viewModel.updateDownloadSpeed)))/s")
+                                        .font(.system(size: 10, design: .monospaced))
+                                        .foregroundStyle(AppTheme.textMuted(for: theme))
+                                }
+                            } else if [.checking, .downloaded, .verifying, .installing, .restarting].contains(viewModel.updateStatus) {
                                 settingsActionLoadingIndicator()
                             } else {
                                 settingsActionButton(updateActionTitle) {
                                     Task {
-                                        if viewModel.updateStatus == .updateAvailable {
-                                            await viewModel.installUpdate()
+                                        if viewModel.updateStatus == .updateAvailable || viewModel.updateStatus == .readyToInstall {
+                                            if viewModel.updateStatus == .readyToInstall {
+                                                isUpdateConfirmationPresented = true
+                                            } else {
+                                                await viewModel.installUpdate()
+                                            }
                                         } else {
                                             await viewModel.checkForUpdates()
                                         }
                                     }
                                 }
+                                .disabled(viewModel.isInstallBlocked)
+                            }
+                        }
+
+                        if !viewModel.releaseNotes.isEmpty {
+                            settingsRow(
+                                title: t("settings.row.release_notes.title"),
+                                description: viewModel.releaseNotesUnavailable
+                                    ? t("settings.row.release_notes.unavailable")
+                                    : t("settings.row.release_notes.description")
+                            ) {
+                                VStack(alignment: .leading, spacing: 8) {
+                                    ForEach(viewModel.releaseNotes, id: \.version) { release in
+                                        VStack(alignment: .leading, spacing: 3) {
+                                            HStack(spacing: 8) {
+                                                Text(release.version)
+                                                    .font(.system(size: 12, weight: .semibold))
+                                                    .foregroundStyle(AppTheme.textPrimary(for: theme))
+                                                if let publishedAt = release.publishedAt {
+                                                    Text(publishedAt.formatted(date: .abbreviated, time: .omitted))
+                                                        .font(.system(size: 10))
+                                                        .foregroundStyle(AppTheme.textMuted(for: theme))
+                                                }
+                                            }
+                                            Text(release.notes.isEmpty ? t("settings.row.release_notes.unavailable") : release.notes)
+                                                .font(.system(size: 11))
+                                                .foregroundStyle(AppTheme.textMuted(for: theme))
+                                                .textSelection(.enabled)
+                                        }
+                                    }
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
                             }
                         }
 
@@ -320,13 +379,28 @@ struct SettingsView: View {
     }
 
     private var updateStatusDescription: String {
+        if viewModel.isInstallBlocked {
+            return t("settings.row.check_updates.description.blocked")
+        }
         switch viewModel.updateStatus {
         case .idle:
             return t("settings.row.check_updates.description.idle")
         case .checking:
             return t("settings.row.check_updates.description.checking")
+        case .available:
+            return t("settings.row.check_updates.description.available", viewModel.latestVersion ?? "-")
+        case .downloading:
+            return t("settings.row.check_updates.description.downloading")
+        case .downloaded:
+            return t("settings.row.check_updates.description.downloaded")
+        case .verifying:
+            return t("settings.row.check_updates.description.verifying")
+        case .readyToInstall:
+            return t("settings.row.check_updates.description.ready", viewModel.latestVersion ?? "-")
         case .installing:
             return t("settings.row.check_updates.description.installing")
+        case .restarting:
+            return t("settings.row.check_updates.description.restarting")
         case .installerOpened:
             return t("settings.row.check_updates.description.installer_opened")
         case .upToDate:
@@ -341,9 +415,14 @@ struct SettingsView: View {
     }
 
     private var updateActionTitle: String {
-        viewModel.updateStatus == .updateAvailable
+        viewModel.updateStatus == .updateAvailable || viewModel.updateStatus == .readyToInstall
             ? t("settings.action.install_update")
             : t("settings.action.check_updates")
+    }
+
+    private func formatBytes(_ bytes: Int64) -> String {
+        guard bytes > 0 else { return "-" }
+        return ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
     }
 
     @ViewBuilder

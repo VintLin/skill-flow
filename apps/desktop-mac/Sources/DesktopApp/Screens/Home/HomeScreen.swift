@@ -28,6 +28,7 @@ struct HomeScreen: View {
             .frame(minWidth: 980, minHeight: 640)
             .task {
                 await bootstrapOnAppear()
+                await settingsViewModel.checkForUpdatesIfNeeded()
             }
     }
 }

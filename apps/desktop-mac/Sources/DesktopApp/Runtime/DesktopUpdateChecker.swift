@@ -4,20 +4,44 @@ struct DesktopReleaseInfo: Equatable {
     let version: String
     let releaseURL: URL
     let installerURL: URL?
+    let archiveURL: URL?
+    let checksumURL: URL?
+    let publishedAt: Date?
+    let notes: String
 
-    init(version: String, releaseURL: URL, installerURL: URL? = nil) {
+    init(
+        version: String,
+        releaseURL: URL,
+        installerURL: URL? = nil,
+        archiveURL: URL? = nil,
+        checksumURL: URL? = nil,
+        publishedAt: Date? = nil,
+        notes: String = ""
+    ) {
         self.version = version
         self.releaseURL = releaseURL
         self.installerURL = installerURL
+        self.archiveURL = archiveURL
+        self.checksumURL = checksumURL
+        self.publishedAt = publishedAt
+        self.notes = notes
     }
 }
 
 protocol DesktopUpdateChecking: Sendable {
     func fetchLatestRelease() async throws -> DesktopReleaseInfo
+    func fetchReleaseHistory() async throws -> [DesktopReleaseInfo]
+}
+
+extension DesktopUpdateChecking {
+    func fetchReleaseHistory() async throws -> [DesktopReleaseInfo] {
+        [try await fetchLatestRelease()]
+    }
 }
 
 struct DesktopGitHubUpdateChecker: DesktopUpdateChecking {
     private let latestReleaseAPIURL = URL(string: "https://api.github.com/repos/VintLin/skill-flow/releases/latest")!
+    private let releasesAPIURL = URL(string: "https://api.github.com/repos/VintLin/skill-flow/releases?per_page=100")!
     private let session: URLSession
     private let gitHubCLIReleaseFetcher: (@Sendable () async throws -> Data)?
 
@@ -46,6 +70,19 @@ struct DesktopGitHubUpdateChecker: DesktopUpdateChecking {
         return try Self.releaseInfo(from: data)
     }
 
+    func fetchReleaseHistory() async throws -> [DesktopReleaseInfo] {
+        var request = URLRequest(url: releasesAPIURL)
+        request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+        let (data, response) = try await session.data(for: request)
+        guard let httpResponse = response as? HTTPURLResponse, (200..<300).contains(httpResponse.statusCode) else {
+            throw DesktopUpdateCheckError.invalidResponse
+        }
+
+        return try JSONDecoder().decode([GitHubReleasePayload].self, from: data)
+            .filter { !($0.draft ?? false) && !($0.prerelease ?? false) }
+            .map(Self.releaseInfo(from:))
+    }
+
     static func normalizedVersion(_ rawValue: String) -> String {
         let trimmed = rawValue.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.hasPrefix("v") || trimmed.hasPrefix("V") {
@@ -55,30 +92,54 @@ struct DesktopGitHubUpdateChecker: DesktopUpdateChecking {
     }
 
     static func preferredInstallerURL(from assets: [GitHubReleaseAsset]) -> URL? {
-        let dmgAssets = assets.filter { $0.name.lowercased().hasSuffix(".dmg") }
-        let preferredArch = currentArchitectureAssetToken()
-        let preferredAsset = dmgAssets.first { $0.name.localizedCaseInsensitiveContains(preferredArch) }
-            ?? dmgAssets.first { $0.name.localizedCaseInsensitiveContains("universal") }
-            ?? dmgAssets.first
-        guard let preferredAsset,
-              let installerURL = URL(string: preferredAsset.browserDownloadURL),
-              Self.isAllowedInstallerURL(installerURL, assetName: preferredAsset.name) else {
+        preferredAssetURL(from: assets, suffix: ".dmg")
+    }
+
+    static func preferredArchiveURL(from assets: [GitHubReleaseAsset]) -> URL? {
+        preferredAssetURL(from: assets, suffix: ".zip")
+    }
+
+    static func checksumURL(from assets: [GitHubReleaseAsset]) -> URL? {
+        guard let asset = assets.first(where: { $0.name.lowercased() == "sha256.txt" }),
+              let url = URL(string: asset.browserDownloadURL),
+              isAllowedAssetURL(url, assetName: asset.name) else {
             return nil
         }
-        return installerURL
+        return url
+    }
+
+    private static func preferredAssetURL(from assets: [GitHubReleaseAsset], suffix: String) -> URL? {
+        let matchingAssets = assets.filter { $0.name.lowercased().hasSuffix(suffix) }
+        let preferredArch = currentArchitectureAssetToken()
+        let preferredAsset = matchingAssets.first { $0.name.localizedCaseInsensitiveContains(preferredArch) }
+            ?? matchingAssets.first { $0.name.localizedCaseInsensitiveContains("universal") }
+            ?? matchingAssets.first
+        guard let preferredAsset,
+              let url = URL(string: preferredAsset.browserDownloadURL),
+              isAllowedAssetURL(url, assetName: preferredAsset.name) else {
+            return nil
+        }
+        return url
     }
 
     private static func releaseInfo(from data: Data) throws -> DesktopReleaseInfo {
-        let payload = try JSONDecoder().decode(GitHubReleasePayload.self, from: data)
+        try releaseInfo(from: JSONDecoder().decode(GitHubReleasePayload.self, from: data))
+    }
+
+    private static func releaseInfo(from payload: GitHubReleasePayload) throws -> DesktopReleaseInfo {
         guard let releaseURL = URL(string: payload.htmlURL),
-              Self.isAllowedReleaseURL(releaseURL) else {
+              isAllowedReleaseURL(releaseURL) else {
             throw DesktopUpdateCheckError.invalidReleaseURL
         }
 
         return DesktopReleaseInfo(
-            version: Self.normalizedVersion(payload.tagName),
+            version: normalizedVersion(payload.tagName),
             releaseURL: releaseURL,
-            installerURL: Self.preferredInstallerURL(from: payload.assets)
+            installerURL: preferredInstallerURL(from: payload.assets),
+            archiveURL: preferredArchiveURL(from: payload.assets),
+            checksumURL: checksumURL(from: payload.assets),
+            publishedAt: payload.publishedAt.flatMap { ISO8601DateFormatter().date(from: $0) },
+            notes: payload.body ?? ""
         )
     }
 
@@ -124,12 +185,12 @@ struct DesktopGitHubUpdateChecker: DesktopUpdateChecking {
         return url.path.hasPrefix("/VintLin/skill-flow/releases")
     }
 
-    private static func isAllowedInstallerURL(_ url: URL, assetName: String) -> Bool {
+    private static func isAllowedAssetURL(_ url: URL, assetName: String) -> Bool {
         guard url.scheme?.lowercased() == "https",
               url.host?.lowercased() == "github.com",
               url.path.hasPrefix("/VintLin/skill-flow/releases/download/"),
-              assetName.lowercased().hasSuffix(".dmg"),
-              url.lastPathComponent.lowercased().hasSuffix(".dmg") else {
+              !assetName.isEmpty,
+              url.lastPathComponent == assetName else {
             return false
         }
         return true
@@ -150,11 +211,19 @@ struct GitHubReleasePayload: Decodable {
     let tagName: String
     let htmlURL: String
     let assets: [GitHubReleaseAsset]
+    let publishedAt: String?
+    let body: String?
+    let draft: Bool?
+    let prerelease: Bool?
 
     enum CodingKeys: String, CodingKey {
         case tagName = "tag_name"
         case htmlURL = "html_url"
         case assets
+        case publishedAt = "published_at"
+        case body
+        case draft
+        case prerelease
     }
 }
 

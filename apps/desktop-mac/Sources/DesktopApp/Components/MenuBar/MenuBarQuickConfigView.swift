@@ -12,6 +12,7 @@ struct MenuBarQuickConfigView: View {
 
     @State private var hoveredGroupId: String?
     @State private var hoverExpandTask: Task<Void, Never>?
+    @State private var isUpdateDetailPresented = false
 
     private let hoverExpandDelay: Duration = .milliseconds(500)
     private var theme: DesktopThemeMode {
@@ -108,6 +109,19 @@ struct MenuBarQuickConfigView: View {
                 Spacer(minLength: 0)
                 actionBar
             }
+
+            if isUpdateDetailPresented {
+                DesktopUpdateDetailView(
+                    viewModel: settingsViewModel,
+                    theme: theme,
+                    onClose: { isUpdateDetailPresented = false }
+                )
+                .frame(width: 344, height: 470)
+                .background(menuBackground)
+                .clipShape(RoundedRectangle(cornerRadius: 12))
+                .shadow(radius: 18)
+                .zIndex(20)
+            }
         }
         .frame(width: 360)
         .background(menuBackground)
@@ -184,6 +198,21 @@ struct MenuBarQuickConfigView: View {
             .buttonStyle(.plain)
             .padding(.horizontal, 0)
             .frame(height: 22)
+
+            if settingsViewModel.updateStatus == .available
+                || settingsViewModel.updateStatus == .updateAvailable
+                || settingsViewModel.updateStatus == .readyToInstall
+                || settingsViewModel.updateStatus == .failed {
+                Button {
+                    isUpdateDetailPresented = true
+                } label: {
+                    Image(systemName: settingsViewModel.updateStatus == .failed ? "exclamationmark.triangle.fill" : "arrow.down.circle.fill")
+                        .foregroundStyle(settingsViewModel.updateStatus == .failed ? .orange : AppTheme.brand(for: accent, in: theme))
+                        .frame(width: 22, height: 22)
+                }
+                .buttonStyle(.plain)
+                .help(t("settings.row.check_updates.title"))
+            }
 
             Spacer()
 

@@ -10,7 +10,13 @@ final class SettingsViewModel {
     enum UpdateStatus: Equatable {
         case idle
         case checking
+        case available
+        case downloading
+        case downloaded
+        case verifying
+        case readyToInstall
         case installing
+        case restarting
         case installerOpened
         case upToDate
         case updateAvailable
@@ -48,6 +54,14 @@ final class SettingsViewModel {
     nonisolated static let recentProjectScopesKey = "desktop.recentProjectScopes"
     nonisolated static let agentDisplayPreferencesKey = DesktopWorkspaceMemoryStore.agentDisplayPreferencesKey
     nonisolated static let customAgentsKey = "desktop.customAgents"
+    nonisolated static let updateLastCheckedAtKey = "desktop.update.lastCheckedAt"
+    nonisolated static let pendingUpdateKey = "desktop.update.pending"
+
+    private struct PersistedUpdate: Codable {
+        let version: String
+        let archiveURL: URL
+        let stagedAppURL: URL
+    }
 
     private let state: DesktopAppState
     private let store: DesktopSettingsStore
@@ -57,6 +71,9 @@ final class SettingsViewModel {
     private let currentVersionProvider: () -> String
     private let releaseURLOpener: (URL) -> Void
     private let updateInstaller: (URL) async throws -> Void
+    private let updatePreparer: (DesktopReleaseInfo, @Sendable @escaping (DesktopUpdateProgress) -> Void) async throws -> DesktopPreparedUpdate
+    private let preparedUpdateInstaller: (DesktopPreparedUpdate) throws -> Void
+    private let canInstallUpdate: () -> Bool
     private var hasPerformedBackgroundUpdateCheck = false
 
     private(set) var updateStatus: UpdateStatus = .idle
@@ -64,6 +81,13 @@ final class SettingsViewModel {
     private(set) var latestVersion: String?
     var releaseURL: URL?
     var installerURL: URL?
+    private(set) var releaseNotes: [DesktopReleaseInfo] = []
+    private(set) var releaseNotesUnavailable = false
+    private(set) var updateProgress: Double = 0
+    private(set) var updateDownloadedBytes: Int64 = 0
+    private(set) var updateTotalBytes: Int64 = 0
+    private(set) var updateDownloadSpeed: Double = 0
+    private(set) var preparedUpdate: DesktopPreparedUpdate?
 
     var autoLaunch: Bool {
         get { state.settings.autoLaunch }
@@ -139,7 +163,12 @@ final class SettingsViewModel {
             Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "dev"
         },
         releaseURLOpener: @escaping (URL) -> Void = { NSWorkspace.shared.open($0) },
-        updateInstaller: @escaping (URL) async throws -> Void = { try await DesktopUpdateInstaller.install(from: $0) }
+        updateInstaller: @escaping (URL) async throws -> Void = { try await DesktopUpdateInstaller.install(from: $0) },
+        updatePreparer: @escaping (DesktopReleaseInfo, @Sendable @escaping (DesktopUpdateProgress) -> Void) async throws -> DesktopPreparedUpdate = { release, progress in
+            try await DesktopUpdateInstaller.prepare(release: release, progress: progress)
+        },
+        preparedUpdateInstaller: @escaping (DesktopPreparedUpdate) throws -> Void = { try DesktopUpdateInstaller.install(preparedUpdate: $0) },
+        canInstallUpdate: @escaping () -> Bool = { true }
     ) {
         self.state = state
         self.store = store
@@ -149,8 +178,12 @@ final class SettingsViewModel {
         self.currentVersionProvider = currentVersionProvider
         self.releaseURLOpener = releaseURLOpener
         self.updateInstaller = updateInstaller
+        self.updatePreparer = updatePreparer
+        self.preparedUpdateInstaller = preparedUpdateInstaller
+        self.canInstallUpdate = canInstallUpdate
         self.currentVersion = currentVersionProvider()
         self.state.settings = store.load()
+        restorePendingUpdate()
     }
 
     var currentAccent: DesktopAccentColor {
@@ -381,14 +414,34 @@ final class SettingsViewModel {
     func checkForUpdates() async {
         updateStatus = .checking
         currentVersion = currentVersionProvider()
+        updateProgress = 0
+        releaseNotesUnavailable = false
+        updateDownloadedBytes = 0
+        updateTotalBytes = 0
+        updateDownloadSpeed = 0
 
         do {
             let release = try await updateChecker.fetchLatestRelease()
+            store.userDefaults.set(Date().timeIntervalSince1970, forKey: Self.updateLastCheckedAtKey)
             latestVersion = release.version
             releaseURL = release.releaseURL
             installerURL = release.installerURL
+            if release.archiveURL != nil, release.checksumURL != nil {
+                let history = try? await updateChecker.fetchReleaseHistory()
+                releaseNotesUnavailable = history == nil
+                releaseNotes = history?.filter {
+                    Self.isVersion($0.version, newerThan: currentVersion)
+                } ?? [release]
+            } else {
+                releaseNotes = [release]
+            }
             if Self.isVersion(release.version, newerThan: currentVersion) {
-                updateStatus = .updateAvailable
+                if release.archiveURL != nil, release.checksumURL != nil {
+                    updateStatus = .available
+                    await prepareUpdate(release)
+                } else {
+                    updateStatus = .updateAvailable
+                }
             } else if Self.isVersion(currentVersion, newerThan: release.version) {
                 updateStatus = .runningNewerBuild
             } else {
@@ -398,6 +451,10 @@ final class SettingsViewModel {
             latestVersion = nil
             releaseURL = nil
             installerURL = nil
+            releaseNotes = []
+            releaseNotesUnavailable = false
+            preparedUpdate = nil
+            clearPendingUpdate()
             updateStatus = .failed
         }
     }
@@ -407,6 +464,10 @@ final class SettingsViewModel {
             return
         }
         hasPerformedBackgroundUpdateCheck = true
+        let lastCheckedAt = store.userDefaults.double(forKey: Self.updateLastCheckedAtKey)
+        guard lastCheckedAt == 0 || Date().timeIntervalSince1970 - lastCheckedAt >= 24 * 60 * 60 else {
+            return
+        }
         await checkForUpdates()
     }
 
@@ -415,6 +476,21 @@ final class SettingsViewModel {
     }
 
     func installUpdate() async {
+        if let preparedUpdate {
+            guard canInstallUpdate() else {
+                return
+            }
+            updateStatus = .installing
+            do {
+                try preparedUpdateInstaller(preparedUpdate)
+                clearPendingUpdate()
+                updateStatus = .restarting
+            } catch {
+                updateStatus = .failed
+            }
+            return
+        }
+
         guard let installerURL else {
             openReleasePage()
             return
@@ -427,6 +503,73 @@ final class SettingsViewModel {
         } catch {
             updateStatus = .failed
         }
+    }
+
+    private func prepareUpdate(_ release: DesktopReleaseInfo) async {
+        updateStatus = .downloading
+        updateProgress = 0
+        do {
+            let prepared = try await updatePreparer(release) { [weak self] progress in
+                Task { @MainActor in
+                    self?.updateProgress = progress.fraction
+                    self?.updateDownloadedBytes = progress.receivedBytes
+                    self?.updateTotalBytes = progress.totalBytes
+                    self?.updateDownloadSpeed = progress.speedBytesPerSecond
+                }
+            }
+            preparedUpdate = prepared
+            persistPendingUpdate(prepared)
+            updateStatus = .downloaded
+            updateStatus = .verifying
+            updateProgress = 1
+            updateStatus = .readyToInstall
+        } catch {
+            preparedUpdate = nil
+            clearPendingUpdate()
+            updateStatus = .failed
+        }
+    }
+
+    private func persistPendingUpdate(_ update: DesktopPreparedUpdate) {
+        let persisted = PersistedUpdate(
+            version: update.version,
+            archiveURL: update.archiveURL,
+            stagedAppURL: update.stagedAppURL
+        )
+        guard let data = try? JSONEncoder().encode(persisted) else {
+            return
+        }
+        store.userDefaults.set(data, forKey: Self.pendingUpdateKey)
+    }
+
+    private func restorePendingUpdate() {
+        guard let data = store.userDefaults.data(forKey: Self.pendingUpdateKey),
+              let persisted = try? JSONDecoder().decode(PersistedUpdate.self, from: data),
+              FileManager.default.fileExists(atPath: persisted.archiveURL.path),
+              FileManager.default.fileExists(atPath: persisted.stagedAppURL.path) else {
+            clearPendingUpdate()
+            return
+        }
+        let restoredUpdate = DesktopPreparedUpdate(
+            version: persisted.version,
+            archiveURL: persisted.archiveURL,
+            stagedAppURL: persisted.stagedAppURL
+        )
+        guard (try? DesktopUpdateInstaller.verifyPreparedUpdate(restoredUpdate)) != nil else {
+            clearPendingUpdate()
+            return
+        }
+        preparedUpdate = restoredUpdate
+        latestVersion = persisted.version
+        updateStatus = .readyToInstall
+    }
+
+    private func clearPendingUpdate() {
+        store.userDefaults.removeObject(forKey: Self.pendingUpdateKey)
+    }
+
+    var isInstallBlocked: Bool {
+        preparedUpdate != nil && !canInstallUpdate()
     }
 
     private static func isVersion(_ lhs: String, newerThan rhs: String) -> Bool {

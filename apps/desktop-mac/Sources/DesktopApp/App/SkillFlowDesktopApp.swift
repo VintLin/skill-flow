@@ -40,11 +40,20 @@ struct SkillFlowDesktopApp: App {
             }
             .environment(\.locale, selectedLocale)
         } label: {
-            if let image = MenuBarIcon.image() {
-                Image(nsImage: image)
-                    .renderingMode(.template)
-            } else {
-                Image(systemName: menuIcon)
+            ZStack(alignment: .topTrailing) {
+                if let image = MenuBarIcon.image() {
+                    Image(nsImage: image)
+                        .renderingMode(.template)
+                } else {
+                    Image(systemName: menuIcon)
+                }
+
+                if hasApplicationUpdate {
+                    Circle()
+                        .fill(container.settingsViewModel.updateStatus == .failed ? .orange : .green)
+                        .frame(width: 5, height: 5)
+                        .offset(x: 2, y: -1)
+                }
             }
         }
         .menuBarExtraStyle(.window)
@@ -57,6 +66,15 @@ struct SkillFlowDesktopApp: App {
     private var menuIcon: String {
         container.mainViewModel.healthStatus.menuIconSystemName
     }
+
+    private var hasApplicationUpdate: Bool {
+        switch container.settingsViewModel.updateStatus {
+        case .available, .updateAvailable, .readyToInstall, .failed:
+            return true
+        default:
+            return false
+        }
+    }
 }
 
 @MainActor
@@ -64,6 +82,9 @@ final class SkillFlowApplicationDelegate: NSObject, NSApplicationDelegate {
     weak var terminationCoordinator: ApplicationTerminationCoordinator?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 30) {
+            DesktopUpdateInstaller.cleanupBackupIfPresent()
+        }
         DispatchQueue.main.async {
             self.activateMainWindow()
         }

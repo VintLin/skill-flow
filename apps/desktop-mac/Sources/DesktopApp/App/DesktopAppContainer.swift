@@ -40,7 +40,13 @@ final class DesktopAppContainer {
             commandFacade: resolvedCommandFacade,
             mutationCoordinator: mutationCoordinator
         )
-        self.settingsViewModel = SettingsViewModel(state: resolvedRuntime.state, commandFacade: resolvedCommandFacade)
+        self.settingsViewModel = SettingsViewModel(
+            state: resolvedRuntime.state,
+            commandFacade: resolvedCommandFacade,
+            canInstallUpdate: { [weak mainViewModel] in
+                !(mainViewModel?.hasActiveProtectedOperation ?? false)
+            }
+        )
         self.groupTagController = GroupTagController(
             state: resolvedRuntime.state,
             store: groupTagStore,
