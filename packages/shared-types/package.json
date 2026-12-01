@@ -1,6 +1,6 @@
 {
   "name": "@skill-flow/shared-types",
-  "version": "1.6.22",
+  "version": "1.6.23",
   "type": "module",
   "private": true,
   "main": "dist/protocol.js",

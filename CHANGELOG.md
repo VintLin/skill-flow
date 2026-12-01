@@ -4,6 +4,18 @@ All notable changes to `skill-flow` will be documented in this file.
 
 ## Unreleased
 
+## v1.6.23 - 2026-12-01
+
+### Added
+
+- Added shared Installed Group configuration state across the Import, Home, Detail, and menu bar surfaces.
+- Added queued configuration saves, retryable failures, conflict detection, read-only handling, and project-scope isolation.
+
+### Changed
+
+- Installed Group edits now preserve the latest user intent while a save is in flight.
+- Desktop configuration saves now use the shared mutation coordinator and expose their state in the UI.
+
 ## v1.6.22 - 2026-12-01
 
 ### Fixed
