@@ -94,25 +94,6 @@ describe("project observations", () => {
     expect(byTool.get("opencode")?.projectPath).toBe(opencodeProjectPath);
   });
 
-  test("collectProjectObservations includes the latest Mistral Vibe session project", async () => {
-    const homeDir = await fs.mkdtemp(path.join(os.tmpdir(), "skill-flow-vibe-observations-"));
-    const projectPath = path.join(homeDir, "src", "vibe-repo");
-    const sessionDir = path.join(homeDir, ".vibe", "logs", "session", "session-1");
-
-    await fs.mkdir(sessionDir, { recursive: true });
-    await fs.writeFile(
-      path.join(sessionDir, "meta.json"),
-      JSON.stringify({ cwd: projectPath }),
-    );
-    await fs.writeFile(path.join(sessionDir, "messages.jsonl"), "{}\n");
-
-    const observations = await collectProjectObservations(homeDir);
-    const vibe = observations.find((observation) => observation.tool === "mistral-vibe");
-
-    expect(vibe?.projectId).toBe(projectPath);
-    expect(vibe?.projectPath).toBe(projectPath);
-  });
-
   test("collectProjectObservations scans live Codex sessions and Gemini chat directories", async () => {
     const homeDir = await fs.mkdtemp(path.join(os.tmpdir(), "skill-flow-current-session-observations-"));
     const codexPath = path.join(homeDir, "src", "codex-repo");
@@ -135,5 +116,31 @@ describe("project observations", () => {
       expect.objectContaining({ tool: "codex", projectPath: codexPath, projectId: codexPath }),
       expect.objectContaining({ tool: "gemini-cli", projectPath: geminiPath, projectId: geminiPath }),
     ]));
+  });
+
+  test("Claude project identity uses the session-start cwd", async () => {
+    const homeDir = await fs.mkdtemp(path.join(os.tmpdir(), "skill-flow-claude-start-cwd-"));
+    await fs.mkdir(path.join(homeDir, ".claude", "projects", "session"), { recursive: true });
+    await fs.writeFile(
+      path.join(homeDir, ".claude", "projects", "session", "session.jsonl"),
+      [
+        JSON.stringify({ timestamp: "2026-08-23T00:00:00.000Z", cwd: "/work/start-project" }),
+        JSON.stringify({ timestamp: "2026-08-23T00:01:00.000Z", cwd: "/work/entered-later" }),
+      ].join("\n"),
+    );
+
+    const observation = (await collectProjectObservations(homeDir))
+      .find((item) => item.tool === "claude-code");
+
+    expect(observation?.projectPath).toBe("/work/start-project");
+  });
+
+  test("project identity normalizes Windows paths on every host", () => {
+    const observations = collectProjectObservationsFromCodexSessions([
+      { session_meta: { payload: { cwd: "C:\\\\work\\\\skill-flow\\\\" } } },
+    ]);
+
+    expect(observations[0]?.projectId).toBe("C:\\work\\skill-flow");
+    expect(observations[0]?.title).toBe("skill-flow");
   });
 });

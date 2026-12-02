@@ -3065,7 +3065,9 @@ export class SkillFlowApp {
   > {
     const runtimeView = await this.readRuntimeAuthorityView();
     const { manifest, lockFile, collections } = runtimeView;
-    const recentProjects = await this.recentProjectService.listRecentProjects().catch(() => []);
+    const recentProjects = await this.recentProjectService
+      .listRecentProjects(runtimeView.preferences.recentProjects)
+      .catch(() => runtimeView.preferences.recentProjects);
     const reconciledPreferences = await this.pruneMissingSourceIds({
       ...runtimeView.preferences,
       recentProjects,

@@ -433,7 +433,7 @@ final class SourceManagement {
     }
 
     private func applyUpdateList(_ response: BridgeResponse) {
-        applyListState(response)
+        applyList(response)
     }
 
     private func applyListState(_ response: BridgeResponse) {

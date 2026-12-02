@@ -16,7 +16,6 @@ import {
   GeminiTelemetryUsageCollector,
   GrokBuildUsageCollector,
   KimiCodeUsageCollector,
-  MistralVibeUsageCollector,
   OpenCodeUsageCollector,
   PiUsageCollector,
   WorkBuddyUsageCollector,
@@ -26,36 +25,6 @@ import {
 } from "../utils/usage-collectors.js";
 
 describe("usage collectors", () => {
-  test("extracts Mistral Vibe Skill calls and explicit commands with project context", async () => {
-    const root = await fs.mkdtemp(path.join(os.tmpdir(), "skill-flow-vibe-usage-"));
-    const projectPath = path.join(root, "project");
-    const sessionRoot = path.join(root, "session", "unified", "session-1");
-    await fs.mkdir(path.join(sessionRoot, "journal"), { recursive: true });
-    await fs.writeFile(
-      path.join(sessionRoot, "meta.json"),
-      JSON.stringify({ environment: { working_directory: projectPath } }),
-    );
-    await fs.writeFile(
-      path.join(sessionRoot, "journal", "1.jsonl"),
-      [
-        JSON.stringify({ timestamp: "2026-08-23T00:00:00.000Z", role: "user", content: "$mattpocock-skills:diagnosing-bugs" }),
-        JSON.stringify({ timestamp: "2026-08-23T00:01:00.000Z", role: "assistant", content: [{ type: "tool_use", name: "activate_skill", input: { skill: "mattpocock-skills:diagnosing-bugs" } }] }),
-        JSON.stringify({ timestamp: "2026-08-23T00:02:00.000Z", role: "assistant", content: "Read /tmp/skills/diagnosing-bugs/SKILL.md" }),
-      ].join("\n"),
-    );
-
-    const result = await new MistralVibeUsageCollector([path.join(root, "session")]).scan({
-      now: new Date("2026-08-23T00:03:00.000Z"),
-      budget: { perSourceBudgetMs: 5000, maxFiles: 500, maxBytes: 536870912 },
-    });
-
-    expect(result.coverage.status).toBe("scanned");
-    expect(result.observations).toHaveLength(2);
-    expect(result.observations).toEqual(expect.arrayContaining([
-      expect.objectContaining({ agent: "mistral-vibe", evidenceKind: "explicit_command", rawProjectPath: projectPath }),
-      expect.objectContaining({ agent: "mistral-vibe", evidenceKind: "tool_call", rawProjectPath: projectPath }),
-    ]));
-  });
   test("extracts Claude Code Skill tool calls from local session jsonl", async () => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), "skill-flow-usage-collector-"));
     const projectPath = path.join(root, "project");
@@ -622,7 +591,6 @@ describe("usage collectors", () => {
       "kimi-code",
       "opencode",
       "gemini-cli",
-      "mistral-vibe",
     ]);
     expect(createDefaultSupportedUsageAgents()).toEqual(TARGET_ORDER);
     expect(createImplementedUsageAgentPolicies().map((policy) => policy.agent)).toEqual(collectorAgents);

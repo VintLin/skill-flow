@@ -1,9 +1,13 @@
 import fs from "node:fs/promises";
+import { execFile } from "node:child_process";
 import os from "node:os";
 import path from "node:path";
+import { promisify } from "node:util";
+
+const execFileAsync = promisify(execFile);
 
 export type ProjectObservation = {
-  tool: "claude-code" | "codex" | "gemini-cli" | "opencode" | "mistral-vibe";
+  tool: "claude-code" | "codex" | "gemini-cli" | "opencode";
   projectId: string;
   title: string;
   observedAt: string;
@@ -32,7 +36,9 @@ function normalizeProjectPath(inputPath: string | undefined): string | null {
   if (!inputPath) {
     return null;
   }
-  const normalized = path.normalize(inputPath).replace(/[\\/]+$/, "");
+  const isWindowsPath = /^[A-Za-z]:[\\/]/.test(inputPath) || inputPath.includes("\\");
+  const normalized = (isWindowsPath ? path.win32.normalize(inputPath) : path.normalize(inputPath))
+    .replace(/[\\/]+$/, "");
   return normalized || null;
 }
 
@@ -41,7 +47,9 @@ function basenameMaybe(inputPath: string | undefined): string | null {
   if (!normalizedPath) {
     return null;
   }
-  const base = path.basename(normalizedPath);
+  const base = /^[A-Za-z]:[\\/]/.test(normalizedPath) || normalizedPath.includes("\\")
+    ? path.win32.basename(normalizedPath)
+    : path.basename(normalizedPath);
   return base || null;
 }
 
@@ -310,8 +318,8 @@ async function collectClaudeObservations(homeDir: string): Promise<ProjectObserv
       if (!content) continue;
 
       let lastTimestamp: string | null = null;
-      let lastCwd: string | null = null;
-      let lastRepoUrl: string | null = null;
+      let firstCwd: string | null = null;
+      let firstRepoUrl: string | null = null;
       for (const line of content.split("\n")) {
         const trimmed = line.trim();
         if (!trimmed) continue;
@@ -319,9 +327,9 @@ async function collectClaudeObservations(homeDir: string): Promise<ProjectObserv
           const parsed = JSON.parse(trimmed) as ClaudeLogLine;
           const ts = toIsoString(parsed.timestamp);
           if (ts) lastTimestamp = ts;
-          if (typeof parsed.cwd === "string") lastCwd = parsed.cwd;
+          if (!firstCwd && typeof parsed.cwd === "string") firstCwd = parsed.cwd;
           const repoUrl = parsed.git?.repository_url;
-          if (typeof repoUrl === "string") lastRepoUrl = repoUrl;
+          if (!firstRepoUrl && typeof repoUrl === "string") firstRepoUrl = repoUrl;
         } catch {
           // Ignore malformed lines.
         }
@@ -330,8 +338,8 @@ async function collectClaudeObservations(homeDir: string): Promise<ProjectObserv
       const observedAt =
         lastTimestamp ?? (await statMtimeIso(filePath)) ?? new Date(0).toISOString();
       const project = deriveProjectIdentity({
-        repositoryUrl: lastRepoUrl ?? undefined,
-        projectPath: lastCwd ?? undefined,
+        repositoryUrl: firstRepoUrl ?? undefined,
+        projectPath: firstCwd ?? undefined,
       });
       if (!project) continue;
 
@@ -340,7 +348,7 @@ async function collectClaudeObservations(homeDir: string): Promise<ProjectObserv
         projectId: project.projectId,
         title: project.title,
         observedAt,
-        ...(lastCwd ? { projectPath: lastCwd } : {}),
+        ...(firstCwd ? { projectPath: firstCwd } : {}),
       });
   }
 
@@ -401,6 +409,7 @@ async function collectOpencodeObservations(_homeDir: string): Promise<ProjectObs
   const candidateRoots = [
     path.join(_homeDir, ".config", "opencode"),
     path.join(_homeDir, ".opencode"),
+    path.join(_homeDir, ".local", "share", "opencode"),
   ];
   const observations: ProjectObservation[] = [];
   const seen = new Set<string>();
@@ -443,78 +452,50 @@ async function collectOpencodeObservations(_homeDir: string): Promise<ProjectObs
     observations.push(...collectProjectObservationsFromSessionPayloads(sessions, "opencode"));
   }
 
+  const databasePath = path.join(_homeDir, ".local", "share", "opencode", "opencode.db");
+  if (await pathExists(databasePath)) {
+    const databaseObservations = await collectOpenCodeDatabaseObservations(databasePath);
+    observations.push(...databaseObservations);
+  }
+
   return observations;
 }
 
-type VibeSessionMetadata = {
-  cwd?: string;
-  projectPath?: string;
-  project_path?: string;
-  workingDirectory?: string;
-  working_directory?: string;
-  environment?: VibeSessionMetadata;
-};
-
-function projectPathFromVibeValue(value: unknown): string | undefined {
-  if (!value || typeof value !== "object") {
-    return undefined;
+async function pathExists(filePath: string): Promise<boolean> {
+  try {
+    await fs.access(filePath);
+    return true;
+  } catch {
+    return false;
   }
-
-  const data = value as VibeSessionMetadata & { project?: VibeSessionMetadata; session?: VibeSessionMetadata };
-  return data.cwd
-    ?? data.projectPath
-    ?? data.project_path
-    ?? data.workingDirectory
-    ?? data.working_directory
-    ?? (data.project ? projectPathFromVibeValue(data.project) : undefined)
-    ?? (data.session ? projectPathFromVibeValue(data.session) : undefined)
-    ?? (data.environment ? projectPathFromVibeValue(data.environment) : undefined);
 }
 
-async function collectVibeObservations(homeDir: string): Promise<ProjectObservation[]> {
-  const vibeHome = process.env.VIBE_HOME?.trim() || path.join(homeDir, ".vibe");
-  const sessionsRoot = path.join(vibeHome, "logs", "session");
-  const roots = [sessionsRoot, path.join(sessionsRoot, "unified")];
-  const sessionRoots = new Set<string>();
-  for (const root of roots) {
-    for (const entry of await readDirSafe(root)) {
-      sessionRoots.add(path.join(root, entry));
-    }
-  }
-  const observations: ProjectObservation[] = [];
-
-  for (const sessionRoot of sessionRoots) {
-    const metadataPath = path.join(sessionRoot, "meta.json");
-    const metadataContent = await readFileSafe(metadataPath);
-    if (!metadataContent) {
-      continue;
-    }
-
-    let metadata: unknown;
-    try {
-      metadata = JSON.parse(metadataContent);
-    } catch {
-      continue;
-    }
-
-    const projectPath = normalizeProjectPath(projectPathFromVibeValue(metadata));
-    const project = deriveProjectIdentity({ projectPath: projectPath ?? undefined, repositoryUrl: undefined });
-    if (!project) {
-      continue;
-    }
-
-    const messagesPath = path.join(sessionRoot, "messages.jsonl");
-    const observedAt = (await statMtimeIso(messagesPath)) ?? (await statMtimeIso(metadataPath)) ?? new Date(0).toISOString();
-    observations.push({
-      tool: "mistral-vibe",
-      projectId: project.projectId,
-      title: project.title,
-      observedAt,
-      ...(projectPath ? { projectPath } : {}),
+async function collectOpenCodeDatabaseObservations(databasePath: string): Promise<ProjectObservation[]> {
+  try {
+    const { stdout } = await execFileAsync("sqlite3", [
+      "-json",
+      databasePath,
+      "SELECT directory FROM session WHERE directory IS NOT NULL AND directory <> '' GROUP BY directory;",
+    ], { timeout: 5000, maxBuffer: 1024 * 1024 });
+    const rows = JSON.parse(stdout.trim() || "[]") as unknown;
+    if (!Array.isArray(rows)) return [];
+    const observedAt = (await statMtimeIso(databasePath)) ?? new Date(0).toISOString();
+    return rows.flatMap((row) => {
+      if (typeof row !== "object" || row === null) return [];
+      const projectPath = normalizeProjectPath((row as Record<string, unknown>).directory as string | undefined);
+      const project = deriveProjectIdentity({ projectPath: projectPath ?? undefined, repositoryUrl: undefined });
+      if (!project) return [];
+      return [{
+        tool: "opencode" as const,
+        projectId: project.projectId,
+        title: project.title,
+        observedAt,
+        ...(projectPath ? { projectPath } : {}),
+      }];
     });
+  } catch {
+    return [];
   }
-
-  return observations;
 }
 
 export async function collectProjectObservations(
@@ -525,6 +506,5 @@ export async function collectProjectObservations(
     ...(await collectCodexObservations(homeDir)),
     ...(await collectGeminiObservations(homeDir)),
     ...(await collectOpencodeObservations(homeDir)),
-    ...(await collectVibeObservations(homeDir)),
   ];
 }

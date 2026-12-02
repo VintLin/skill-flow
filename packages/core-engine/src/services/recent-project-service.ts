@@ -135,8 +135,11 @@ export async function resolveUsableProjectPath(projectPath: string | undefined):
 }
 
 export class RecentProjectService {
-  async listRecentProjects(): Promise<RecentProject[]> {
+  async listRecentProjects(fallbackProjects: RecentProject[] = []): Promise<RecentProject[]> {
     const observations = await collectProjectObservations();
+    if (observations.length === 0 && fallbackProjects.length > 0) {
+      return fallbackProjects;
+    }
     const validatedObservations = (
       await Promise.all(
         observations.map(async (observation) => {
