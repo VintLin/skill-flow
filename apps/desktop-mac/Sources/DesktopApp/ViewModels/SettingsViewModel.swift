@@ -24,6 +24,12 @@ final class SettingsViewModel {
         case failed
     }
 
+    enum UpdateFailureKind: Equatable {
+        case check
+        case download
+        case install
+    }
+
     struct AgentDisplayRow: Identifiable, Equatable {
         let targetId: String
         let title: String
@@ -70,17 +76,18 @@ final class SettingsViewModel {
     private let updateChecker: any DesktopUpdateChecking
     private let currentVersionProvider: () -> String
     private let releaseURLOpener: (URL) -> Void
-    private let updateInstaller: (URL) async throws -> Void
+    private let externalInstaller: (URL) async throws -> Void
     private let updatePreparer: (DesktopReleaseInfo, @Sendable @escaping (DesktopUpdateProgress) -> Void) async throws -> DesktopPreparedUpdate
     private let preparedUpdateInstaller: (DesktopPreparedUpdate) throws -> Void
     private let canInstallUpdate: () -> Bool
     private var hasPerformedBackgroundUpdateCheck = false
+    private var discoveredRelease: DesktopReleaseInfo?
 
     private(set) var updateStatus: UpdateStatus = .idle
+    private(set) var updateFailureKind: UpdateFailureKind?
     private(set) var currentVersion: String
     private(set) var latestVersion: String?
     var releaseURL: URL?
-    var installerURL: URL?
     private(set) var releaseNotes: [DesktopReleaseInfo] = []
     private(set) var releaseNotesUnavailable = false
     private(set) var updateProgress: Double = 0
@@ -163,7 +170,7 @@ final class SettingsViewModel {
             Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "dev"
         },
         releaseURLOpener: @escaping (URL) -> Void = { NSWorkspace.shared.open($0) },
-        updateInstaller: @escaping (URL) async throws -> Void = { try await DesktopUpdateInstaller.install(from: $0) },
+        externalInstaller: @escaping (URL) async throws -> Void = { try await DesktopUpdateInstaller.install(from: $0) },
         updatePreparer: @escaping (DesktopReleaseInfo, @Sendable @escaping (DesktopUpdateProgress) -> Void) async throws -> DesktopPreparedUpdate = { release, progress in
             try await DesktopUpdateInstaller.prepare(release: release, progress: progress)
         },
@@ -177,7 +184,7 @@ final class SettingsViewModel {
         self.updateChecker = updateChecker
         self.currentVersionProvider = currentVersionProvider
         self.releaseURLOpener = releaseURLOpener
-        self.updateInstaller = updateInstaller
+        self.externalInstaller = externalInstaller
         self.updatePreparer = updatePreparer
         self.preparedUpdateInstaller = preparedUpdateInstaller
         self.canInstallUpdate = canInstallUpdate
@@ -413,6 +420,8 @@ final class SettingsViewModel {
 
     func checkForUpdates() async {
         updateStatus = .checking
+        updateFailureKind = nil
+        discoveredRelease = nil
         currentVersion = currentVersionProvider()
         updateProgress = 0
         releaseNotesUnavailable = false
@@ -423,22 +432,17 @@ final class SettingsViewModel {
         do {
             let release = try await updateChecker.fetchLatestRelease()
             store.userDefaults.set(Date().timeIntervalSince1970, forKey: Self.updateLastCheckedAtKey)
+            discoveredRelease = release
             latestVersion = release.version
             releaseURL = release.releaseURL
-            installerURL = release.installerURL
-            if release.archiveURL != nil, release.checksumURL != nil {
-                let history = try? await updateChecker.fetchReleaseHistory()
-                releaseNotesUnavailable = history == nil
-                releaseNotes = history?.filter {
-                    Self.isVersion($0.version, newerThan: currentVersion)
-                } ?? [release]
-            } else {
-                releaseNotes = [release]
-            }
+            let history = try? await updateChecker.fetchReleaseHistory()
+            releaseNotesUnavailable = history == nil
+            releaseNotes = history?.filter {
+                Self.isVersion($0.version, newerThan: currentVersion)
+            } ?? [release]
             if Self.isVersion(release.version, newerThan: currentVersion) {
                 if release.archiveURL != nil, release.checksumURL != nil {
                     updateStatus = .available
-                    await prepareUpdate(release)
                 } else {
                     updateStatus = .updateAvailable
                 }
@@ -450,11 +454,10 @@ final class SettingsViewModel {
         } catch {
             latestVersion = nil
             releaseURL = nil
-            installerURL = nil
             releaseNotes = []
             releaseNotesUnavailable = false
-            preparedUpdate = nil
-            clearPendingUpdate()
+            discoveredRelease = nil
+            updateFailureKind = .check
             updateStatus = .failed
         }
     }
@@ -475,32 +478,57 @@ final class SettingsViewModel {
         releaseURLOpener(releaseURL ?? Self.latestReleasesURL)
     }
 
-    func installUpdate() async {
-        if let preparedUpdate {
-            guard canInstallUpdate() else {
-                return
-            }
-            updateStatus = .installing
-            do {
-                try preparedUpdateInstaller(preparedUpdate)
-                clearPendingUpdate()
-                updateStatus = .restarting
-            } catch {
-                updateStatus = .failed
-            }
+    func downloadUpdate() async {
+        guard updateStatus == .available
+            || updateStatus == .updateAvailable
+            || (updateStatus == .failed && updateFailureKind == .download) else {
             return
         }
 
-        guard let installerURL else {
+        guard let release = discoveredRelease else {
+            openReleasePage()
+            return
+        }
+
+        if release.archiveURL != nil, release.checksumURL != nil {
+            await prepareUpdate(release)
+            return
+        }
+
+        guard let installerURL = release.installerURL else {
             openReleasePage()
             return
         }
 
         updateStatus = .installing
         do {
-            try await updateInstaller(installerURL)
+            try await externalInstaller(installerURL)
+            updateFailureKind = nil
             updateStatus = .installerOpened
         } catch {
+            updateFailureKind = .download
+            updateStatus = .failed
+        }
+    }
+
+    func installUpdate() async {
+        guard let preparedUpdate else {
+            openReleasePage()
+            return
+        }
+
+        guard canInstallUpdate() else {
+            return
+        }
+
+        updateStatus = .installing
+        do {
+            try preparedUpdateInstaller(preparedUpdate)
+            clearPendingUpdate()
+            updateFailureKind = nil
+            updateStatus = .restarting
+        } catch {
+            updateFailureKind = .install
             updateStatus = .failed
         }
     }
@@ -522,10 +550,12 @@ final class SettingsViewModel {
             updateStatus = .downloaded
             updateStatus = .verifying
             updateProgress = 1
+            updateFailureKind = nil
             updateStatus = .readyToInstall
         } catch {
             preparedUpdate = nil
             clearPendingUpdate()
+            updateFailureKind = .download
             updateStatus = .failed
         }
     }

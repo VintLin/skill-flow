@@ -7,7 +7,7 @@ struct SettingsView: View {
     @State private var targetedAgentRowTargetId: String?
     @State private var isTargetingAgentListEnd = false
     @State private var draggingAgentTargetId: String?
-    @State private var isUpdateConfirmationPresented = false
+    @State private var isUpdateDetailPresented = false
     @Bindable var viewModel: SettingsViewModel
 
     var theme: DesktopThemeMode = .light
@@ -138,16 +138,8 @@ struct SettingsView: View {
 
     var body: some View {
         customContent
-            .alert(
-                t("settings.update.confirm.title"),
-                isPresented: $isUpdateConfirmationPresented
-            ) {
-                Button(t("settings.update.confirm.later"), role: .cancel) {}
-                Button(t("settings.update.confirm.restart")) {
-                    Task { await viewModel.installUpdate() }
-                }
-            } message: {
-                Text(t("settings.update.confirm.message", viewModel.latestVersion ?? "-"))
+            .sheet(isPresented: $isUpdateDetailPresented) {
+                DesktopUpdateDetailView(viewModel: viewModel, theme: theme, onClose: { isUpdateDetailPresented = false })
             }
     }
 
@@ -261,16 +253,10 @@ struct SettingsView: View {
                                 settingsActionLoadingIndicator()
                             } else {
                                 settingsActionButton(updateActionTitle) {
-                                    Task {
-                                        if viewModel.updateStatus == .updateAvailable || viewModel.updateStatus == .readyToInstall {
-                                            if viewModel.updateStatus == .readyToInstall {
-                                                isUpdateConfirmationPresented = true
-                                            } else {
-                                                await viewModel.installUpdate()
-                                            }
-                                        } else {
-                                            await viewModel.checkForUpdates()
-                                        }
+                                    if [.available, .updateAvailable, .readyToInstall, .failed].contains(viewModel.updateStatus) {
+                                        isUpdateDetailPresented = true
+                                    } else {
+                                        Task { await viewModel.checkForUpdates() }
                                     }
                                 }
                                 .disabled(viewModel.isInstallBlocked)
@@ -415,8 +401,8 @@ struct SettingsView: View {
     }
 
     private var updateActionTitle: String {
-        viewModel.updateStatus == .updateAvailable || viewModel.updateStatus == .readyToInstall
-            ? t("settings.action.install_update")
+        [.available, .updateAvailable, .readyToInstall, .failed].contains(viewModel.updateStatus)
+            ? t("settings.action.view_update_details")
             : t("settings.action.check_updates")
     }
 

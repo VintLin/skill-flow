@@ -1151,6 +1151,8 @@ struct MainView: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .desktopMotionButton(kind: .icon, theme: theme, accent: accent, isEnabled: true)
+            .frame(width: Self.toolbarButtonSize, height: Self.toolbarButtonSize)
             .help(t("settings.row.check_updates.title"))
         default:
             EmptyView()

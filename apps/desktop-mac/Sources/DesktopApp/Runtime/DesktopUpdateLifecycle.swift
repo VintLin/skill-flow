@@ -130,13 +130,18 @@ struct DesktopUpdateInstaller {
                 relaunch(currentAppURL)
             } else {
                 Task { @MainActor in
-                    NSWorkspace.shared.openApplication(at: currentAppURL, configuration: NSWorkspace.OpenConfiguration())
-                    NSApp.terminate(nil)
+                    NSWorkspace.shared.openApplication(at: currentAppURL, configuration: NSWorkspace.OpenConfiguration()) { _, error in
+                        if error != nil {
+                            Self.restoreBackupIfPresent(for: currentAppURL)
+                        }
+                        Task { @MainActor in
+                            NSApp.terminate(nil)
+                        }
+                    }
                 }
             }
         } catch {
-            try? fileManager.removeItem(at: currentAppURL)
-            try? fileManager.moveItem(at: backupURL, to: currentAppURL)
+            restoreBackupIfPresent(for: currentAppURL, fileManager: fileManager)
             throw DesktopUpdateLifecycleError.replacementFailed
         }
     }
@@ -157,6 +162,17 @@ struct DesktopUpdateInstaller {
         let backupURL = currentAppURL.deletingLastPathComponent()
             .appendingPathComponent(".Skill Flow.app.update-backup", isDirectory: true)
         try? fileManager.removeItem(at: backupURL)
+    }
+
+    static func restoreBackupIfPresent(
+        for currentAppURL: URL = Bundle.main.bundleURL,
+        fileManager: FileManager = .default
+    ) {
+        let backupURL = currentAppURL.deletingLastPathComponent()
+            .appendingPathComponent(".Skill Flow.app.update-backup", isDirectory: true)
+        guard fileManager.fileExists(atPath: backupURL.path) else { return }
+        try? fileManager.removeItem(at: currentAppURL)
+        try? fileManager.moveItem(at: backupURL, to: currentAppURL)
     }
 
     static func install(

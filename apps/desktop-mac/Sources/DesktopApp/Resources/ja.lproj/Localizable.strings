@@ -534,3 +534,10 @@
 "import.recommendation.description.vostride_agent_qa" = "ブラウザ確認、回帰カバレッジ、再現可能な検証ワークフローに向いた QA 特化の Skill 集です。";
 "import.recommendation.description.vercel_labs_skills" = "フロントエンド開発、Web 開発、実務的なデリバリーワークフローをカバーする Vercel 公式 Skill 集です。";
 "import.recommendation.description.mattpocock_skills" = "構造化デバッグ、コードレビュー、テスト、保守しやすい TypeScript 開発に向いた Matt Pocock のエンジニアリング Skill 集です。";
+"settings.action.download_update" = "更新をダウンロード";
+"settings.action.restart_update" = "再起動して更新";
+"settings.action.retry_check" = "確認を再試行";
+"settings.action.retry_download" = "ダウンロードを再試行";
+"settings.action.view_update_details" = "更新の詳細を表示";
+"settings.row.check_updates.description.download_failed" = "更新のダウンロードまたは検証に失敗しました。";
+"settings.update.progress" = "%@ · %@ / %@ · 1 秒あたり %@";

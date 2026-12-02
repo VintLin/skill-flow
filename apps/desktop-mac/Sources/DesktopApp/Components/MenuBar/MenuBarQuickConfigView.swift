@@ -114,7 +114,8 @@ struct MenuBarQuickConfigView: View {
                 DesktopUpdateDetailView(
                     viewModel: settingsViewModel,
                     theme: theme,
-                    onClose: { isUpdateDetailPresented = false }
+                    onClose: { isUpdateDetailPresented = false },
+                    isCompact: true
                 )
                 .frame(width: 344, height: 470)
                 .background(menuBackground)

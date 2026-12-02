@@ -515,6 +515,25 @@ final class DesktopLocalizationTests: XCTestCase {
         }
     }
 
+    func testUpdateActionAndProgressKeysExistInAllSupportedLocales() {
+        let requiredKeys = [
+            "settings.action.download_update",
+            "settings.action.restart_update",
+            "settings.action.retry_check",
+            "settings.action.retry_download",
+            "settings.action.view_update_details",
+            "settings.row.check_updates.description.download_failed",
+            "settings.update.progress",
+        ]
+        for locale in supportedLocales {
+            for key in requiredKeys {
+                let value = L10n.string(key, locale: locale, arguments: ["50%", "1 MB", "2 MB", "3 MB"])
+                XCTAssertNotEqual(value, key, "Missing localization for \(key) in \(locale.identifier)")
+                XCTAssertFalse(value.isEmpty, "Empty localization for \(key) in \(locale.identifier)")
+            }
+        }
+    }
+
     private func catalogInternalCodes() -> [String] {
         [
             "IMPORT_SELECTOR_NOT_FOUND",

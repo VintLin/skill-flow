@@ -538,3 +538,10 @@
 "import.recommendation.description.vostride_agent_qa" = "专注 QA 的技能集合，适合浏览器检查、回归覆盖和可重复的验证工作流。";
 "import.recommendation.description.vercel_labs_skills" = "Vercel 官方技能集合，覆盖前端工程、Web 开发和实际交付工作流。";
 "import.recommendation.description.mattpocock_skills" = "Matt Pocock 的工程技能集合，适合结构化调试、代码评审、测试和可维护的 TypeScript 开发。";
+"settings.action.download_update" = "下载更新";
+"settings.action.restart_update" = "重启并更新";
+"settings.action.retry_check" = "重试检查";
+"settings.action.retry_download" = "重试下载";
+"settings.action.view_update_details" = "查看更新详情";
+"settings.row.check_updates.description.download_failed" = "更新下载或验证失败。";
+"settings.update.progress" = "%@ · %@ / %@ · 每秒 %@";

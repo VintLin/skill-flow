@@ -9,7 +9,7 @@ Skill Flow will implement a Stable-only update lifecycle with explicit installat
 - The app performs an automatic update check once at launch when the 24-hour cooldown has elapsed. A manual check bypasses the cooldown.
 - The quick check uses the GitHub Releases API. When a newer release is found, the app fetches all formal release notes after the current version from the release list, newest first.
 - A release-note fetch failure does not cancel artifact preparation. The update detail view reports that notes are unavailable and offers the GitHub release page before confirmation.
-- The app starts downloading the in-app update artifact in the background after finding a newer release. The in-app artifact is a ZIP. DMG assets remain available for manual installation and external downloads.
+- The app only discovers release metadata and release history during an update check. The user explicitly starts downloading after reviewing the available release. The in-app artifact is a ZIP. DMG assets remain available for external installation after an explicit download action.
 - The lifecycle uses these states.
 
   `idle` → `checking` → `available` → `downloading` → `downloaded` → `verifying` → `readyToInstall` → `installing` → `restarting` → `failed`

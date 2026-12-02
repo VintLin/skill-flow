@@ -425,6 +425,7 @@ final class SourceManagement {
 
     private func applyList(_ response: BridgeResponse) {
         if let data = response.data?.value as? [String: Any] {
+            detectedTargets.removeAll()
             parseWorkspaceState(data)
             delegate?.applyProjectScopeState(data)
             return

@@ -5,6 +5,7 @@ struct DesktopUpdateDetailView: View {
     @Bindable var viewModel: SettingsViewModel
     let theme: DesktopThemeMode
     let onClose: () -> Void
+    var isCompact: Bool = false
 
     @State private var isConfirmationPresented = false
 
@@ -76,7 +77,7 @@ struct DesktopUpdateDetailView: View {
             }
         }
         .padding(20)
-        .frame(minWidth: 520, minHeight: 360)
+        .frame(minWidth: isCompact ? 0 : 520, minHeight: isCompact ? 0 : 360)
         .background(AppTheme.pageBackground(for: theme))
         .alert(
             t("settings.update.confirm.title"),
@@ -93,10 +94,12 @@ struct DesktopUpdateDetailView: View {
 
     private var actionTitle: String {
         switch viewModel.updateStatus {
+        case .available, .updateAvailable:
+            return t("settings.action.download_update")
         case .readyToInstall:
-            return t("settings.action.install_update")
+            return t("settings.action.restart_update")
         case .failed:
-            return t("settings.action.check_updates")
+            return viewModel.updateFailureKind == .download ? t("settings.action.retry_download") : t("settings.action.retry_check")
         default:
             return t("settings.action.check_updates")
         }
@@ -111,22 +114,49 @@ struct DesktopUpdateDetailView: View {
             return t("settings.row.check_updates.description.blocked")
         }
         switch viewModel.updateStatus {
+        case .idle:
+            return t("settings.row.check_updates.description.idle")
+        case .checking:
+            return t("settings.row.check_updates.description.checking")
+        case .available, .updateAvailable:
+            return t("settings.row.check_updates.description.available", viewModel.latestVersion ?? "-")
+        case .downloading:
+            return t("settings.row.check_updates.description.downloading")
+        case .downloaded:
+            return t("settings.row.check_updates.description.downloaded")
+        case .verifying:
+            return t("settings.row.check_updates.description.verifying")
         case .readyToInstall:
             return t("settings.row.check_updates.description.ready", viewModel.latestVersion ?? "-")
+        case .installing:
+            return t("settings.row.check_updates.description.installing")
+        case .restarting:
+            return t("settings.row.check_updates.description.restarting")
+        case .installerOpened:
+            return t("settings.row.check_updates.description.installer_opened")
         case .failed:
-            return t("settings.row.check_updates.description.failed")
+            return viewModel.updateFailureKind == .download
+                ? t("settings.row.check_updates.description.download_failed")
+                : t("settings.row.check_updates.description.failed")
         case .upToDate:
             return t("settings.row.check_updates.description.up_to_date", viewModel.currentVersion)
-        default:
-            return t("settings.row.check_updates.description.idle")
+        case .runningNewerBuild:
+            return t("settings.row.check_updates.description.newer_local", viewModel.latestVersion ?? "-")
         }
     }
 
     private func handleAction() {
-        if viewModel.updateStatus == .readyToInstall {
+        switch viewModel.updateStatus {
+        case .available, .updateAvailable:
+            Task { await viewModel.downloadUpdate() }
+        case .readyToInstall:
             isConfirmationPresented = true
-        } else {
+        case .failed where viewModel.updateFailureKind == .download:
+            Task { await viewModel.downloadUpdate() }
+        case .failed, .idle, .upToDate, .runningNewerBuild, .installerOpened:
             Task { await viewModel.checkForUpdates() }
+        case .checking, .downloading, .downloaded, .verifying, .installing, .restarting:
+            break
         }
     }
 
