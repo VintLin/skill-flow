@@ -135,8 +135,13 @@ export async function resolveUsableProjectPath(projectPath: string | undefined):
 }
 
 export class RecentProjectService {
+  constructor(
+    private readonly homeDir?: string,
+    private readonly cacheRoot?: string,
+  ) {}
+
   async listRecentProjects(fallbackProjects: RecentProject[] = []): Promise<RecentProject[]> {
-    const observations = await collectProjectObservations();
+    const observations = await collectProjectObservations(this.homeDir, this.cacheRoot);
     if (observations.length === 0 && fallbackProjects.length > 0) {
       return fallbackProjects;
     }

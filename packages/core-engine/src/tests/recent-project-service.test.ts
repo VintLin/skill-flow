@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { beforeEach, describe, expect, test, vi } from "vitest";
+import { execFileSync } from "node:child_process";
 import type { ProjectObservation } from "@skill-flow/integration";
 import * as integration from "@skill-flow/integration";
 import {
@@ -13,6 +14,7 @@ describe("recent project service", () => {
   let tempRoot = "";
 
   beforeEach(async () => {
+    vi.restoreAllMocks();
     tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), "skill-flow-recent-projects-"));
   });
 
@@ -211,5 +213,25 @@ describe("recent project service", () => {
       projectPath: resolvedRepoPath,
       tools: ["codex", "gemini-cli"],
     });
+  });
+
+  test("listRecentProjects reads an OpenCode SQLite session and reuses its cache on refresh", async () => {
+    const homeDir = path.join(tempRoot, "home");
+    const cacheRoot = path.join(tempRoot, "cache");
+    const projectPath = path.join(tempRoot, "opencode-project");
+    const databasePath = path.join(homeDir, ".local", "share", "opencode", "opencode.db");
+    await fs.mkdir(projectPath, { recursive: true });
+    const resolvedProjectPath = await fs.realpath(projectPath);
+    await fs.mkdir(path.dirname(databasePath), { recursive: true });
+    execFileSync("sqlite3", [databasePath, `CREATE TABLE session (directory TEXT); INSERT INTO session VALUES ('${projectPath}');`]);
+
+    const service = new RecentProjectService(homeDir, cacheRoot);
+    const first = await service.listRecentProjects();
+    const second = await service.listRecentProjects();
+
+    expect(first).toEqual(expect.arrayContaining([
+      expect.objectContaining({ projectPath: resolvedProjectPath }),
+    ]));
+    expect(second).toEqual(first);
   });
 });
