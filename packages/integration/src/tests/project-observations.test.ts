@@ -93,4 +93,47 @@ describe("project observations", () => {
     expect(byTool.get("gemini-cli")?.projectPath).toBe(geminiProjectPath);
     expect(byTool.get("opencode")?.projectPath).toBe(opencodeProjectPath);
   });
+
+  test("collectProjectObservations includes the latest Mistral Vibe session project", async () => {
+    const homeDir = await fs.mkdtemp(path.join(os.tmpdir(), "skill-flow-vibe-observations-"));
+    const projectPath = path.join(homeDir, "src", "vibe-repo");
+    const sessionDir = path.join(homeDir, ".vibe", "logs", "session", "session-1");
+
+    await fs.mkdir(sessionDir, { recursive: true });
+    await fs.writeFile(
+      path.join(sessionDir, "meta.json"),
+      JSON.stringify({ cwd: projectPath }),
+    );
+    await fs.writeFile(path.join(sessionDir, "messages.jsonl"), "{}\n");
+
+    const observations = await collectProjectObservations(homeDir);
+    const vibe = observations.find((observation) => observation.tool === "mistral-vibe");
+
+    expect(vibe?.projectId).toBe(projectPath);
+    expect(vibe?.projectPath).toBe(projectPath);
+  });
+
+  test("collectProjectObservations scans live Codex sessions and Gemini chat directories", async () => {
+    const homeDir = await fs.mkdtemp(path.join(os.tmpdir(), "skill-flow-current-session-observations-"));
+    const codexPath = path.join(homeDir, "src", "codex-repo");
+    const geminiPath = path.join(homeDir, "src", "gemini-repo");
+
+    await fs.mkdir(path.join(homeDir, ".codex", "sessions", "2026", "08"), { recursive: true });
+    await fs.mkdir(path.join(homeDir, ".gemini", "tmp", "project-hash", "chats"), { recursive: true });
+    await fs.writeFile(
+      path.join(homeDir, ".codex", "sessions", "2026", "08", "live.jsonl"),
+      `${JSON.stringify({ type: "session_meta", payload: { cwd: codexPath } })}\n`,
+    );
+    await fs.writeFile(
+      path.join(homeDir, ".gemini", "tmp", "project-hash", "chats", "session-1.jsonl"),
+      `${JSON.stringify({ directories: [geminiPath], timestamp: "2026-08-23T00:00:00.000Z" })}\n`,
+    );
+
+    const observations = await collectProjectObservations(homeDir);
+
+    expect(observations).toEqual(expect.arrayContaining([
+      expect.objectContaining({ tool: "codex", projectPath: codexPath, projectId: codexPath }),
+      expect.objectContaining({ tool: "gemini-cli", projectPath: geminiPath, projectId: geminiPath }),
+    ]));
+  });
 });

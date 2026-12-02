@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 
 export type ProjectObservation = {
-  tool: "claude-code" | "codex" | "gemini-cli" | "opencode";
+  tool: "claude-code" | "codex" | "gemini-cli" | "opencode" | "mistral-vibe";
   projectId: string;
   title: string;
   observedAt: string;
@@ -22,6 +22,9 @@ export type CodexSessionLike = {
 
 type SessionPayload = {
   cwd?: string;
+  projectPath?: string;
+  workspace_root?: string;
+  directories?: string[];
   git?: { repository_url?: string };
 };
 
@@ -124,11 +127,15 @@ function collectProjectObservationsFromSessionPayloads(
   return sessions
     .map((session) => {
       const payload = session.payload;
+      const projectPath = payload?.cwd
+        ?? payload?.projectPath
+        ?? payload?.workspace_root
+        ?? payload?.directories?.[0];
       const observedAt =
         toIsoString(session.observedAt) ?? new Date(0).toISOString();
       const project = deriveProjectIdentity({
         repositoryUrl: payload?.git?.repository_url,
-        projectPath: payload?.cwd,
+        projectPath,
       });
 
       if (!project) {
@@ -140,7 +147,9 @@ function collectProjectObservationsFromSessionPayloads(
         projectId: project.projectId,
         title: project.title,
         observedAt,
-        ...(payload?.cwd ? { projectPath: payload.cwd } : {}),
+        ...(projectPath
+          ? { projectPath }
+          : {}),
       } satisfies ProjectObservation;
     })
     .filter((observation): observation is ProjectObservation => observation !== null);
@@ -221,6 +230,9 @@ async function readSessionPayloadFromJsonl(filePath: string): Promise<{
         type?: string;
         payload?: unknown;
         cwd?: string;
+        projectPath?: string;
+        workspace_root?: string;
+        directories?: string[];
         git?: { repository_url?: string };
         timestamp?: string;
       };
@@ -231,11 +243,20 @@ async function readSessionPayloadFromJsonl(filePath: string): Promise<{
           ...(observedAt ? { observedAt } : {}),
         };
       }
-      if (typeof parsed.cwd === "string" || typeof parsed.git?.repository_url === "string") {
+      if (
+        typeof parsed.cwd === "string"
+        || typeof parsed.projectPath === "string"
+        || typeof parsed.workspace_root === "string"
+        || Array.isArray(parsed.directories)
+        || typeof parsed.git?.repository_url === "string"
+      ) {
         const observedAt = toIsoString(parsed.timestamp) ?? (await statMtimeIso(filePath)) ?? null;
         return {
           payload: {
             ...(typeof parsed.cwd === "string" ? { cwd: parsed.cwd } : {}),
+            ...(typeof parsed.projectPath === "string" ? { projectPath: parsed.projectPath } : {}),
+            ...(typeof parsed.workspace_root === "string" ? { workspace_root: parsed.workspace_root } : {}),
+            ...(Array.isArray(parsed.directories) ? { directories: parsed.directories.filter((item): item is string => typeof item === "string") } : {}),
             ...(typeof parsed.git?.repository_url === "string"
               ? { git: { repository_url: parsed.git.repository_url } }
               : {}),
@@ -252,14 +273,15 @@ async function readSessionPayloadFromJsonl(filePath: string): Promise<{
 }
 
 async function collectCodexObservations(homeDir: string): Promise<ProjectObservation[]> {
-  const sessionsDir = path.join(homeDir, ".codex", "archived_sessions");
-  const entries = await readDirSafe(sessionsDir);
-  const jsonlFiles = entries.filter((entry) => entry.endsWith(".jsonl"));
+  const roots = [
+    path.join(homeDir, ".codex", "sessions"),
+    path.join(homeDir, ".codex", "archived_sessions"),
+  ];
+  const jsonlFiles = (await Promise.all(roots.map((root) => collectFilesMatching(root, (filePath) => filePath.endsWith(".jsonl"))))).flat();
 
   const sessions: Array<{ payload?: SessionPayload; observedAt?: string }> = [];
   for (const fileName of jsonlFiles) {
-    const filePath = path.join(sessionsDir, fileName);
-    const session = await readSessionPayloadFromJsonl(filePath);
+    const session = await readSessionPayloadFromJsonl(fileName);
     if (!session?.payload) {
       continue;
     }
@@ -276,16 +298,14 @@ type ClaudeLogLine = {
 };
 
 async function collectClaudeObservations(homeDir: string): Promise<ProjectObservation[]> {
-  const projectsRoot = path.join(homeDir, ".claude", "projects");
-  const projectDirs = await readDirSafe(projectsRoot);
+  const roots = [
+    path.join(homeDir, ".claude", "projects"),
+    path.join(homeDir, ".claude", "transcripts"),
+  ];
+  const sessionFiles = (await Promise.all(roots.map((root) => collectFilesMatching(root, (filePath) => filePath.endsWith(".jsonl"))))).flat();
 
   const observations: ProjectObservation[] = [];
-  for (const projectDir of projectDirs) {
-    const sessionsDir = path.join(projectsRoot, projectDir);
-    const sessionFiles = (await readDirSafe(sessionsDir)).filter((f) => f.endsWith(".jsonl"));
-
-    for (const fileName of sessionFiles) {
-      const filePath = path.join(sessionsDir, fileName);
+  for (const filePath of sessionFiles) {
       const content = await readFileSafe(filePath);
       if (!content) continue;
 
@@ -322,7 +342,6 @@ async function collectClaudeObservations(homeDir: string): Promise<ProjectObserv
         observedAt,
         ...(lastCwd ? { projectPath: lastCwd } : {}),
       });
-    }
   }
 
   return observations;
@@ -347,6 +366,31 @@ async function collectGeminiObservations(homeDir: string): Promise<ProjectObserv
       title: basenameMaybe(projectRoot) ?? projectRoot,
       observedAt: (await statMtimeIso(projectRootFile)) ?? new Date(0).toISOString(),
       projectPath: projectRoot,
+    });
+  }
+
+  const chatFiles = await collectFilesMatching(
+    path.join(homeDir, ".gemini", "tmp"),
+    (filePath) => filePath.endsWith(".jsonl") || filePath.endsWith(".json"),
+  );
+  for (const filePath of chatFiles) {
+    const session = await readSessionPayloadFromJsonl(filePath);
+    if (!session?.payload) continue;
+    const projectPath = session.payload.cwd
+      ?? session.payload.projectPath
+      ?? session.payload.workspace_root
+      ?? session.payload.directories?.[0];
+    const project = deriveProjectIdentity({
+      repositoryUrl: session.payload.git?.repository_url,
+      projectPath,
+    });
+    if (!project) continue;
+    observations.push({
+      tool: "gemini-cli",
+      projectId: project.projectId,
+      title: project.title,
+      observedAt: session.observedAt ?? new Date(0).toISOString(),
+      ...(projectPath ? { projectPath } : {}),
     });
   }
 
@@ -402,6 +446,77 @@ async function collectOpencodeObservations(_homeDir: string): Promise<ProjectObs
   return observations;
 }
 
+type VibeSessionMetadata = {
+  cwd?: string;
+  projectPath?: string;
+  project_path?: string;
+  workingDirectory?: string;
+  working_directory?: string;
+  environment?: VibeSessionMetadata;
+};
+
+function projectPathFromVibeValue(value: unknown): string | undefined {
+  if (!value || typeof value !== "object") {
+    return undefined;
+  }
+
+  const data = value as VibeSessionMetadata & { project?: VibeSessionMetadata; session?: VibeSessionMetadata };
+  return data.cwd
+    ?? data.projectPath
+    ?? data.project_path
+    ?? data.workingDirectory
+    ?? data.working_directory
+    ?? (data.project ? projectPathFromVibeValue(data.project) : undefined)
+    ?? (data.session ? projectPathFromVibeValue(data.session) : undefined)
+    ?? (data.environment ? projectPathFromVibeValue(data.environment) : undefined);
+}
+
+async function collectVibeObservations(homeDir: string): Promise<ProjectObservation[]> {
+  const vibeHome = process.env.VIBE_HOME?.trim() || path.join(homeDir, ".vibe");
+  const sessionsRoot = path.join(vibeHome, "logs", "session");
+  const roots = [sessionsRoot, path.join(sessionsRoot, "unified")];
+  const sessionRoots = new Set<string>();
+  for (const root of roots) {
+    for (const entry of await readDirSafe(root)) {
+      sessionRoots.add(path.join(root, entry));
+    }
+  }
+  const observations: ProjectObservation[] = [];
+
+  for (const sessionRoot of sessionRoots) {
+    const metadataPath = path.join(sessionRoot, "meta.json");
+    const metadataContent = await readFileSafe(metadataPath);
+    if (!metadataContent) {
+      continue;
+    }
+
+    let metadata: unknown;
+    try {
+      metadata = JSON.parse(metadataContent);
+    } catch {
+      continue;
+    }
+
+    const projectPath = normalizeProjectPath(projectPathFromVibeValue(metadata));
+    const project = deriveProjectIdentity({ projectPath: projectPath ?? undefined, repositoryUrl: undefined });
+    if (!project) {
+      continue;
+    }
+
+    const messagesPath = path.join(sessionRoot, "messages.jsonl");
+    const observedAt = (await statMtimeIso(messagesPath)) ?? (await statMtimeIso(metadataPath)) ?? new Date(0).toISOString();
+    observations.push({
+      tool: "mistral-vibe",
+      projectId: project.projectId,
+      title: project.title,
+      observedAt,
+      ...(projectPath ? { projectPath } : {}),
+    });
+  }
+
+  return observations;
+}
+
 export async function collectProjectObservations(
   homeDir = os.homedir(),
 ): Promise<ProjectObservation[]> {
@@ -410,5 +525,6 @@ export async function collectProjectObservations(
     ...(await collectCodexObservations(homeDir)),
     ...(await collectGeminiObservations(homeDir)),
     ...(await collectOpencodeObservations(homeDir)),
+    ...(await collectVibeObservations(homeDir)),
   ];
 }

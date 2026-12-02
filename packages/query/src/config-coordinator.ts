@@ -172,7 +172,7 @@ export class ConfigCoordinator {
   }
 }
 
-function buildInitialDrafts(summaries: WorkflowSummary[]): Record<string, DraftBinding> {
+export function buildInitialDrafts(summaries: WorkflowSummary[]): Record<string, DraftBinding> {
   return Object.fromEntries(
     summaries.map((summary) => {
       const enabledTargets = Object.entries(summary.bindings.targets)

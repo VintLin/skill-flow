@@ -1,9 +1,67 @@
 import XCTest
+import Observation
 
 @testable import SkillFlowDesktop
 
 @MainActor
 final class MainViewModelProjectScopeTests: XCTestCase {
+    func testGroupCardsInvalidateWhenProjectConfigurationChanges() async {
+        let query = ProjectScopeQueryStub()
+        let model = MainViewModel(
+            bridgeClient: BridgeClient(),
+            queryFacade: query,
+            commandFacade: ProjectScopeCommandStub()
+        )
+        let state = DesktopAppState()
+        model.bindRouteState(state)
+        await model.bootstrap()
+
+        let changed = expectation(description: "group cards invalidate")
+        withObservationTracking {
+            _ = model.groupCards
+        } onChange: {
+            changed.fulfill()
+        }
+
+        await model.setSkillEnabled("alpha-b", enabled: true, sourceId: "alpha")
+
+        await fulfillment(of: [changed], timeout: 1)
+        XCTAssertTrue(model.groupCards[0].skills.first(where: { $0.id == "alpha-b" })?.isEnabled == true)
+    }
+
+    func testRefreshingProjectScopesPublishesNewRecentProjectsImmediately() async {
+        let query = ProjectScopeQueryStub()
+        let model = MainViewModel(
+            bridgeClient: BridgeClient(),
+            queryFacade: query,
+            commandFacade: ProjectScopeCommandStub()
+        )
+        let state = DesktopAppState()
+        model.bindRouteState(state)
+        await model.bootstrap()
+
+        let changed = expectation(description: "recent projects invalidate")
+        withObservationTracking {
+            _ = model.recentProjectScopes
+        } onChange: {
+            changed.fulfill()
+        }
+
+        query.listRecentProjects = [
+            [
+                "projectId": "repo-b",
+                "title": "Repo B",
+                "lastActivityAt": "2026-04-01T12:00:00.000Z",
+                "projectPath": "/Users/test/src/repo-b",
+                "tools": ["codex"]
+            ]
+        ]
+        await model.refreshProjectScopes()
+
+        await fulfillment(of: [changed], timeout: 1)
+        XCTAssertEqual(model.recentProjectScopes.map(\.projectId), ["repo-b"])
+    }
+
     func testBootstrapAgentOrderIsAppliedToDesktopSettingsState() {
         let state = DesktopAppState()
         let model = MainViewModel(bridgeClient: BridgeClient())

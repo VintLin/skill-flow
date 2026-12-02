@@ -24,6 +24,8 @@ import { createDefaultUsagePolicyAgents } from "./usage/agent-usage-policies.js"
 import { scanJsonlSessionRoots } from "./usage/jsonl-session-scanner.js";
 import {
   extractExplicitSkillCommands,
+  collectPotentialToolCallBlocks,
+  collectTextValues,
   extractRawSkillFromToolCall,
   findField,
   findStringField,
@@ -70,6 +72,7 @@ export function createDefaultUsageCollectors(): UsageCollector[] {
     new KimiCodeUsageCollector(),
     new OpenCodeUsageCollector(),
     new GeminiTelemetryUsageCollector(),
+    new MistralVibeUsageCollector(),
   ];
 }
 
@@ -271,6 +274,166 @@ export class CodexUsageCollector implements UsageCollector {
       ),
     }, input);
   }
+}
+
+export class MistralVibeUsageCollector implements UsageCollector {
+  readonly agent = "mistral-vibe" as const;
+  readonly parserRevision = "mistral-vibe-session@1";
+
+  constructor(private readonly roots = defaultMistralVibeUsageRoots()) {}
+
+  async locateSources(): Promise<string[]> {
+    return locateExistingPaths(this.roots);
+  }
+
+  async scan(input: UsageCollectorScanInput): Promise<UsageCollectorScanResult> {
+    const scannedAt = input.now.toISOString();
+    const roots = await locateExistingPaths(this.roots);
+    if (roots.length === 0) {
+      return {
+        observations: [],
+        coverage: usageCoverage(this.agent, "local-session", this.parserRevision, "not_found", scannedAt, 0, 0, 1, {
+          sourcesFound: 0,
+          sourceFilesScanned: 0,
+          sourceBytesScanned: 0,
+        }),
+        diagnostics: [diagnostic("SOURCE_NOT_FOUND", this.agent, "info", scannedAt)],
+      };
+    }
+
+    const sessionProjects = await readMistralVibeSessionProjects(roots);
+    const scan = await scanJsonlSessionRoots({
+      roots,
+      budget: input.budget,
+      scannedAt,
+      createInitialState: () => new Set<string>(),
+      includeFile: (filePath) => filePath.endsWith(`${path.sep}messages.jsonl`) || filePath.includes(`${path.sep}journal${path.sep}`),
+      parseRecord: ({ value, filePath, lineIndex, fallbackTimestamp, state }) => {
+        const sessionRoot = sessionRootForVibeFile(filePath);
+        const rawProjectPath = sessionRoot ? sessionProjects.get(sessionRoot) : undefined;
+        const observedAt = firstString([
+          objectField(value, "timestamp"),
+          objectField(value, "created_at"),
+          objectField(value, "createdAt"),
+        ]) ?? fallbackTimestamp;
+        const observations = collectPotentialToolCallBlocks(value).flatMap((block, blockIndex) => {
+          const rawSkillName = extractRawSkillFromToolCall(block);
+          if (!rawSkillName) return [];
+          return [{
+            sourceEventId: sha256(`${filePath}:${lineIndex}:${blockIndex}:${observedAt}:${rawSkillName}`),
+            observedAt,
+            agent: this.agent,
+            rawSkillName,
+            evidenceKind: "tool_call" as const,
+            confidence: "observed" as const,
+            outcome: "unknown" as const,
+            sourceKind: "local-session" as const,
+            parserRevision: this.parserRevision,
+            projectRef: null,
+            projectLabel: "Unknown project",
+            ...(rawProjectPath ? { rawProjectPath } : {}),
+          }];
+        });
+        const role = firstString([objectField(value, "role"), objectField(value, "type")])?.toLowerCase();
+        if (role !== "user" && role !== "user_message") {
+          return { state, observations };
+        }
+        return {
+          state,
+          observations: [
+            ...observations,
+            ...extractExplicitSkillCommands({
+              agent: this.agent,
+              parserRevision: this.parserRevision,
+              sourceKind: "local-session",
+              filePath,
+              lineIndex,
+              observedAt,
+              rawProjectPath,
+              texts: [
+                ...collectTextValues(objectField(value, "content")),
+                ...collectTextValues(objectField(value, "message")),
+              ],
+            }),
+          ],
+        };
+      },
+    });
+    const status = jsonlScanStatus(scan.partial, scan.observations.length, scan.filesScanned);
+    const diagnostics = scanDiagnostics(this.agent, scannedAt, {
+      invalidRecords: scan.invalidRecords,
+      partial: scan.partial,
+      status,
+    });
+    return {
+      observations: scan.observations,
+      coverage: usageCoverage(
+        this.agent,
+        "local-session",
+        this.parserRevision,
+        status,
+        scannedAt,
+        scan.observations.filter((item) => item.confidence === "observed").length,
+        scan.observations.filter((item) => item.confidence === "inferred").length,
+        diagnostics.length,
+        { sourcesFound: roots.length, sourceFilesScanned: scan.filesScanned, sourceBytesScanned: scan.bytesScanned },
+      ),
+      diagnostics,
+    };
+  }
+}
+
+function defaultMistralVibeUsageRoots(): string[] {
+  const vibeHome = process.env.VIBE_HOME?.trim() || path.join(os.homedir(), ".vibe");
+  return [path.join(vibeHome, "logs", "session")];
+}
+
+async function readMistralVibeSessionProjects(roots: string[]): Promise<Map<string, string>> {
+  const projects = new Map<string, string>();
+  async function walk(root: string): Promise<void> {
+    const entries = await fs.readdir(root, { withFileTypes: true }).catch(() => []);
+    for (const entry of entries) {
+      const entryPath = path.join(root, entry.name);
+      if (entry.isDirectory()) {
+        await walk(entryPath);
+        continue;
+      }
+      if (entry.name !== "meta.json") continue;
+      const raw = await fs.readFile(entryPath, "utf8").catch(() => undefined);
+      if (!raw) continue;
+      try {
+        const value = JSON.parse(raw) as unknown;
+        const projectPath = firstStringFromVibeMetadata(value);
+        if (projectPath) projects.set(path.dirname(entryPath), projectPath);
+      } catch {
+        // Ignore malformed session metadata and continue scanning other sessions.
+      }
+    }
+  }
+  for (const root of roots) await walk(root);
+  return projects;
+}
+
+function firstStringFromVibeMetadata(value: unknown): string | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const data = value as Record<string, unknown>;
+  for (const key of ["cwd", "projectPath", "project_path", "workingDirectory", "working_directory"]) {
+    const candidate = data[key];
+    if (typeof candidate === "string" && candidate.trim()) return candidate;
+  }
+  for (const key of ["environment", "project", "session"]) {
+    const nested = firstStringFromVibeMetadata(data[key]);
+    if (nested) return nested;
+  }
+  return undefined;
+}
+
+function sessionRootForVibeFile(filePath: string): string | undefined {
+  const messagesMarker = `${path.sep}messages.jsonl`;
+  const journalMarker = `${path.sep}journal${path.sep}`;
+  if (filePath.endsWith(messagesMarker)) return filePath.slice(0, -messagesMarker.length);
+  const journalIndex = filePath.indexOf(journalMarker);
+  return journalIndex >= 0 ? filePath.slice(0, journalIndex) : undefined;
 }
 
 function defaultCodexUsageRoots(): string[] {

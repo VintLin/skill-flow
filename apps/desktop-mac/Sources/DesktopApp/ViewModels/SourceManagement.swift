@@ -424,10 +424,12 @@ final class SourceManagement {
     }
 
     private func applyList(_ response: BridgeResponse) {
-        applyListState(response)
         if let data = response.data?.value as? [String: Any] {
+            parseWorkspaceState(data)
             delegate?.applyProjectScopeState(data)
+            return
         }
+        applyListState(response)
     }
 
     private func applyUpdateList(_ response: BridgeResponse) {

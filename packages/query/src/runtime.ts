@@ -115,7 +115,7 @@ import {
   normalizeImportRepoPathSelector,
   searchSkillsDirectory,
 } from "@skill-flow/integration/utils/skills-directory";
-import { ConfigCoordinator } from "./config-coordinator.js";
+import { buildInitialDrafts, ConfigCoordinator } from "./config-coordinator.js";
 import { checkProjectHealth } from "./project-doctor.js";
 import { DoctorService } from "@skill-flow/core-engine/services/doctor-service";
 import {
@@ -176,8 +176,10 @@ import {
 } from "@skill-flow/integration/utils/usage-collectors";
 
 const EMPTY_DRAFT: DraftBinding = { enabledTargets: [], selectedLeafIds: [] };
-const BUILT_IN_SKILL_SOURCE_ID = "skill-flow";
-const BUILT_IN_SKILL_DISPLAY_NAME = "skill-flow";
+const BUILT_IN_SKILL_SOURCES = [
+  { id: "edit-skill", displayName: "edit-skill" },
+  { id: "ask-skill", displayName: "ask-skill" },
+] as const;
 
 export type SkillFlowAppOptions = {
   builtInSkillsRoot?: string;
@@ -568,65 +570,63 @@ export class SkillFlowApp {
   }
 
   private async ensureBuiltInSourcesImpl(): Promise<Result<{ sourceIds: string[] }>> {
-    const resolved = await this.resolveBuiltInSkillFlowPath();
-    if (!resolved.path) {
-      return ok(
-        { sourceIds: [] },
-        resolved.explicit
-          ? [{
+    const sourceIds: string[] = [];
+    const warnings = [];
+    for (const source of BUILT_IN_SKILL_SOURCES) {
+      const resolved = await this.resolveBuiltInSkillPath(source.id);
+      if (!resolved.path) {
+        if (resolved.explicit) {
+          warnings.push({
             code: "BUILT_IN_SKILL_SOURCE_MISSING",
-            message: "Unable to register the built-in Skill Flow group because the configured built-in skills resource was not found.",
-          }]
-          : [],
-      );
-    }
+            message: `Unable to register the built-in ${source.id} skill because its resource was not found.`,
+          });
+        }
+        continue;
+      }
 
-    const state = await this.stateStore.readState();
-    const existingSource = state.manifest.sources.find((source) => source.id === BUILT_IN_SKILL_SOURCE_ID);
-    if (existingSource) {
-      const sourceLock = state.lockFile.sources[BUILT_IN_SKILL_SOURCE_ID];
-      if (sourceLock && await pathExists(sourceLock.localPath)) {
-        if (await this.builtInSourceNeedsRefresh(resolved.path, sourceLock.localPath)) {
-          const refreshed = await this.sourceLifecycle.updateSources([BUILT_IN_SKILL_SOURCE_ID]);
-          if (!refreshed.ok) {
-            return ok({ sourceIds: [] }, [
-              ...refreshed.warnings,
-              ...refreshed.errors.map((error) => ({
+      const state = await this.stateStore.readState();
+      const existingSource = state.manifest.sources.find((item) => item.id === source.id);
+      if (existingSource) {
+        const sourceLock = state.lockFile.sources[source.id];
+        if (sourceLock && await pathExists(sourceLock.localPath)) {
+          if (await this.builtInSourceNeedsRefresh(resolved.path, sourceLock.localPath)) {
+            const refreshed = await this.sourceLifecycle.updateSources([source.id]);
+            if (!refreshed.ok) {
+              warnings.push(...refreshed.warnings, ...refreshed.errors.map((error) => ({
                 code: "BUILT_IN_SKILL_SOURCE_UPDATE_FAILED",
                 message: error.message,
-              })),
-            ]);
+              })));
+            } else {
+              warnings.push(...refreshed.warnings);
+            }
           }
-          return ok({ sourceIds: [] }, refreshed.warnings);
+          continue;
         }
-        return ok({ sourceIds: [] });
+        warnings.push({
+          code: "BUILT_IN_SKILL_SOURCE_CONFLICT",
+          message: `The built-in ${source.id} skill is already registered but its checkout is incomplete.`,
+        });
+        continue;
       }
-      return ok({ sourceIds: [] }, [{
-        code: "BUILT_IN_SKILL_SOURCE_CONFLICT",
-        message: "The built-in Skill Flow group id is already registered but its checkout is incomplete.",
-      }]);
-    }
 
-    const added = await this.sourceAuthorityService.addSource(resolved.path, {
-      sourceIdOverride: BUILT_IN_SKILL_SOURCE_ID,
-      displayNameOverride: BUILT_IN_SKILL_DISPLAY_NAME,
-      originLocator: `builtin:${BUILT_IN_SKILL_SOURCE_ID}`,
-      importMode: "bootstrap-detected",
-    });
-    if (!added.ok) {
-      if (added.errors.some((error) => error.code === "SOURCE_EXISTS")) {
-        return ok({ sourceIds: [] }, added.warnings);
-      }
-      return ok({ sourceIds: [] }, [
-        ...added.warnings,
-        ...added.errors.map((error) => ({
+      const added = await this.sourceAuthorityService.addSource(resolved.path, {
+        sourceIdOverride: source.id,
+        displayNameOverride: source.displayName,
+        originLocator: `builtin:${source.id}`,
+        importMode: "bootstrap-detected",
+      });
+      if (!added.ok) {
+        warnings.push(...added.warnings, ...added.errors.map((error) => ({
           code: "BUILT_IN_SKILL_SOURCE_REGISTER_FAILED",
           message: error.message,
-        })),
-      ]);
+        })));
+        continue;
+      }
+      sourceIds.push(source.id);
+      warnings.push(...added.warnings);
     }
 
-    return ok({ sourceIds: [BUILT_IN_SKILL_SOURCE_ID] }, added.warnings);
+    return ok({ sourceIds }, warnings);
   }
 
   private async builtInSourceNeedsRefresh(
@@ -644,7 +644,7 @@ export class SkillFlowApp {
     }
   }
 
-  private async resolveBuiltInSkillFlowPath(): Promise<{ path?: string; explicit: boolean }> {
+  private async resolveBuiltInSkillPath(sourceId: string): Promise<{ path?: string; explicit: boolean }> {
     const explicitRoot = this.builtInSkillsRoot ?? process.env.SKILL_FLOW_BUILTIN_SKILLS_ROOT;
     const runtimeDir = path.dirname(fileURLToPath(import.meta.url));
     const roots = [
@@ -653,7 +653,7 @@ export class SkillFlowApp {
     ].filter((value): value is string => Boolean(value));
 
     for (const root of roots) {
-      const skillPath = path.join(root, BUILT_IN_SKILL_SOURCE_ID);
+      const skillPath = path.join(root, sourceId);
       if (await pathExists(path.join(skillPath, "SKILL.md"))) {
         return { path: skillPath, explicit: root === explicitRoot };
       }
@@ -1660,6 +1660,8 @@ export class SkillFlowApp {
       availableTargets: DeploymentTargetId[];
       summaries: WorkflowSummary[];
       pinnedSourceIds: string[];
+      initialDrafts: Record<string, DraftBinding>;
+      projectDrafts: ScopedSourceDrafts;
       recentProjects: RecentProject[];
       selectedProjectScope: ProjectScope;
       customTargets: PreferencesFile["customTargets"];
@@ -3052,6 +3054,8 @@ export class SkillFlowApp {
       availableTargets: DeploymentTargetId[];
       summaries: WorkflowSummary[];
       pinnedSourceIds: string[];
+      initialDrafts: Record<string, DraftBinding>;
+      projectDrafts: ScopedSourceDrafts;
       recentProjects: RecentProject[];
       selectedProjectScope: ProjectScope;
       customTargets: PreferencesFile["customTargets"];
@@ -3072,11 +3076,14 @@ export class SkillFlowApp {
       lockFile,
     );
     const hiddenSourceIds = this.hiddenSourceIdsFromCollections(collections);
+    const summaries = this.workflowService.getSummaries(manifest, lockFile, undefined, collections)
+      .filter((summary) => !hiddenSourceIds.has(summary.source.id));
     return ok(
       {
         availableTargets,
-        summaries: this.workflowService.getSummaries(manifest, lockFile, undefined, collections)
-          .filter((summary) => !hiddenSourceIds.has(summary.source.id)),
+        summaries,
+        initialDrafts: buildInitialDrafts(summaries),
+        projectDrafts: this.projectDraftsForPreferences(reconciledPreferences),
         pinnedSourceIds: reconciledPreferences.pinnedSourceIds,
         recentProjects: reconciledPreferences.recentProjects,
         selectedProjectScope: reconciledPreferences.selectedProjectScope,

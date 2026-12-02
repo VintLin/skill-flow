@@ -141,6 +141,46 @@ describe.sequential("project scoped drafts", () => {
     ]);
   });
 
+  test("listWorkflows returns global and project drafts for desktop scope refresh", async () => {
+    const repoPath = await createRepo(sandbox.sandboxRoot, {
+      "skills/review/SKILL.md": skillDoc("review", "Review code."),
+    });
+    const app = new SkillFlowApp();
+    await updatePreferences(app, (preferences) => ({
+      ...preferences,
+      recentProjects: [{
+        projectId: "repo-a",
+        title: "Repo A",
+        lastActivityAt: "2026-03-30T00:00:00.000Z",
+        projectPath: repoPath,
+        tools: ["codex"],
+      }],
+      projectSourceDrafts: {
+        "repo-a": {
+          alpha: {
+            sourceId: "alpha",
+            selectedLeafIds: ["alpha:skills/review"],
+            enabledTargets: ["codex"],
+            updatedAt: "2026-03-30T00:00:00.000Z",
+          },
+        },
+      },
+    }));
+
+    const added = await app.addSource(`file://${repoPath}`, { sourceIdOverride: "alpha" });
+    expect(added.ok).toBe(true);
+
+    const result = await app.listWorkflows();
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.data.initialDrafts.alpha?.selectedLeafIds).toEqual(["alpha:skills/review"]);
+    expect(result.data.projectDrafts["repo-a"]?.alpha).toEqual({
+      selectedLeafIds: ["alpha:skills/review"],
+      enabledTargets: ["codex"],
+    });
+  });
+
   test("bootstrapWorkspaceState preserves the cached project scope without rescanning observations", async () => {
     const listRecentProjects = vi
       .spyOn(RecentProjectService.prototype, "listRecentProjects")
