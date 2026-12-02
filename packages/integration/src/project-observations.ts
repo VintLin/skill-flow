@@ -3,6 +3,7 @@ import { execFile } from "node:child_process";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
+import { getStateRoot } from "./utils/constants.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -12,6 +13,48 @@ export type ProjectObservation = {
   title: string;
   observedAt: string;
   projectPath?: string;
+};
+
+export type ProjectObservationSource = {
+  sourceId: ProjectObservation["tool"];
+  parserRevision: string;
+  roots: (homeDir: string) => string[];
+};
+
+export const PROJECT_OBSERVATION_SOURCES: readonly ProjectObservationSource[] = [
+  {
+    sourceId: "claude-code",
+    parserRevision: "claude-project-observation@2",
+    roots: (homeDir) => [path.join(homeDir, ".claude", "projects"), path.join(homeDir, ".claude", "transcripts")],
+  },
+  {
+    sourceId: "codex",
+    parserRevision: "codex-project-observation@2",
+    roots: (homeDir) => [path.join(homeDir, ".codex", "sessions"), path.join(homeDir, ".codex", "archived_sessions")],
+  },
+  {
+    sourceId: "gemini-cli",
+    parserRevision: "gemini-project-observation@2",
+    roots: (homeDir) => [path.join(homeDir, ".gemini", "history"), path.join(homeDir, ".gemini", "tmp")],
+  },
+  {
+    sourceId: "opencode",
+    parserRevision: "opencode-project-observation@2",
+    roots: (homeDir) => [
+      path.join(homeDir, ".config", "opencode"),
+      path.join(homeDir, ".opencode"),
+      path.join(homeDir, ".local", "share", "opencode"),
+    ],
+  },
+];
+
+type ProjectObservationCache = {
+  schemaVersion: 1;
+  sources: Record<string, {
+    parserRevision: string;
+    signature: string;
+    observations: ProjectObservation[];
+  }>;
 };
 
 export type CodexSessionLike = {
@@ -501,10 +544,86 @@ async function collectOpenCodeDatabaseObservations(databasePath: string): Promis
 export async function collectProjectObservations(
   homeDir = os.homedir(),
 ): Promise<ProjectObservation[]> {
-  return [
+  const cachePath = homeDir === os.homedir()
+    ? path.join(getStateRoot(), "cache", "project-observations-v1.json")
+    : null;
+  const cached = cachePath ? await readProjectObservationCache(cachePath) : null;
+  const signatures = cachePath ? await projectObservationSourceSignatures(homeDir) : null;
+  const hasCurrentSessionFiles = signatures
+    ? Object.values(signatures).some((signature) => signature.includes("|/"))
+    : false;
+  if (cached && signatures && !hasCurrentSessionFiles && Object.values(cached.sources).some((source) => source.observations.length > 0)) {
+    return Object.values(cached.sources).flatMap((source) => source.observations);
+  }
+  if (cached && signatures && cacheMatches(cached, signatures)) {
+    return Object.values(cached.sources).flatMap((source) => source.observations);
+  }
+
+  const observations = [
     ...(await collectClaudeObservations(homeDir)),
     ...(await collectCodexObservations(homeDir)),
     ...(await collectGeminiObservations(homeDir)),
     ...(await collectOpencodeObservations(homeDir)),
   ];
+  if (cachePath && signatures) {
+    await writeProjectObservationCache(cachePath, observations, signatures);
+  }
+  return observations;
+}
+
+async function projectObservationSourceSignatures(homeDir: string): Promise<Record<string, string>> {
+  const signatures: Record<string, string> = {};
+  for (const source of PROJECT_OBSERVATION_SOURCES) {
+    const files = (await Promise.all(
+      source.roots(homeDir).map((root) => collectFilesMatching(root, () => true)),
+    )).flat().sort();
+    const parts: string[] = [];
+    for (const filePath of files) {
+      const stat = await fs.stat(filePath).catch(() => null);
+      if (stat) parts.push(`${filePath}:${stat.size}:${stat.mtimeMs}:${stat.ino}`);
+    }
+    signatures[source.sourceId] = `${source.parserRevision}|${parts.join("|")}`;
+  }
+  return signatures;
+}
+
+function cacheMatches(cache: ProjectObservationCache, signatures: Record<string, string>): boolean {
+  return PROJECT_OBSERVATION_SOURCES.every((source) =>
+    cache.sources[source.sourceId]?.parserRevision === source.parserRevision
+      && cache.sources[source.sourceId]?.signature === signatures[source.sourceId],
+  );
+}
+
+async function readProjectObservationCache(filePath: string): Promise<ProjectObservationCache | null> {
+  try {
+    const parsed = JSON.parse(await fs.readFile(filePath, "utf8")) as ProjectObservationCache;
+    if (parsed.schemaVersion !== 1 || !parsed.sources) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+async function writeProjectObservationCache(
+  filePath: string,
+  observations: ProjectObservation[],
+  signatures: Record<string, string>,
+): Promise<void> {
+  const bySource = new Map<ProjectObservation["tool"], ProjectObservation[]>();
+  for (const observation of observations) {
+    bySource.set(observation.tool, [...(bySource.get(observation.tool) ?? []), observation]);
+  }
+  const sources = Object.fromEntries(PROJECT_OBSERVATION_SOURCES.map((source) => [source.sourceId, {
+    parserRevision: source.parserRevision,
+    signature: signatures[source.sourceId] ?? "",
+    observations: bySource.get(source.sourceId) ?? [],
+  }]));
+  await fs.mkdir(path.dirname(filePath), { recursive: true });
+  const tempPath = `${filePath}.${process.pid}.tmp`;
+  try {
+    await fs.writeFile(tempPath, `${JSON.stringify({ schemaVersion: 1, sources })}\n`, "utf8");
+    await fs.rename(tempPath, filePath);
+  } catch {
+    await fs.rm(tempPath, { force: true }).catch(() => undefined);
+  }
 }

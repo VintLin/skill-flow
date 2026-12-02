@@ -5,9 +5,23 @@ import { describe, expect, test } from "vitest";
 import {
   collectProjectObservations,
   collectProjectObservationsFromCodexSessions,
+  PROJECT_OBSERVATION_SOURCES,
 } from "../project-observations.js";
 
 describe("project observations", () => {
+  test("exposes revisioned Agent session sources for cache invalidation", () => {
+    expect(PROJECT_OBSERVATION_SOURCES.map((source) => source.sourceId)).toEqual([
+      "claude-code",
+      "codex",
+      "gemini-cli",
+      "opencode",
+    ]);
+    expect(PROJECT_OBSERVATION_SOURCES.every((source) => source.parserRevision.length > 0)).toBe(true);
+    expect(PROJECT_OBSERVATION_SOURCES.find((source) => source.sourceId === "codex")?.roots("/tmp")).toEqual([
+      "/tmp/.codex/sessions",
+      "/tmp/.codex/archived_sessions",
+    ]);
+  });
   test("collectProjectObservations prefers codex repository_url and falls back to unique cwd project roots", () => {
     const observations = collectProjectObservationsFromCodexSessions([
       {
