@@ -1,4 +1,5 @@
 import fs from "node:fs/promises";
+import { execFileSync } from "node:child_process";
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, test } from "vitest";
@@ -156,5 +157,38 @@ describe("project observations", () => {
 
     expect(observations[0]?.projectId).toBe("C:\\work\\skill-flow");
     expect(observations[0]?.title).toBe("skill-flow");
+  });
+
+  test("reuses the project observation cache when source files disappear", async () => {
+    const homeDir = await fs.mkdtemp(path.join(os.tmpdir(), "skill-flow-project-cache-home-"));
+    const cacheRoot = await fs.mkdtemp(path.join(os.tmpdir(), "skill-flow-project-cache-state-"));
+    const projectPath = path.join(homeDir, "src", "cached-project");
+    const sessionPath = path.join(homeDir, ".codex", "sessions", "session.jsonl");
+    await fs.mkdir(path.dirname(sessionPath), { recursive: true });
+    await fs.writeFile(sessionPath, `${JSON.stringify({ type: "session_meta", payload: { cwd: projectPath } })}\n`);
+
+    const first = await collectProjectObservations(homeDir, cacheRoot);
+    await fs.rm(sessionPath);
+    const second = await collectProjectObservations(homeDir, cacheRoot);
+
+    expect(first).toEqual(expect.arrayContaining([expect.objectContaining({ projectPath })]));
+    expect(second).toEqual(first);
+    await expect(fs.stat(path.join(cacheRoot, "project-observations-v1.json"))).resolves.toBeTruthy();
+  });
+
+  test("reads OpenCode project directories from the current SQLite session store", async () => {
+    const sqlitePath = execFileSync("mktemp", ["-t", "skill-flow-opencode.XXXXXX"], { encoding: "utf8" }).trim();
+    const homeDir = await fs.mkdtemp(path.join(os.tmpdir(), "skill-flow-opencode-home-"));
+    const databasePath = path.join(homeDir, ".local", "share", "opencode", "opencode.db");
+    await fs.mkdir(path.dirname(databasePath), { recursive: true });
+    await fs.writeFile(databasePath, await fs.readFile(sqlitePath));
+    await fs.rm(sqlitePath, { force: true });
+    execFileSync("sqlite3", [databasePath, "CREATE TABLE session (directory TEXT); INSERT INTO session VALUES ('/work/opencode-project');"]);
+
+    const observations = await collectProjectObservations(homeDir);
+
+    expect(observations).toEqual(expect.arrayContaining([
+      expect.objectContaining({ tool: "opencode", projectPath: "/work/opencode-project" }),
+    ]));
   });
 });

@@ -543,9 +543,12 @@ async function collectOpenCodeDatabaseObservations(databasePath: string): Promis
 
 export async function collectProjectObservations(
   homeDir = os.homedir(),
+  cacheRoot?: string,
 ): Promise<ProjectObservation[]> {
-  const cachePath = homeDir === os.homedir()
-    ? path.join(getStateRoot(), "cache", "project-observations-v1.json")
+  const cachePath = cacheRoot
+    ? path.join(cacheRoot, "project-observations-v1.json")
+    : homeDir === os.homedir()
+      ? path.join(getStateRoot(), "cache", "project-observations-v1.json")
     : null;
   const cached = cachePath ? await readProjectObservationCache(cachePath) : null;
   const signatures = cachePath ? await projectObservationSourceSignatures(homeDir) : null;
