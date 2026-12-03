@@ -4415,6 +4415,28 @@ export class SkillFlowApp {
     });
   }
 
+  async selectProjectScope(scope: ProjectScope): Promise<Result<{
+    selectedProjectScope: ProjectScope;
+    recentProjects: RecentProject[];
+  }>> {
+    return this.runSerializedMutation(async () => {
+      const state = await this.stateStore.readState();
+      try {
+        const preferences = this.projectScopeRegistry.selectScope(state.preferences, scope);
+        await this.stateStore.writeState({ ...state, preferences });
+        return ok({
+          selectedProjectScope: preferences.selectedProjectScope,
+          recentProjects: preferences.recentProjects,
+        }, []);
+      } catch (error) {
+        return fail({
+          code: "PROJECT_SCOPE_NOT_FOUND",
+          message: error instanceof Error ? error.message : String(error),
+        });
+      }
+    });
+  }
+
   private async forgetProjectDeployments(
     state: RuntimeAuthoritySnapshot["state"],
     projectId: string,

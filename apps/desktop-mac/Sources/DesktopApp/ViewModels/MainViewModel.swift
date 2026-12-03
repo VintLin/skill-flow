@@ -48,6 +48,7 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
     @ObservationIgnored private lazy var detailLogic = DetailLogic()
     private let collectionLogic: CollectionLogic
     let bridgeClient: BridgeClient
+    private let projectCommanding: any DesktopProjectCommanding
     private let detailEnrichmentQuery: any DesktopDetailEnrichmentQuerying
     private let usageQuery: any DesktopUsageQuerying
 
@@ -189,11 +190,13 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
     ) {
         let resolvedQueryFacade = queryFacade ?? bridgeClient
         let resolvedCommandFacade = commandFacade ?? bridgeClient
+        let resolvedProjectCommanding: any DesktopProjectCommanding = resolvedCommandFacade
         let resolvedMutationCoordinator = mutationCoordinator ?? DesktopMutationCoordinator(commandFacade: resolvedCommandFacade)
 
         self.stateManager = AppStateManager()
         self.taskCoordinator = TaskCoordinator()
         self.bridgeClient = bridgeClient
+        self.projectCommanding = resolvedProjectCommanding
         self.detailEnrichmentQuery = resolvedQueryFacade
         self.usageQuery = resolvedQueryFacade
         self.settingsStore = settingsStore
@@ -1683,13 +1686,28 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
         }
 
         let didInitializeProjectDrafts = groupConfiguration.ensureProjectScopeInitializedIfNeeded(for: normalizedScope)
-
         cachedSelectedProjectScope = normalizedScope
         routeState?.settings.selectedProjectScope = normalizedScope
         persistProjectScopeSettingsIfNeeded()
         projectScopeChangeToken &+= 1
         if let sourceId = selectedSourceId {
             await selectSource(sourceId)
+        }
+
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                let response = try await self.projectCommanding.selectProjectScope(normalizedScope)
+                if !response.ok {
+                    self.showBridgeCommandFailure(response)
+                }
+            } catch {
+                self.showOperationFailureToast(
+                    fallbackKey: "toast.project_scope.refresh.failed",
+                    fallbackArgument: self.firstErrorLine(from: error),
+                    error: error
+                )
+            }
         }
 
         showToast(
@@ -1705,7 +1723,7 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
 
     func forgetProject(_ projectId: String) async {
         do {
-            let response = try await bridgeClient.forgetProject(projectId: projectId)
+            let response = try await projectCommanding.forgetProject(projectId: projectId)
             guard response.ok else {
                 showBridgeCommandFailure(response)
                 return

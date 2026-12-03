@@ -79,7 +79,7 @@ describe.sequential("project scoped drafts", () => {
       recentProjects: [{
         projectId: "acme/skill-flow",
         title: "Skill Flow",
-        lastActivityAt: "2026-03-30T00:00:00.000Z",
+        lastActivityAt: "2026-12-01T00:00:00.000Z",
         tools: ["codex"],
       }],
     }));
@@ -94,6 +94,27 @@ describe.sequential("project scoped drafts", () => {
     expect(result.data.recentProjects[0]?.projectId).toBe("acme/skill-flow");
     expect(result.data.selectedProjectScope).toEqual({ kind: "global" });
     expect(result.data.projectDrafts).toEqual({});
+  });
+
+  test("selectProjectScope persists the selected project in V2 preferences", async () => {
+    const app = new SkillFlowApp();
+    await updatePreferences(app, (preferences) => ({
+      ...preferences,
+      recentProjects: [{
+        projectId: "repo-a",
+        title: "Repo A",
+        lastActivityAt: "2026-03-30T00:00:00.000Z",
+        tools: ["codex"],
+      }],
+    }));
+
+    const result = await app.selectProjectScope({ kind: "project", projectId: "repo-a" });
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.data.selectedProjectScope).toEqual({ kind: "project", projectId: "repo-a" });
+    const preferences = (await new StateStore(app.store.rootPath).readState()).preferences;
+    expect(preferences.selectedProjectScope).toEqual({ kind: "project", projectId: "repo-a" });
   });
 
   test("listWorkflows returns recent projects and reconciled selected scope", async () => {

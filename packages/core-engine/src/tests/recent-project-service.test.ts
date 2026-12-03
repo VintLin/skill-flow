@@ -300,7 +300,7 @@ describe("recent project service", () => {
     });
   });
 
-  test("listRecentProjects reads an OpenCode SQLite session and reuses its cache on refresh", async () => {
+  test("listRecentProjects prunes cached OpenCode observations after the session store disappears", async () => {
     const homeDir = path.join(tempRoot, "home");
     const cacheRoot = path.join(tempRoot, "cache");
     const projectPath = path.join(tempRoot, "opencode-project");
@@ -318,7 +318,7 @@ describe("recent project service", () => {
     expect(first).toEqual(expect.arrayContaining([
       expect.objectContaining({ projectPath: resolvedProjectPath }),
     ]));
-    expect(second).toEqual(first);
+    expect(second).toEqual([]);
   });
 
   test("listRecentProjects aggregates every registered Agent source into one project", async () => {

@@ -16,6 +16,7 @@ protocol DesktopSourceApplying: Sendable {
 
 protocol DesktopProjectCommanding: Sendable {
     func forgetProject(projectId: String) async throws -> BridgeResponse
+    func selectProjectScope(_ scope: ProjectScopeSelection) async throws -> BridgeResponse
 }
 
 protocol DesktopImportCommanding: Sendable {
@@ -57,6 +58,7 @@ extension DesktopSourceApplying {
 
 extension DesktopProjectCommanding {
     func forgetProject(projectId: String) async throws -> BridgeResponse { throw BridgeClientError.invalidResponse }
+    func selectProjectScope(_ scope: ProjectScopeSelection) async throws -> BridgeResponse { throw BridgeClientError.invalidResponse }
 }
 
 extension DesktopImportCommanding {

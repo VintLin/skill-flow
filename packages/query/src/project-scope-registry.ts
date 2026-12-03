@@ -64,13 +64,20 @@ export class ProjectScopeRegistry {
     sourceIds: Set<string>,
     now = new Date(),
   ): Promise<ProjectScopeRegistryResult> {
+    if (discovery.status !== "complete") {
+      return {
+        preferences,
+        projects: preferences.recentProjects,
+        discoveryStatus: discovery.status,
+      };
+    }
+
     const existingProjects = new Map(
       preferences.recentProjects.map((project) => [project.projectId, project]),
     );
     const observedProjects = new Map(
       discovery.projects.map((project) => [project.projectId, project]),
     );
-    const canApplyObservedProjects = discovery.status === "complete" || discovery.status === "partial";
     const projectIds = new Set([
       ...existingProjects.keys(),
       ...observedProjects.keys(),
@@ -79,7 +86,7 @@ export class ProjectScopeRegistry {
     const projects: RecentProject[] = [];
 
     for (const projectId of projectIds) {
-      const observed = canApplyObservedProjects ? observedProjects.get(projectId) : undefined;
+      const observed = observedProjects.get(projectId);
       const existing = existingProjects.get(projectId);
       const projectDrafts = preferences.projectSourceDrafts[projectId];
       const base = observed ?? existing ?? this.projectFromDraft(projectId, projectDrafts);
@@ -90,6 +97,9 @@ export class ProjectScopeRegistry {
       if (observed) {
         const projectPath = observed.projectPath ?? existing?.projectPath;
         const tools = observed.tools ?? existing?.tools;
+        const pathStatus = observed.projectPath
+          ? await this.probeProjectPath(observed.projectPath)
+          : existing?.pathStatus ?? "unknown" as const;
         const mergedProject = {
           projectId: observed.projectId,
           title: observed.title,
@@ -99,18 +109,9 @@ export class ProjectScopeRegistry {
         } satisfies RecentProject;
         projects.push({
           ...mergedProject,
-          ...(observed.projectPath
-            ? { pathStatus: "usable" as const }
-            : existing?.pathStatus
-              ? { pathStatus: existing.pathStatus }
-              : { pathStatus: "unknown" as const }),
+          pathStatus,
           lastSeenAt: now.toISOString(),
         });
-        continue;
-      }
-
-      if (discovery.status !== "complete") {
-        projects.push(base);
         continue;
       }
 
@@ -169,6 +170,16 @@ export class ProjectScopeRegistry {
           },
         },
       },
+    };
+  }
+
+  selectScope(preferences: PreferencesFile, scope: ProjectScope): PreferencesFile {
+    if (scope.kind === "project" && !preferences.recentProjects.some((project) => project.projectId === scope.projectId)) {
+      throw new Error(`Project scope '${scope.projectId}' is not known.`);
+    }
+    return {
+      ...preferences,
+      selectedProjectScope: scope,
     };
   }
 
@@ -236,7 +247,7 @@ export class ProjectScopeRegistry {
     preferences: PreferencesFile,
     now: Date,
   ): boolean {
-    if (project.pathStatus !== "missing" && project.pathStatus !== "stale") {
+    if (!project.pathStatus || project.pathStatus === "usable") {
       return true;
     }
     if (preferences.selectedProjectScope.kind === "project" &&
@@ -248,6 +259,6 @@ export class ProjectScopeRegistry {
     }
     const lastReference = project.lastSeenAt ?? project.lastActivityAt;
     const lastReferenceAt = Date.parse(lastReference);
-    return !Number.isFinite(lastReferenceAt) || now.getTime() - lastReferenceAt < this.retentionMs;
+    return Number.isFinite(lastReferenceAt) && now.getTime() - lastReferenceAt < this.retentionMs;
   }
 }

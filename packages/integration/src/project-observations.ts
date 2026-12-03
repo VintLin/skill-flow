@@ -752,7 +752,7 @@ function projectPathFromUnknown(value: unknown): string | undefined {
   const directories = projectPathFromUnknown(record.directories);
   if (directories) return directories;
 
-  for (const key of ["context", "metadata", "session", "sessions", "workspace", "project", "path", "message", "payload"]) {
+  for (const key of ["context", "metadata", "session", "sessions", "workspace", "project"]) {
     const candidate = projectPathFromUnknown(record[key]);
     if (candidate) return candidate;
   }
@@ -962,12 +962,6 @@ export async function collectProjectObservationScan(
     : null;
   const cached = cachePath ? await readProjectObservationCache(cachePath) : null;
   const signatures = cachePath ? await projectObservationSourceSignatures(homeDir) : null;
-  const hasCurrentSessionFiles = signatures
-    ? Object.values(signatures).some((signature) => {
-      const separatorIndex = signature.indexOf("|");
-      return separatorIndex >= 0 && signature.length > separatorIndex + 1;
-    })
-    : false;
   if (cached && signatures && cacheMatches(cached, signatures)) {
     return {
       observations: Object.values(cached.sources).flatMap((source) => source.observations),
@@ -978,23 +972,6 @@ export async function collectProjectObservationScan(
       })),
     };
   }
-  if (
-    cached
-    && signatures
-    && !hasCurrentSessionFiles
-    && cacheParserRevisionsMatch(cached)
-    && Object.values(cached.sources).some((source) => source.observations.length > 0)
-  ) {
-    return {
-      observations: Object.values(cached.sources).flatMap((source) => source.observations),
-      status: "partial",
-      sources: PROJECT_OBSERVATION_SOURCES.map((source) => ({
-        sourceId: source.sourceId,
-        status: source.discovery === "none" ? "unsupported" as const : "partial" as const,
-      })),
-    };
-  }
-
   const sourceResults = await Promise.all(PROJECT_OBSERVATION_SOURCES.map(async (source) => {
     if (source.discovery === "none") {
       return {
@@ -1083,12 +1060,6 @@ function cacheMatches(cache: ProjectObservationCache, signatures: Record<string,
   return PROJECT_OBSERVATION_SOURCES.every((source) =>
     cache.sources[source.sourceId]?.parserRevision === source.parserRevision
       && cache.sources[source.sourceId]?.signature === signatures[source.sourceId],
-  );
-}
-
-function cacheParserRevisionsMatch(cache: ProjectObservationCache): boolean {
-  return PROJECT_OBSERVATION_SOURCES.every((source) =>
-    cache.sources[source.sourceId]?.parserRevision === source.parserRevision,
   );
 }
 

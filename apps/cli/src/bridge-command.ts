@@ -320,6 +320,11 @@ const bridgeCommandHandlers = {
     const projectId = expectString(payload.projectId, "projectId", "forget-project");
     return runBridgeResult(request, () => app.forgetProject(projectId));
   },
+  "select-project-scope": async (app, request) => {
+    const payload = expectObjectPayload(request.payload, "select-project-scope");
+    const scope = expectProjectScope(payload.scope);
+    return runBridgeResult(request, () => app.selectProjectScope(scope));
+  },
   "save-settings": async (app, request) => {
     const payload = expectObjectPayload(request.payload, "save-settings");
     const customTargets = expectCustomTargets(payload.customTargets);

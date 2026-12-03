@@ -233,23 +233,29 @@ export class RecentProjectService {
       };
     }
 
-    const validatedObservations = await this.validateObservations(scan.observations);
     return {
-      projects: aggregateRecentProjects(validatedObservations),
+      projects: aggregateRecentProjects(scan.observations),
       status: scan.status,
       sources: scan.sources,
     };
   }
 
   async listRecentProjects(fallbackProjects: RecentProject[] = []): Promise<RecentProject[]> {
-    const discovery = await this.discoverRecentProjects(fallbackProjects);
-    if (discovery.status === "failed" || discovery.status === "unsupported") {
+    let scan: Awaited<ReturnType<typeof collectProjectObservationScan>>;
+    try {
+      scan = await collectProjectObservationScan(this.homeDir, this.cacheRoot);
+    } catch {
       return fallbackProjects;
     }
-    if (discovery.projects.length === 0 && fallbackProjects.length > 0) {
+    if (scan.status === "failed" || scan.status === "unsupported") {
       return fallbackProjects;
     }
-    return discovery.projects.filter((project) => Boolean(project.projectPath));
+    const validatedObservations = await this.validateObservations(scan.observations);
+    const projects = aggregateRecentProjects(validatedObservations);
+    if (projects.length === 0 && fallbackProjects.length > 0) {
+      return fallbackProjects;
+    }
+    return projects.filter((project) => Boolean(project.projectPath));
   }
 
   private async validateObservations(

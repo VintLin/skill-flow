@@ -530,6 +530,15 @@ final class BridgeClient: @unchecked Sendable {
         }
     }
 
+    func selectProjectScope(_ scope: ProjectScopeSelection) async throws -> BridgeResponse {
+        try await mutationCoordinator.runMutation {
+            try await self.send(
+                command: .selectProjectScope,
+                payload: ["scope": AnyCodable(scope.bridgePayload)]
+            )
+        }
+    }
+
     func apply(sourceId: String, scope: ProjectScopeSelection = .global, selectedLeafIds: [String], enabledTargets: [String]) async throws -> BridgeResponse {
         try await mutationCoordinator.runMutation {
             try await self.send(

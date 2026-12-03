@@ -30,6 +30,7 @@ enum BridgeCommand: String, Codable, Sendable, CaseIterable {
     case update
     case uninstall
     case forgetProject = "forget-project"
+    case selectProjectScope = "select-project-scope"
     case saveSettings = "save-settings"
 }
 
@@ -100,6 +101,7 @@ extension BridgeCommand {
              .apply,
              .uninstall,
              .forgetProject,
+             .selectProjectScope,
              .saveSettings:
             return false
         }

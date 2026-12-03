@@ -250,7 +250,7 @@ describe("project observations", () => {
     expect(observations[0]?.title).toBe("skill-flow");
   });
 
-  test("reuses the project observation cache when source files disappear", async () => {
+  test("prunes cached observations when source files disappear after a complete scan", async () => {
     const homeDir = await fs.mkdtemp(path.join(os.tmpdir(), "skill-flow-project-cache-home-"));
     const cacheRoot = await fs.mkdtemp(path.join(os.tmpdir(), "skill-flow-project-cache-state-"));
     const projectPath = path.join(homeDir, "src", "cached-project");
@@ -263,7 +263,7 @@ describe("project observations", () => {
     const second = await collectProjectObservations(homeDir, cacheRoot);
 
     expect(first).toEqual(expect.arrayContaining([expect.objectContaining({ projectPath })]));
-    expect(second).toEqual(first);
+    expect(second).toEqual([]);
     await expect(fs.stat(path.join(cacheRoot, "project-observations-v1.json"))).resolves.toBeTruthy();
   });
 

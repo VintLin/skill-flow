@@ -835,6 +835,12 @@ private final class ProjectScopeCommandStub: DesktopCommandTransporting {
     var applyProjectScopePayload: [String: Any] = [:]
     var applyError: BridgeClientError?
 
+    func selectProjectScope(_ scope: ProjectScopeSelection) async throws -> BridgeResponse {
+        BridgeResponse.success(command: .selectProjectScope, payload: [
+            "selectedProjectScope": scope.bridgePayload,
+        ])
+    }
+
     func saveSettings(customTargets: [[String : String]], agentDisplayOrder: [String]) async throws -> BridgeResponse {
         BridgeResponse.success(command: .saveSettings, payload: [:])
     }
