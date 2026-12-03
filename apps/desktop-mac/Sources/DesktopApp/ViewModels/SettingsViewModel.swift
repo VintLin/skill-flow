@@ -419,6 +419,9 @@ final class SettingsViewModel {
     }
 
     func checkForUpdates() async {
+        guard ![.checking, .downloading, .downloaded, .verifying, .installing, .restarting].contains(updateStatus) else {
+            return
+        }
         updateStatus = .checking
         updateFailureKind = nil
         discoveredRelease = nil
@@ -536,13 +539,19 @@ final class SettingsViewModel {
     private func prepareUpdate(_ release: DesktopReleaseInfo) async {
         updateStatus = .downloading
         updateProgress = 0
+        updateDownloadedBytes = 0
+        updateTotalBytes = 0
+        updateDownloadSpeed = 0
         do {
             let prepared = try await updatePreparer(release) { [weak self] progress in
-                Task { @MainActor in
-                    self?.updateProgress = progress.fraction
-                    self?.updateDownloadedBytes = progress.receivedBytes
-                    self?.updateTotalBytes = progress.totalBytes
-                    self?.updateDownloadSpeed = progress.speedBytesPerSecond
+                Task { @MainActor [weak self] in
+                    guard let self, self.updateStatus == .downloading else {
+                        return
+                    }
+                    self.updateProgress = progress.fraction
+                    self.updateDownloadedBytes = progress.receivedBytes
+                    self.updateTotalBytes = progress.totalBytes
+                    self.updateDownloadSpeed = progress.speedBytesPerSecond
                 }
             }
             preparedUpdate = prepared

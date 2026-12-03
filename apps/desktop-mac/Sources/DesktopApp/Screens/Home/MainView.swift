@@ -1157,9 +1157,7 @@ struct MainView: View {
 
     @ViewBuilder
     private var applicationUpdateIndicator: some View {
-        switch settingsViewModel.updateStatus {
-        case .available, .updateAvailable, .readyToInstall, .failed,
-             .downloading, .downloaded, .verifying, .installing, .restarting:
+        if Self.isApplicationUpdateIndicatorVisible(for: settingsViewModel.updateStatus) {
             Button {
                 isUpdateDetailPresented = true
             } label: {
@@ -1176,34 +1174,25 @@ struct MainView: View {
                         .frame(width: Self.toolbarButtonSize, height: Self.toolbarButtonSize)
                         .contentShape(Rectangle())
                 }
+                .frame(width: Self.toolbarButtonSize, height: Self.toolbarButtonSize)
+                .clipShape(RoundedRectangle(cornerRadius: 8))
             }
             .buttonStyle(.plain)
             .desktopMotionButton(kind: .icon, theme: theme, accent: accent, isEnabled: true)
             .frame(width: Self.toolbarButtonSize, height: Self.toolbarButtonSize)
+            .clipShape(RoundedRectangle(cornerRadius: 8))
             .contentShape(Rectangle())
             .overlay {
                 RoundedRectangle(cornerRadius: 8)
                     .stroke(updateIndicatorColor, lineWidth: 1.25)
             }
             .accessibilityLabel(t("settings.row.check_updates.title"))
-            .help(t("settings.row.check_updates.title"))
-        default:
-            EmptyView()
+            .help(applicationUpdateTooltip)
         }
     }
 
     private var updateIndicatorSymbol: String {
-        switch settingsViewModel.updateStatus {
-        case .available, .updateAvailable, .readyToInstall,
-             .downloading, .downloaded, .verifying, .installing, .restarting:
-            return "arrow.up"
-        case .failed:
-            return "exclamationmark.triangle.fill"
-        case .checking:
-            return "arrow.triangle.2.circlepath"
-        case .idle, .upToDate, .runningNewerBuild, .installerOpened:
-            return "arrow.up"
-        }
+        Self.applicationUpdateIndicatorSymbol(for: settingsViewModel.updateStatus)
     }
 
     private var updateIndicatorColor: Color {
@@ -1213,10 +1202,81 @@ struct MainView: View {
     }
 
     private var updateProgressHeight: CGFloat? {
-        guard [.downloading, .downloaded, .verifying].contains(settingsViewModel.updateStatus) else {
+        Self.applicationUpdateIndicatorProgressHeight(
+            status: settingsViewModel.updateStatus,
+            progress: settingsViewModel.updateProgress
+        )
+    }
+
+    private var applicationUpdateTooltip: String {
+        switch settingsViewModel.updateStatus {
+        case .downloading:
+            let percent = Int(min(max(settingsViewModel.updateProgress, 0), 1) * 100)
+            return t(
+                "settings.update.progress",
+                "\(percent)%",
+                formatUpdateBytes(settingsViewModel.updateDownloadedBytes),
+                formatUpdateBytes(settingsViewModel.updateTotalBytes),
+                formatUpdateBytes(Int64(settingsViewModel.updateDownloadSpeed))
+            )
+        case .downloaded:
+            return t("settings.row.check_updates.description.downloaded")
+        case .verifying:
+            return t("settings.row.check_updates.description.verifying")
+        case .available, .updateAvailable:
+            return t("settings.row.check_updates.description.available", settingsViewModel.latestVersion ?? "-")
+        case .readyToInstall:
+            return t("settings.row.check_updates.description.ready", settingsViewModel.latestVersion ?? "-")
+        case .installing:
+            return t("settings.row.check_updates.description.installing")
+        case .restarting:
+            return t("settings.row.check_updates.description.restarting")
+        case .failed:
+            return settingsViewModel.updateFailureKind == .download
+                ? t("settings.row.check_updates.description.download_failed")
+                : t("settings.row.check_updates.description.failed")
+        default:
+            return t("settings.row.check_updates.title")
+        }
+    }
+
+    private func formatUpdateBytes(_ bytes: Int64) -> String {
+        guard bytes > 0 else { return "-" }
+        return ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+    }
+
+    nonisolated static func isApplicationUpdateIndicatorVisible(for status: SettingsViewModel.UpdateStatus) -> Bool {
+        switch status {
+        case .available, .updateAvailable, .readyToInstall, .failed,
+             .downloading, .downloaded, .verifying, .installing, .restarting:
+            return true
+        case .idle, .checking, .installerOpened, .upToDate, .runningNewerBuild:
+            return false
+        }
+    }
+
+    nonisolated static func applicationUpdateIndicatorSymbol(for status: SettingsViewModel.UpdateStatus) -> String {
+        switch status {
+        case .failed:
+            return "exclamationmark.triangle.fill"
+        case .checking:
+            return "arrow.triangle.2.circlepath"
+        case .available, .updateAvailable, .readyToInstall,
+             .downloading, .downloaded, .verifying, .installing, .restarting,
+             .idle, .upToDate, .runningNewerBuild, .installerOpened:
+            return "arrow.up"
+        }
+    }
+
+    nonisolated static func applicationUpdateIndicatorProgressHeight(
+        status: SettingsViewModel.UpdateStatus,
+        progress: Double,
+        buttonSize: CGFloat = toolbarButtonSize
+    ) -> CGFloat? {
+        guard [.downloading, .downloaded, .verifying].contains(status) else {
             return nil
         }
-        return Self.toolbarButtonSize * min(max(settingsViewModel.updateProgress, 0), 1)
+        return buttonSize * min(max(progress, 0), 1)
     }
 
     private var usageRefreshButton: some View {
@@ -1510,7 +1570,8 @@ struct MainView: View {
         let searchWidth = Self.homeMainHeaderSearchWidth(
             forMainColumnWidth: mainColumnWidth,
             reservedHorizontalPadding: reservedPadding,
-            includesSidebarToggle: !isSidebarVisible
+            includesSidebarToggle: !isSidebarVisible,
+            includesUpdateIndicator: Self.isApplicationUpdateIndicatorVisible(for: settingsViewModel.updateStatus)
         )
 
         return HStack(spacing: Self.homeMainHeaderItemSpacing(includesSidebarToggle: !isSidebarVisible)) {
@@ -2788,12 +2849,14 @@ extension MainView {
 
     nonisolated static func fixedHomeMainHeaderControlsWidth(
         reservedHorizontalPadding: CGFloat,
-        includesSidebarToggle: Bool
+        includesSidebarToggle: Bool,
+        includesUpdateIndicator: Bool = false
     ) -> CGFloat {
         let toggleWidth = includesSidebarToggle ? homeSidebarToggleButtonSize : 0
-        let spacingCount: CGFloat = includesSidebarToggle ? 8 : 7
+        let buttonCount: CGFloat = includesUpdateIndicator ? 6 : 5
+        let spacingCount: CGFloat = (includesSidebarToggle ? 8 : 7) + (includesUpdateIndicator ? 1 : 0)
         let itemSpacing = homeMainHeaderItemSpacing(includesSidebarToggle: includesSidebarToggle)
-        return (toolbarButtonSize * 5)
+        return (toolbarButtonSize * buttonCount)
             + toggleWidth
             + homeMainHeaderBrandWidth
             + reservedHorizontalPadding
@@ -2807,11 +2870,13 @@ extension MainView {
     nonisolated static func homeMainHeaderSearchWidth(
         forMainColumnWidth mainColumnWidth: CGFloat,
         reservedHorizontalPadding: CGFloat,
-        includesSidebarToggle: Bool
+        includesSidebarToggle: Bool,
+        includesUpdateIndicator: Bool = false
     ) -> CGFloat {
         let fixedControlsWidth = fixedHomeMainHeaderControlsWidth(
             reservedHorizontalPadding: reservedHorizontalPadding,
-            includesSidebarToggle: includesSidebarToggle
+            includesSidebarToggle: includesSidebarToggle,
+            includesUpdateIndicator: includesUpdateIndicator
         )
         let availableWidth = mainColumnWidth - fixedControlsWidth
         if availableWidth >= homeMainHeaderMinimumSearchFieldWidth {

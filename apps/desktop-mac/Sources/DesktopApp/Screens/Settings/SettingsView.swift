@@ -239,17 +239,38 @@ struct SettingsView: View {
 
                         settingsRow(title: t("settings.row.check_updates.title"), description: updateStatusDescription) {
                             if viewModel.updateStatus == .downloading {
-                                VStack(alignment: .trailing, spacing: 4) {
-                                    ProgressView(value: viewModel.updateProgress)
-                                        .frame(width: controlColumnWidth)
-                                    Text("\(Int(viewModel.updateProgress * 100))%")
-                                        .font(.system(size: 11, weight: .medium, design: .monospaced))
-                                        .foregroundStyle(AppTheme.textMuted(for: theme))
-                                    Text("\(formatBytes(viewModel.updateDownloadedBytes)) / \(formatBytes(viewModel.updateTotalBytes)) · \(formatBytes(Int64(viewModel.updateDownloadSpeed)))/s")
-                                        .font(.system(size: 10, design: .monospaced))
-                                        .foregroundStyle(AppTheme.textMuted(for: theme))
+                                Button {
+                                    isUpdateDetailPresented = true
+                                } label: {
+                                    VStack(alignment: .trailing, spacing: 4) {
+                                        ProgressView(value: viewModel.updateProgress)
+                                            .frame(width: controlColumnWidth)
+                                        Text(
+                                            t(
+                                                "settings.update.progress",
+                                                "\(Int(viewModel.updateProgress * 100))%",
+                                                formatBytes(viewModel.updateDownloadedBytes),
+                                                formatBytes(viewModel.updateTotalBytes),
+                                                formatBytes(Int64(viewModel.updateDownloadSpeed))
+                                            )
+                                        )
+                                            .font(.system(size: 10, design: .monospaced))
+                                            .foregroundStyle(AppTheme.textMuted(for: theme))
+                                            .multilineTextAlignment(.trailing)
+                                            .fixedSize(horizontal: false, vertical: true)
+                                            .frame(width: controlColumnWidth, alignment: .trailing)
+                                    }
+                                    .contentShape(Rectangle())
                                 }
-                            } else if [.checking, .downloaded, .verifying, .installing, .restarting].contains(viewModel.updateStatus) {
+                                .buttonStyle(.plain)
+                            } else if [.downloaded, .verifying].contains(viewModel.updateStatus) {
+                                Button {
+                                    isUpdateDetailPresented = true
+                                } label: {
+                                    settingsActionLoadingIndicator()
+                                }
+                                .buttonStyle(.plain)
+                            } else if [.checking, .installing, .restarting].contains(viewModel.updateStatus) {
                                 settingsActionLoadingIndicator()
                             } else {
                                 settingsActionButton(updateActionTitle) {
@@ -365,7 +386,9 @@ struct SettingsView: View {
         case .runningNewerBuild:
             return t("settings.row.check_updates.description.newer_local", viewModel.latestVersion ?? "-")
         case .failed:
-            return t("settings.row.check_updates.description.failed")
+            return viewModel.updateFailureKind == .download
+                ? t("settings.row.check_updates.description.download_failed")
+                : t("settings.row.check_updates.description.failed")
         }
     }
 

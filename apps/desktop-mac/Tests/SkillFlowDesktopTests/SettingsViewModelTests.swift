@@ -996,6 +996,62 @@ final class SettingsViewModelTests: XCTestCase {
 
         XCTAssertEqual(checker.callCount, 0)
     }
+
+    @MainActor
+    func testCheckForUpdatesDoesNotClobberInFlightDownload() async throws {
+        let defaults = UserDefaults(suiteName: suiteName)!
+        let release = DesktopReleaseInfo(
+            version: "1.3.1",
+            releaseURL: URL(string: "https://github.com/VintLin/skill-flow/releases/tag/v1.3.1")!,
+            archiveURL: URL(string: "https://github.com/VintLin/skill-flow/releases/download/v1.3.1/Skill-Flow-universal.zip")!,
+            checksumURL: URL(string: "https://github.com/VintLin/skill-flow/releases/download/v1.3.1/sha256.txt")!
+        )
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let prepared = DesktopPreparedUpdate(
+            version: release.version,
+            archiveURL: root.appendingPathComponent("update.zip"),
+            stagedAppURL: root.appendingPathComponent("Skill Flow.app")
+        )
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let checker = CountingUpdateChecker(result: .success(release))
+        let downloadStarted = expectation(description: "download started")
+        var continueDownload: CheckedContinuation<Void, Never>?
+
+        let viewModel = SettingsViewModel(
+            state: DesktopAppState(),
+            store: DesktopSettingsStore(userDefaults: defaults),
+            updateChecker: checker,
+            currentVersionProvider: { "1.1.0" },
+            updatePreparer: { _, progress in
+                progress(DesktopUpdateProgress(fraction: 0.4, receivedBytes: 400, totalBytes: 1_000, speedBytesPerSecond: 200))
+                downloadStarted.fulfill()
+                await withCheckedContinuation { continuation in
+                    continueDownload = continuation
+                }
+                return prepared
+            }
+        )
+
+        await viewModel.checkForUpdates()
+        XCTAssertEqual(checker.callCount, 1)
+
+        let downloadTask = Task {
+            await viewModel.downloadUpdate()
+        }
+        await fulfillment(of: [downloadStarted], timeout: 1.0)
+        await Task.yield()
+        XCTAssertEqual(viewModel.updateStatus, .downloading)
+
+        await viewModel.checkForUpdates()
+        XCTAssertEqual(checker.callCount, 1)
+        XCTAssertEqual(viewModel.updateStatus, .downloading)
+
+        continueDownload?.resume()
+        await downloadTask.value
+        XCTAssertEqual(viewModel.updateStatus, .readyToInstall)
+        XCTAssertEqual(viewModel.updateProgress, 1.0, accuracy: 0.001)
+    }
 }
 
 private struct FakeUpdateChecker: DesktopUpdateChecking {

@@ -30,10 +30,18 @@ struct DesktopUpdateDetailView: View {
                 .buttonStyle(.bordered)
             }
 
-            if [.downloading, .downloaded, .verifying].contains(viewModel.updateStatus) {
+            if Self.showsBackgroundDownloadAction(for: viewModel.updateStatus) {
                 VStack(alignment: .leading, spacing: 6) {
                     ProgressView(value: viewModel.updateProgress)
-                    Text("\(Int(viewModel.updateProgress * 100))% · \(formatBytes(viewModel.updateDownloadedBytes)) / \(formatBytes(viewModel.updateTotalBytes)) · \(formatBytes(Int64(viewModel.updateDownloadSpeed)))/s")
+                    Text(
+                        t(
+                            "settings.update.progress",
+                            "\(Int(viewModel.updateProgress * 100))%",
+                            formatBytes(viewModel.updateDownloadedBytes),
+                            formatBytes(viewModel.updateTotalBytes),
+                            formatBytes(Int64(viewModel.updateDownloadSpeed))
+                        )
+                    )
                         .font(.system(size: 11, design: .monospaced))
                         .foregroundStyle(AppTheme.textMuted(for: theme))
                 }
@@ -41,27 +49,34 @@ struct DesktopUpdateDetailView: View {
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
-                    ForEach(viewModel.releaseNotes, id: \.version) { release in
-                        VStack(alignment: .leading, spacing: 5) {
-                            HStack(spacing: 8) {
-                                Text(release.version)
-                                    .font(.system(size: 13, weight: .semibold))
-                                if let publishedAt = release.publishedAt {
-                                    Text(publishedAt.formatted(date: .abbreviated, time: .omitted))
-                                        .font(.system(size: 11))
-                                        .foregroundStyle(AppTheme.textMuted(for: theme))
+                    if viewModel.releaseNotes.isEmpty && (viewModel.releaseNotesUnavailable || viewModel.latestVersion != nil) {
+                        Text(t("settings.row.release_notes.unavailable"))
+                            .font(.system(size: 12))
+                            .foregroundStyle(AppTheme.textMuted(for: theme))
+                    } else {
+                        ForEach(viewModel.releaseNotes, id: \.version) { release in
+                            VStack(alignment: .leading, spacing: 5) {
+                                HStack(spacing: 8) {
+                                    Text(release.version)
+                                        .font(.system(size: 13, weight: .semibold))
+                                    if let publishedAt = release.publishedAt {
+                                        Text(publishedAt.formatted(date: .abbreviated, time: .omitted))
+                                            .font(.system(size: 11))
+                                            .foregroundStyle(AppTheme.textMuted(for: theme))
+                                    }
                                 }
-                            }
-                            if release.notes.isEmpty || viewModel.releaseNotesUnavailable {
-                                Text(t("settings.row.release_notes.unavailable"))
-                                    .font(.system(size: 12))
-                                    .foregroundStyle(AppTheme.textMuted(for: theme))
-                            } else {
-                                MarkdownDocumentView(
-                                    model: .init(document: releaseNotesDocument(for: release)),
-                                    theme: theme
-                                )
-                                .equatable()
+                                if release.notes.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || viewModel.releaseNotesUnavailable {
+                                    Text(t("settings.row.release_notes.unavailable"))
+                                        .font(.system(size: 12))
+                                        .foregroundStyle(AppTheme.textMuted(for: theme))
+                                } else {
+                                    MarkdownDocumentView(
+                                        model: .init(document: releaseNotesDocument(for: release)),
+                                        theme: theme
+                                    )
+                                    .equatable()
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                }
                             }
                         }
                     }
@@ -75,18 +90,20 @@ struct DesktopUpdateDetailView: View {
                 }
                 .buttonStyle(.bordered)
                 Spacer()
-                if canContinueInBackground {
+                if Self.showsBackgroundDownloadAction(for: viewModel.updateStatus) {
                     Button(t("settings.action.download_in_background")) {
                         onClose()
                     }
-                    .buttonStyle(.bordered)
+                    .buttonStyle(.borderedProminent)
+                    .tint(AppTheme.brand(for: accent, in: theme))
+                } else {
+                    Button(actionTitle) {
+                        handleAction()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(AppTheme.brand(for: accent, in: theme))
+                    .disabled(isActionDisabled || viewModel.isInstallBlocked)
                 }
-                Button(actionTitle) {
-                    handleAction()
-                }
-                .buttonStyle(.borderedProminent)
-                .tint(AppTheme.brand(for: accent, in: theme))
-                .disabled(isActionDisabled || viewModel.isInstallBlocked)
             }
         }
         .padding(20)
@@ -106,24 +123,38 @@ struct DesktopUpdateDetailView: View {
     }
 
     private var actionTitle: String {
-        switch viewModel.updateStatus {
-        case .available, .updateAvailable:
-            return t("settings.action.download_update")
-        case .readyToInstall:
-            return t("settings.action.restart_update")
-        case .failed:
-            return viewModel.updateFailureKind == .download ? t("settings.action.retry_download") : t("settings.action.retry_check")
-        default:
-            return t("settings.action.check_updates")
-        }
+        Self.actionTitle(
+            for: viewModel.updateStatus,
+            failureKind: viewModel.updateFailureKind,
+            locale: locale
+        )
     }
 
     private var isActionDisabled: Bool {
         [.checking, .downloading, .downloaded, .verifying, .installing, .restarting].contains(viewModel.updateStatus)
     }
 
-    private var canContinueInBackground: Bool {
-        [.downloading, .downloaded, .verifying].contains(viewModel.updateStatus)
+    nonisolated static func showsBackgroundDownloadAction(for status: SettingsViewModel.UpdateStatus) -> Bool {
+        [.downloading, .downloaded, .verifying].contains(status)
+    }
+
+    nonisolated static func actionTitle(
+        for status: SettingsViewModel.UpdateStatus,
+        failureKind: SettingsViewModel.UpdateFailureKind?,
+        locale: Locale
+    ) -> String {
+        switch status {
+        case .available, .updateAvailable:
+            return L10n.string("settings.action.download_update", locale: locale)
+        case .readyToInstall, .installing, .restarting:
+            return L10n.string("settings.action.restart_update", locale: locale)
+        case .failed:
+            return failureKind == .download
+                ? L10n.string("settings.action.retry_download", locale: locale)
+                : L10n.string("settings.action.retry_check", locale: locale)
+        default:
+            return L10n.string("settings.action.check_updates", locale: locale)
+        }
     }
 
     private var statusText: String {
@@ -178,13 +209,20 @@ struct DesktopUpdateDetailView: View {
     }
 
     private func releaseNotesDocument(for release: DesktopReleaseInfo) -> DocumentTab {
-        DocumentTab(
+        Self.releaseNotesDocument(for: release)
+    }
+
+    nonisolated static func releaseNotesDocument(for release: DesktopReleaseInfo) -> DocumentTab {
+        let normalizedNotes = release.notes
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+        return DocumentTab(
             id: "desktop-update-release-notes-\(release.version)",
             title: release.version,
             path: "\(release.version).md",
             metadata: [],
-            content: release.notes,
-            renderCacheKey: "desktop-update-release-notes-\(release.version)-\(release.notes.utf8.count)",
+            content: normalizedNotes,
+            renderCacheKey: "desktop-update-release-notes-\(release.version)-\(normalizedNotes.utf8.count)",
             externalURL: release.releaseURL.absoluteString
         )
     }

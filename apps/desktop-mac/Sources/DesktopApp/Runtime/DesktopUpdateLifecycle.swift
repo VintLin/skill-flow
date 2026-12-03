@@ -217,18 +217,28 @@ struct DesktopUpdateInstaller {
         let expectedLength = httpResponse.expectedContentLength
         var receivedLength: Int64 = 0
         var data = Data()
+        if expectedLength > 0, expectedLength < 512 * 1024 * 1024 {
+            data.reserveCapacity(Int(expectedLength))
+        }
         let startedAt = Date()
+        var lastReportedBytes: Int64 = 0
+        var lastReportedAt = startedAt
         for try await byte in bytes {
             data.append(byte)
             receivedLength += 1
-            let elapsed = max(Date().timeIntervalSince(startedAt), 0.001)
-            let fraction = expectedLength > 0 ? Double(receivedLength) / Double(expectedLength) : 0
-            progress(DesktopUpdateProgress(
-                fraction: fraction,
-                receivedBytes: receivedLength,
-                totalBytes: expectedLength,
-                speedBytesPerSecond: Double(receivedLength) / elapsed
-            ))
+            let now = Date()
+            if receivedLength - lastReportedBytes >= 65_536 || now.timeIntervalSince(lastReportedAt) >= 0.05 {
+                let elapsed = max(now.timeIntervalSince(startedAt), 0.001)
+                let fraction = expectedLength > 0 ? Double(receivedLength) / Double(expectedLength) : 0
+                progress(DesktopUpdateProgress(
+                    fraction: fraction,
+                    receivedBytes: receivedLength,
+                    totalBytes: expectedLength,
+                    speedBytesPerSecond: Double(receivedLength) / elapsed
+                ))
+                lastReportedBytes = receivedLength
+                lastReportedAt = now
+            }
         }
         progress(DesktopUpdateProgress(
             fraction: 1,

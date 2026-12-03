@@ -200,18 +200,39 @@ struct MenuBarQuickConfigView: View {
             .padding(.horizontal, 0)
             .frame(height: 22)
 
-            if settingsViewModel.updateStatus == .available
-                || settingsViewModel.updateStatus == .updateAvailable
-                || settingsViewModel.updateStatus == .readyToInstall
-                || settingsViewModel.updateStatus == .failed {
+            if MainView.isApplicationUpdateIndicatorVisible(for: settingsViewModel.updateStatus) {
+                let indicatorColor: Color = settingsViewModel.updateStatus == .failed
+                    ? .orange
+                    : AppTheme.brand(for: .blue, in: theme)
+                let progressHeight = MainView.applicationUpdateIndicatorProgressHeight(
+                    status: settingsViewModel.updateStatus,
+                    progress: settingsViewModel.updateProgress,
+                    buttonSize: 22
+                )
                 Button {
                     isUpdateDetailPresented = true
                 } label: {
-                    Image(systemName: settingsViewModel.updateStatus == .failed ? "exclamationmark.triangle.fill" : "arrow.down.circle.fill")
-                        .foregroundStyle(settingsViewModel.updateStatus == .failed ? .orange : AppTheme.brand(for: accent, in: theme))
-                        .frame(width: 22, height: 22)
+                    ZStack(alignment: .bottom) {
+                        if let progressHeight {
+                            Rectangle()
+                                .fill(indicatorColor.opacity(0.18))
+                                .frame(height: progressHeight)
+                        }
+
+                        Image(systemName: MainView.applicationUpdateIndicatorSymbol(for: settingsViewModel.updateStatus))
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(indicatorColor)
+                            .frame(width: 22, height: 22)
+                            .contentShape(Rectangle())
+                    }
+                    .frame(width: 22, height: 22)
+                    .clipShape(RoundedRectangle(cornerRadius: 6))
                 }
                 .buttonStyle(.plain)
+                .overlay {
+                    RoundedRectangle(cornerRadius: 6)
+                        .stroke(indicatorColor, lineWidth: 1.25)
+                }
                 .help(t("settings.row.check_updates.title"))
             }
 
