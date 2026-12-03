@@ -206,6 +206,7 @@ export class DeploymentApplier {
     status: ProjectionRecord["status"],
   ): void {
     const nextProjection: ProjectionRecord = {
+      ...(action.projectId ? { projectId: action.projectId } : {}),
       target: action.target,
       sourceId: action.sourceId,
       leafId: action.leafId,

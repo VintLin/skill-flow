@@ -205,6 +205,44 @@ describe("ProjectScopeRegistry", () => {
     expect(result.projectSourceDrafts).toEqual({});
   });
 
+  test("rejects a stale project draft revision without changing the saved draft", () => {
+    const registry = new ProjectScopeRegistry();
+    const preferences = makePreferences({
+      projectSourceDrafts: {
+        "repo-a": {
+          alpha: {
+            sourceId: "alpha",
+            selectedLeafIds: ["alpha:old"],
+            enabledTargets: ["codex"],
+            updatedAt: "2026-12-03T00:00:00.000Z",
+          },
+        },
+      },
+    });
+
+    const committed = registry.commitProjectDraft(
+      preferences,
+      "repo-a",
+      "alpha",
+      { selectedLeafIds: ["alpha:new"], enabledTargets: ["opencode"] },
+      "2026-12-03T00:01:00.000Z",
+      "2026-12-03T00:00:00.000Z",
+    );
+    expect(committed?.projectSourceDrafts["repo-a"]?.alpha.selectedLeafIds).toEqual(["alpha:new"]);
+
+    const stale = registry.commitProjectDraft(
+      committed!,
+      "repo-a",
+      "alpha",
+      { selectedLeafIds: ["alpha:stale"], enabledTargets: ["codex"] },
+      "2026-12-03T00:02:00.000Z",
+      "2026-12-03T00:00:00.000Z",
+    );
+
+    expect(stale).toBeUndefined();
+    expect(committed?.projectSourceDrafts["repo-a"]?.alpha.selectedLeafIds).toEqual(["alpha:new"]);
+  });
+
   test("retains configured stale projects and prunes unconfigured stale projects after retention", async () => {
     const registry = new ProjectScopeRegistry({
       retentionMs: 1_000,
@@ -270,5 +308,36 @@ describe("ProjectScopeRegistry", () => {
     );
 
     expect(result.projects[0]?.pathStatus).toBe("stale");
+  });
+
+  test("expires an observed unavailable project by activity time instead of scan time", async () => {
+    const registry = new ProjectScopeRegistry({
+      retentionMs: 1_000,
+      probeProjectPath: async () => "missing",
+    });
+    const preferences = makePreferences({
+      recentProjects: [{
+        projectId: "repo-a",
+        title: "Repo A",
+        lastActivityAt: "2026-01-01T00:00:00.000Z",
+        lastSeenAt: "2026-02-01T00:00:00.000Z",
+        projectPath: "/workspace/repo-a",
+        pathStatus: "missing",
+      }],
+    });
+
+    const result = await registry.reconcile(
+      preferences,
+      discovery([{
+        projectId: "repo-a",
+        title: "Repo A",
+        lastActivityAt: "2026-01-01T00:00:00.000Z",
+        projectPath: "/workspace/repo-a",
+      }]),
+      new Set(),
+      new Date("2026-02-01T00:00:00.000Z"),
+    );
+
+    expect(result.projects).toEqual([]);
   });
 });

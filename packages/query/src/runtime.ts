@@ -1756,7 +1756,7 @@ export class SkillFlowApp {
     const binding = this.bindingToSummary(manifest.bindings[sourceId], lockFile.sources[sourceId]?.leafIds ?? []);
     const leafs = summary.leafs;
     const deployments = lockFile.projections
-      .filter((deployment) => deployment.sourceId === sourceId && deployment.status === "active")
+      .filter((deployment) => !deployment.projectId && deployment.sourceId === sourceId && deployment.status === "active")
       .map((deployment) => this.deploymentSummaryFromProjection(deployment));
 
     if (scope.kind === "global") {
@@ -3656,15 +3656,38 @@ export class SkillFlowApp {
           targetRootOverrides.data,
           this.createAdaptersForPreferences(preferences),
         );
+      if (!this.projectScopeRegistry.matchesProjectDraftRevision(
+        preferences,
+        scope.projectId,
+        sourceId,
+        draft.expectedUpdatedAt,
+      )) {
+        return fail({
+          code: "PROJECT_DRAFT_CONFLICT",
+          message: `Project draft '${scope.projectId}/${sourceId}' changed while the previous update was in progress. Refresh the project configuration and try again.`,
+        });
+      }
       const nextPreferences = this.projectScopeRegistry.commitProjectDraft(
         preferences,
         scope.projectId,
         sourceId,
         prepared.data.draft,
+        new Date().toISOString(),
+        draft.expectedUpdatedAt,
       );
+      if (!nextPreferences) {
+        return fail({
+          code: "PROJECT_DRAFT_CONFLICT",
+          message: `Project draft '${scope.projectId}/${sourceId}' changed while the previous update was in progress. Refresh the project configuration and try again.`,
+        });
+      }
+      const committedDraft = nextPreferences.projectSourceDrafts[scope.projectId]?.[sourceId];
+      const appliedDraft: DraftBinding = committedDraft
+        ? { ...prepared.data.draft, expectedUpdatedAt: committedDraft.updatedAt }
+        : { ...prepared.data.draft };
 
       if (scopedTargets.length > 0) {
-        const scopedLockFile = this.cloneLockFileForScopedDeployments(lockFile, scopedDeployments);
+        const scopedLockFile = this.cloneLockFileForScopedDeployments(lockFile, scopedDeployments, scope.projectId);
         const scopedApply = await this.withScopedTargetRoots<Result<{ actions: DeploymentAction[] }>>(
           targetRootOverrides.data,
           async () => {
@@ -3674,6 +3697,7 @@ export class SkillFlowApp {
             lockFile: scopedLockFile,
             sourceIds: [sourceId],
             adapters: scopedAdapters,
+            projectId: scope.projectId,
             trustedTargetRoots: targetRootOverrides.data,
           });
           if (!reconciled.ok) {
@@ -3693,12 +3717,28 @@ export class SkillFlowApp {
           return fail(scopedApply.errors, scopedApply.warnings);
         }
 
-        await this.writePreferences(nextPreferences);
+        const nextLockFile: LockFile = {
+          ...lockFile,
+          projections: [
+            ...lockFile.projections.filter((projection) =>
+              !(projection.projectId === scope.projectId && projection.sourceId === sourceId),
+            ),
+            ...scopedLockFile.projections.map((projection) => ({
+              ...projection,
+              projectId: scope.projectId,
+            })),
+          ],
+        };
+        await this.stateStore.writeState({
+          ...state,
+          lockFile: nextLockFile,
+          preferences: nextPreferences,
+        });
         const freshState = await this.buildApplyDraftFreshState(sourceId, scope);
         return ok(
           {
             actions: scopedApply.data.actions,
-            draft: prepared.data.draft,
+            draft: appliedDraft,
             ...(freshState.summary ? { summary: freshState.summary } : {}),
             ...(freshState.inspect ? { inspect: freshState.inspect } : {}),
           },
@@ -3706,12 +3746,21 @@ export class SkillFlowApp {
         );
       }
 
-      await this.writePreferences(nextPreferences);
+      await this.stateStore.writeState({
+        ...state,
+        lockFile: {
+          ...lockFile,
+          projections: lockFile.projections.filter((projection) =>
+            !(projection.projectId === scope.projectId && projection.sourceId === sourceId),
+          ),
+        },
+        preferences: nextPreferences,
+      });
       const freshState = await this.buildApplyDraftFreshState(sourceId, scope);
       return ok(
         {
           actions: [],
-          draft: prepared.data.draft,
+          draft: appliedDraft,
           ...(freshState.summary ? { summary: freshState.summary } : {}),
           ...(freshState.inspect ? { inspect: freshState.inspect } : {}),
         },
@@ -3722,6 +3771,8 @@ export class SkillFlowApp {
     const state = await this.stateStore.readState();
     const manifest = this.cloneAuthorityManifest(state.manifest);
     const lockFile = this.cloneLockFile(state.lockFile);
+    const projectProjections = lockFile.projections.filter((projection) => projection.projectId);
+    lockFile.projections = lockFile.projections.filter((projection) => !projection.projectId);
     const prepared = this.prepareAuthorityManifestForDraft(manifest, lockFile, sourceId, draft);
     if (!prepared.ok) {
       return fail(prepared.errors, prepared.warnings);
@@ -3772,7 +3823,10 @@ export class SkillFlowApp {
     await this.stateStore.writeState({
       ...state,
       manifest: prepared.data.manifest,
-      lockFile,
+      lockFile: {
+        ...lockFile,
+        projections: [...lockFile.projections, ...projectProjections],
+      },
     });
 
     const freshState = await this.buildApplyDraftFreshState(sourceId, scope);
@@ -4449,7 +4503,19 @@ export class SkillFlowApp {
     };
   }> {
     const project = state.preferences.recentProjects.find((item) => item.projectId === projectId);
-    if (!project?.projectPath) {
+    const persistedProjectProjections = state.lockFile.projections.filter((projection) =>
+      projection.status === "active"
+      && (
+        projection.projectId === projectId
+        || (
+          Boolean(project?.projectPath)
+          && projection.targetRootPath
+          && isPathInside(project?.projectPath ?? "", projection.targetRootPath)
+          && isPathInside(projection.targetRootPath, projection.targetPath)
+        )
+      ),
+    );
+    if (!project?.projectPath && persistedProjectProjections.length === 0) {
       return {
         lockFile: state.lockFile,
         result: {
@@ -4460,58 +4526,53 @@ export class SkillFlowApp {
       };
     }
 
-    const persistedProjectProjections = state.lockFile.projections.filter((projection) =>
-      projection.status === "active"
-      && projection.targetRootPath
-      && isPathInside(project.projectPath!, projection.targetRootPath)
-      && isPathInside(projection.targetRootPath, projection.targetPath),
-    );
-
-    const usableProjectPath = await resolveUsableProjectPath(project.projectPath);
-    if (!usableProjectPath) {
+    const discoveredProjectDeployments: DeploymentSummaryRecord[] = [];
+    const usableProjectPath = project?.projectPath
+      ? await resolveUsableProjectPath(project.projectPath)
+      : null;
+    if (usableProjectPath) {
+      const projectDrafts = state.preferences.projectSourceDrafts[projectId] ?? {};
+      const adapters = this.createAdaptersForPreferences(state.preferences);
+      for (const [sourceId, draft] of Object.entries(projectDrafts)) {
+        if (draft.enabledTargets.length === 0) {
+          continue;
+        }
+        const targetRootOverrides = await this.resolveProjectTargetRootOverrides(
+          { kind: "project", projectId },
+          draft.enabledTargets,
+          state.preferences,
+        );
+        if (!targetRootOverrides.ok) {
+          continue;
+        }
+        const prepared = this.prepareAuthorityManifestForDraft(
+          this.cloneAuthorityManifest(state.manifest),
+          state.lockFile,
+          sourceId,
+          draft,
+        );
+        if (!prepared.ok) {
+          continue;
+        }
+        discoveredProjectDeployments.push(
+          ...await this.findScopedDeploymentsOnDisk(
+            prepared.data.manifest,
+            state.lockFile,
+            sourceId,
+            targetRootOverrides.data,
+            adapters,
+          ),
+        );
+      }
+    } else if (persistedProjectProjections.length === 0) {
       return {
         lockFile: state.lockFile,
         result: {
           status: "unavailable",
           removedProjectionCount: 0,
-          message: `Project path '${project.projectPath}' is unavailable, so project-local deployment files could not be inspected.`,
+          message: `Project path '${project?.projectPath ?? projectId}' is unavailable, so project-local deployment files could not be inspected.`,
         },
       };
-    }
-
-    const discoveredProjectDeployments: DeploymentSummaryRecord[] = [];
-    const projectDrafts = state.preferences.projectSourceDrafts[projectId] ?? {};
-    const adapters = this.createAdaptersForPreferences(state.preferences);
-    for (const [sourceId, draft] of Object.entries(projectDrafts)) {
-      if (draft.enabledTargets.length === 0) {
-        continue;
-      }
-      const targetRootOverrides = await this.resolveProjectTargetRootOverrides(
-        { kind: "project", projectId },
-        draft.enabledTargets,
-        state.preferences,
-      );
-      if (!targetRootOverrides.ok) {
-        continue;
-      }
-      const prepared = this.prepareAuthorityManifestForDraft(
-        this.cloneAuthorityManifest(state.manifest),
-        state.lockFile,
-        sourceId,
-        draft,
-      );
-      if (!prepared.ok) {
-        continue;
-      }
-      discoveredProjectDeployments.push(
-        ...await this.findScopedDeploymentsOnDisk(
-          prepared.data.manifest,
-          state.lockFile,
-          sourceId,
-          targetRootOverrides.data,
-          adapters,
-        ),
-      );
     }
 
     const projectDeployments = [
@@ -4573,7 +4634,7 @@ export class SkillFlowApp {
         status: cleanupFailed ? "unavailable" : "complete",
         removedProjectionCount: removedTargetPaths.size,
         ...(cleanupFailed
-          ? { message: `Some project-local deployment files under '${usableProjectPath}' could not be removed.` }
+          ? { message: `Some project-local deployment files for project '${projectId}' could not be removed.` }
           : {}),
       },
     };
@@ -4822,6 +4883,7 @@ export class SkillFlowApp {
             {
               selectedLeafIds: [...draft.selectedLeafIds],
               enabledTargets: [...draft.enabledTargets],
+              expectedUpdatedAt: draft.updatedAt,
             },
           ]),
         ),
@@ -5703,6 +5765,7 @@ export class SkillFlowApp {
   private cloneLockFileForScopedDeployments(
     lockFile: LockFile,
     deployments: DeploymentSummaryRecord[],
+    projectId: string,
   ): LockFile {
     return {
       ...lockFile,
@@ -5720,6 +5783,7 @@ export class SkillFlowApp {
       ),
       leafInventory: lockFile.leafInventory.map((leaf) => ({ ...leaf })),
       projections: deployments.map((deployment) => ({
+        projectId,
         target: deployment.target,
         sourceId: deployment.sourceId,
         leafId: deployment.leafId,

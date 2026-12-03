@@ -247,7 +247,7 @@ export class RecentProjectService {
     } catch {
       return fallbackProjects;
     }
-    if (scan.status === "failed" || scan.status === "unsupported") {
+    if (scan.status !== "complete") {
       return fallbackProjects;
     }
     const validatedObservations = await this.validateObservations(scan.observations);

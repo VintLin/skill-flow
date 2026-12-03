@@ -309,5 +309,5 @@ function sourceLeafIds(lockFile: LockFile, sourceId: string): string[] {
 }
 
 function activeProjections(lockFile: LockFile): ProjectionRecord[] {
-  return lockFile.projections.filter((projection) => projection.status === "active");
+  return lockFile.projections.filter((projection) => !projection.projectId && projection.status === "active");
 }

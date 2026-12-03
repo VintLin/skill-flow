@@ -738,6 +738,9 @@ function assertProjections(
 
     assertStringField(projection, filePath, `${itemPath}.strategy`);
     assertProjectionStatus(projection, filePath, `${itemPath}.status`);
+    if ("projectId" in projection && typeof projection.projectId !== "string") {
+      throwInvalidAuthorityField(filePath, `${itemPath}.projectId`, "string");
+    }
     if ("targetRootPath" in projection && typeof projection.targetRootPath !== "string") {
       throwInvalidAuthorityField(filePath, `${itemPath}.targetRootPath`, "string");
     }

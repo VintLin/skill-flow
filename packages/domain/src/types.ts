@@ -117,6 +117,7 @@ export type HealthStatus =
 export type DraftBinding = {
   enabledTargets: DeploymentTargetId[];
   selectedLeafIds: string[];
+  expectedUpdatedAt?: string;
 };
 
 export type ProjectScope =
@@ -548,6 +549,7 @@ export type DeploymentActionKind =
 
 export type DeploymentAction = {
   kind: DeploymentActionKind;
+  projectId?: string;
   sourceId: string;
   leafId: string;
   target: DeploymentTargetId;
@@ -1112,6 +1114,7 @@ export type LeafRecord = {
 };
 
 export type ProjectionRecord = {
+  projectId?: string;
   target: DeploymentTargetId;
   sourceId: SourceId;
   leafId: SkillLeafId;

@@ -155,7 +155,11 @@ export class ProjectScopeRegistry {
     sourceId: string,
     draft: DraftBinding,
     updatedAt = new Date().toISOString(),
-  ): PreferencesFile {
+    expectedUpdatedAt?: string,
+  ): PreferencesFile | undefined {
+    if (!this.matchesProjectDraftRevision(preferences, projectId, sourceId, expectedUpdatedAt)) {
+      return undefined;
+    }
     return {
       ...preferences,
       projectSourceDrafts: {
@@ -171,6 +175,18 @@ export class ProjectScopeRegistry {
         },
       },
     };
+  }
+
+  matchesProjectDraftRevision(
+    preferences: PreferencesFile,
+    projectId: string,
+    sourceId: string,
+    expectedUpdatedAt?: string,
+  ): boolean {
+    if (expectedUpdatedAt === undefined) {
+      return true;
+    }
+    return preferences.projectSourceDrafts[projectId]?.[sourceId]?.updatedAt === expectedUpdatedAt;
   }
 
   selectScope(preferences: PreferencesFile, scope: ProjectScope): PreferencesFile {
@@ -257,8 +273,7 @@ export class ProjectScopeRegistry {
     if (Object.keys(preferences.projectSourceDrafts[project.projectId] ?? {}).length > 0) {
       return true;
     }
-    const lastReference = project.lastSeenAt ?? project.lastActivityAt;
-    const lastReferenceAt = Date.parse(lastReference);
+    const lastReferenceAt = Date.parse(project.lastActivityAt);
     return Number.isFinite(lastReferenceAt) && now.getTime() - lastReferenceAt < this.retentionMs;
   }
 }

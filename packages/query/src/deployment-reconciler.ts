@@ -30,6 +30,7 @@ export type DeploymentReconcileInput = {
   lockFile: LockFile;
   sourceIds: string[];
   adapters: ChannelAdapter[];
+  projectId?: string;
   trustedTargetRoots?: DeploymentApplierOptions["trustedTargetRoots"];
 };
 
@@ -54,14 +55,27 @@ export type ImportedTargetCleanupInput = {
  */
 export class DeploymentReconciler {
   async reconcile(input: DeploymentReconcileInput): Promise<Result<{ actions: DeploymentAction[] }>> {
-    const planned = await this.plan(input);
+    const matchesScope = (projection: LockFile["projections"][number]) =>
+      input.projectId ? projection.projectId === input.projectId : !projection.projectId;
+    const preservedProjections = input.lockFile.projections.filter((projection) => !matchesScope(projection));
+    const scopedLockFile: LockFile = {
+      ...input.lockFile,
+      projections: input.lockFile.projections.filter(matchesScope),
+    };
+    const planned = await this.plan({
+      ...input,
+      lockFile: scopedLockFile,
+    });
     if (!planned.ok) {
       return fail(planned.errors, planned.warnings);
     }
 
+    const actions: DeploymentAction[] = input.projectId
+      ? planned.data.actions.map((action) => ({ ...action, projectId: input.projectId! }))
+      : planned.data.actions;
     const applied = await this.apply({
-      lockFile: input.lockFile,
-      actions: planned.data.actions,
+      lockFile: scopedLockFile,
+      actions,
       adapters: input.adapters,
       ...(input.trustedTargetRoots ? { trustedTargetRoots: input.trustedTargetRoots } : {}),
     });
@@ -69,13 +83,20 @@ export class DeploymentReconciler {
       return fail(applied.errors, [...planned.warnings, ...applied.warnings]);
     }
 
-    return ok({ actions: planned.data.actions }, [...planned.warnings, ...applied.warnings]);
+    input.lockFile.projections = [...scopedLockFile.projections, ...preservedProjections];
+    return ok({ actions }, [...planned.warnings, ...applied.warnings]);
   }
 
   async plan(input: DeploymentPlanInput): Promise<Result<DeploymentPlan>> {
+    const scopedLockFile: LockFile = {
+      ...input.lockFile,
+      projections: input.lockFile.projections.filter((projection) =>
+        input.projectId ? projection.projectId === input.projectId : !projection.projectId
+      ),
+    };
     const planner = new DeploymentPlanner(
       input.adapters,
-      this.projectedLinkNameMaps(input.manifest, input.lockFile),
+      this.projectedLinkNameMaps(input.manifest, scopedLockFile),
       input.manifest.sources
         .filter((source) => source.ownership === "external")
         .flatMap((source) => source.observedPaths ?? [])
@@ -90,7 +111,7 @@ export class DeploymentReconciler {
       .map((observed) => observed.realPath);
 
     const sourcePlans = await Promise.all(uniqueSourceIds.map((sourceId) =>
-      planner.planForSource(sourceId, input.manifest, input.lockFile)
+      planner.planForSource(sourceId, input.manifest, scopedLockFile)
     ));
     for (const planned of sourcePlans) {
       if (!planned.ok) {
@@ -132,6 +153,7 @@ export class DeploymentReconciler {
     await this.ensureProjectionLedger(input.manifest, input.lockFile, input.adapters);
     const projections = input.lockFile.projections.filter(
       (projection) =>
+        !projection.projectId &&
         projection.status === "active" &&
         input.lockFile.sources[projection.sourceId]?.importMode === "bootstrap-detected" &&
         input.sourceIds.includes(projection.sourceId) &&
@@ -316,10 +338,11 @@ export class DeploymentReconciler {
   ): Promise<void> {
     const targetRoots = await this.targetRoots(adapters);
     const projectedNameCache = new Map<DeploymentTargetId, Map<string, string>>();
+    const projectProjections = lockFile.projections.filter((projection) => Boolean(projection.projectId));
     const managed = this.activeProjections(lockFile)
-      .filter((projection) => lockFile.sources[projection.sourceId]?.importMode !== "bootstrap-detected");
+      .filter((projection) => !projection.projectId && lockFile.sources[projection.sourceId]?.importMode !== "bootstrap-detected");
     const previousBootstrap = this.activeProjections(lockFile).filter(
-      (projection) => lockFile.sources[projection.sourceId]?.importMode === "bootstrap-detected",
+      (projection) => !projection.projectId && lockFile.sources[projection.sourceId]?.importMode === "bootstrap-detected",
     );
     const bootstrap: LockFile["projections"] = [];
 
@@ -388,11 +411,11 @@ export class DeploymentReconciler {
       }
     }
 
-    lockFile.projections = [...managed, ...bootstrap];
+    lockFile.projections = [...managed, ...bootstrap, ...projectProjections];
   }
 
   private activeProjections(lockFile: LockFile): LockFile["projections"] {
-    return lockFile.projections.filter((projection) => projection.status === "active");
+    return lockFile.projections.filter((projection) => !projection.projectId && projection.status === "active");
   }
 
   private bootstrapImportedTargets(

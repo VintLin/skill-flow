@@ -603,6 +603,45 @@ describe("project observations", () => {
     expect(third.cacheStats).toMatchObject({ fullCacheHit: true, bytesRead: 0 });
   });
 
+  test("invalidates cached OpenCode observations when the parser revision changes", async () => {
+    const homeDir = await fs.mkdtemp(path.join(os.tmpdir(), "skill-flow-opencode-revision-home-"));
+    const cacheRoot = await fs.mkdtemp(path.join(os.tmpdir(), "skill-flow-opencode-revision-cache-"));
+    const databasePath = path.join(homeDir, ".local", "share", "opencode", "opencode.db");
+    await fs.mkdir(path.dirname(databasePath), { recursive: true });
+    execFileSync("sqlite3", [
+      databasePath,
+      "CREATE TABLE project (id TEXT, worktree TEXT); INSERT INTO project VALUES ('project-a', '/work/opencode-project-a');",
+    ]);
+    await collectProjectObservationScan(homeDir, cacheRoot);
+
+    const cachePath = path.join(cacheRoot, "project-observations-v1.json");
+    const cache = JSON.parse(await fs.readFile(cachePath, "utf8")) as {
+      sources: Record<string, { parserRevision: string; observations: unknown[] }>;
+    };
+    const opencodeCache = cache.sources.opencode;
+    expect(opencodeCache).toBeDefined();
+    if (!opencodeCache) return;
+    opencodeCache.parserRevision = "opencode-project-observation@old-revision";
+    opencodeCache.observations = [{
+      tool: "opencode",
+      projectId: "/work/stale-opencode-project",
+      title: "stale-opencode-project",
+      observedAt: "2026-01-01T00:00:00.000Z",
+      projectPath: "/work/stale-opencode-project",
+    }];
+    await fs.writeFile(cachePath, `${JSON.stringify(cache)}\n`);
+
+    const observations = await collectProjectObservationScan(homeDir, cacheRoot);
+
+    expect(observations.observations).toEqual(expect.arrayContaining([
+      expect.objectContaining({ tool: "opencode", projectPath: "/work/opencode-project-a" }),
+    ]));
+    expect(observations.observations).not.toEqual(expect.arrayContaining([
+      expect.objectContaining({ projectPath: "/work/stale-opencode-project" }),
+    ]));
+    expect(observations.cacheStats.fullCacheHit).toBe(false);
+  });
+
   test("uses real Qwen, CodeBuddy, and Copilot session shapes and rejects pathless lifecycle events", async () => {
     const homeDir = await fs.mkdtemp(path.join(os.tmpdir(), "skill-flow-real-session-shapes-home-"));
     const qwenChats = path.join(homeDir, ".qwen", "tmp", "project-hash", "chats");

@@ -308,6 +308,38 @@ describe("recent project service", () => {
     });
   });
 
+  test("listRecentProjects preserves fallback projects when discovery is partial", async () => {
+    vi.spyOn(integration, "collectProjectObservationScan").mockResolvedValue({
+      observations: [{
+        tool: "codex",
+        projectId: "partial-repo",
+        title: "Partial Repo",
+        observedAt: "2026-03-01T00:00:00.000Z",
+        projectPath: path.join(tempRoot, "partial-repo"),
+      }],
+      status: "partial",
+      sources: [{ sourceId: "codex", status: "failed", error: "temporarily unavailable" }],
+      cacheStats: {
+        fullCacheHit: false,
+        reusedFiles: 0,
+        incrementallyParsedFiles: 0,
+        fullyParsedFiles: 0,
+        removedFiles: 0,
+        bytesRead: 0,
+      },
+    });
+    const fallback = [{
+      projectId: "remembered-repo",
+      title: "Remembered Repo",
+      lastActivityAt: "2026-02-01T00:00:00.000Z",
+      projectPath: path.join(tempRoot, "remembered-repo"),
+    }];
+
+    const projects = await new RecentProjectService().listRecentProjects(fallback);
+
+    expect(projects).toEqual(fallback);
+  });
+
   test("listRecentProjects prunes cached OpenCode observations after the session store disappears", async () => {
     const homeDir = path.join(tempRoot, "home");
     const cacheRoot = path.join(tempRoot, "cache");

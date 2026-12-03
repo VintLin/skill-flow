@@ -969,6 +969,7 @@ function rewriteProjections(
     const sourceId = typeof projection.sourceId === "string" ? projection.sourceId : "";
     const leafId = typeof projection.leafId === "string" ? projection.leafId : "";
     return {
+      ...(typeof projection.projectId === "string" ? { projectId: projection.projectId } : {}),
       target: projection.target,
       sourceId,
       leafId: memberLeafIdByLegacyRef.get(legacyRefKey(sourceId, leafId)) ?? leafId,

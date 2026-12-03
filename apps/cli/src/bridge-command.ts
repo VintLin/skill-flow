@@ -569,9 +569,13 @@ function expectDraftBinding(value: JsonValue | undefined): DraftBinding {
     throw new Error("Field 'draft.selectedLeafIds' must be a string array.");
   }
   const enabledTargets = parseOptionalStringArray(value.enabledTargets, "draft.enabledTargets") ?? [];
+  const expectedUpdatedAt = value.expectedUpdatedAt === undefined
+    ? undefined
+    : expectString(value.expectedUpdatedAt, "draft.expectedUpdatedAt", "apply");
   return {
     selectedLeafIds,
     enabledTargets: enabledTargets as DraftBinding["enabledTargets"],
+    ...(expectedUpdatedAt ? { expectedUpdatedAt } : {}),
   };
 }
 
