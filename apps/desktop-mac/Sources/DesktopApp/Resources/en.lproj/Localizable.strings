@@ -13,6 +13,9 @@
 "page.detail.title" = "Group Detail";
 "project_scope.global" = "Global";
 "project_scope.project" = "Project";
+"project_scope.unavailable" = "Project unavailable";
+"project_scope.forget" = "Forget Project";
+"project_scope.forget.confirm.title" = "Forget this project?";
 "home.sidebar.status" = "Status";
 "home.sidebar.source_type" = "Source Type";
 "home.sidebar.tags" = "Tags";
@@ -541,6 +544,7 @@
 "import.recommendation.description.mattpocock_skills" = "Matt Pocock engineering skills for structured debugging, code review, testing, and maintainable TypeScript work.";
 
 "settings.action.download_update" = "Download update";
+"settings.action.download_in_background" = "Download in background";
 "settings.action.restart_update" = "Restart and update";
 "settings.action.retry_check" = "Retry check";
 "settings.action.retry_download" = "Retry download";

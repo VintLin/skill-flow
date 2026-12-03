@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, test } from "vitest";
+import { USAGE_AGENTS } from "@skill-flow/domain/types";
 import {
   collectProjectObservations,
   collectProjectObservationsFromCodexSessions,
@@ -11,17 +12,81 @@ import {
 
 describe("project observations", () => {
   test("exposes revisioned Agent session sources for cache invalidation", () => {
-    expect(PROJECT_OBSERVATION_SOURCES.map((source) => source.sourceId)).toEqual([
+    expect(PROJECT_OBSERVATION_SOURCES.map((source) => source.sourceId)).toEqual(expect.arrayContaining([
       "claude-code",
       "codex",
+      "cursor",
       "gemini-cli",
       "opencode",
-    ]);
+      "pi-coding-agent",
+      "qoder",
+      "qwen-code",
+      "devin",
+    ]));
+    expect(new Set(PROJECT_OBSERVATION_SOURCES.map((source) => source.sourceId)).size)
+      .toBe(PROJECT_OBSERVATION_SOURCES.length);
+    const sourceIds = new Set(PROJECT_OBSERVATION_SOURCES.map((source) => source.sourceId));
+    expect(USAGE_AGENTS.filter((agent) => agent !== "unknown").every((agent) => sourceIds.has(agent))).toBe(true);
     expect(PROJECT_OBSERVATION_SOURCES.every((source) => source.parserRevision.length > 0)).toBe(true);
     expect(PROJECT_OBSERVATION_SOURCES.find((source) => source.sourceId === "codex")?.roots("/tmp")).toEqual([
       "/tmp/.codex/sessions",
       "/tmp/.codex/archived_sessions",
     ]);
+  });
+
+  test("discovers a project path for every generic Agent session source", async () => {
+    const homeDir = await fs.mkdtemp(path.join(os.tmpdir(), "skill-flow-all-agent-sources-home-"));
+    const cacheRoot = await fs.mkdtemp(path.join(os.tmpdir(), "skill-flow-all-agent-sources-cache-"));
+    const projectPath = path.join(homeDir, "workspace", "shared-project");
+    const genericSources = PROJECT_OBSERVATION_SOURCES.filter((source) => source.discovery === "generic");
+
+    for (const source of genericSources) {
+      const root = source.roots(homeDir)[0]!;
+      if (/\.(?:db|sqlite|sqlite3|vscdb)$/i.test(root)) {
+        await fs.mkdir(path.dirname(root), { recursive: true });
+        const table = source.sqliteTables?.[0] ?? "session";
+        const column = source.sqliteColumns?.[0] ?? "directory";
+        execFileSync("sqlite3", [root, `CREATE TABLE IF NOT EXISTS "${table}" ("${column}" TEXT); INSERT INTO "${table}" ("${column}") VALUES ('${projectPath}');`]);
+      } else {
+        const isQwen = source.sourceId === "qwen-code";
+        const fileRoot = isQwen ? path.join(root, "project-hash", "chats") : root;
+        await fs.mkdir(fileRoot, { recursive: true });
+        const fileName = source.sourceId === "grok" || source.sourceId === "grok-build"
+          ? "chat_history.jsonl"
+          : source.sourceId === "trae-cli"
+            ? "session.json"
+            : source.sourceId === "copilot-cli"
+              ? "events.jsonl"
+              : source.sourceId === "roo-code"
+                ? "history_item.json"
+                : source.sourceId === "cline"
+                  ? "taskHistory.json"
+                  : "session.jsonl";
+        const record = source.sourceId === "qwen-code"
+          ? { type: "user", cwd: projectPath, timestamp: "2026-08-23T00:00:00.000Z" }
+          : source.sourceId === "copilot-cli"
+            ? { type: "session.start", context: { cwd: projectPath } }
+            : source.sourceId === "trae-cli"
+              ? { metadata: { cwd: projectPath } }
+              : source.sourceId === "qoder" || source.sourceId === "qoder-cn"
+                ? { type: "workspace-directories", directories: [projectPath] }
+                : source.sourceId === "grok" || source.sourceId === "grok-build"
+                  ? { type: "session", cwd: projectPath }
+                  : { type: "message", cwd: projectPath };
+        await fs.writeFile(
+          path.join(fileRoot, fileName),
+          fileName.endsWith(".json") ? JSON.stringify(record) : `${JSON.stringify(record)}\n`,
+        );
+      }
+    }
+
+    const observations = await collectProjectObservations(homeDir, cacheRoot);
+
+    for (const source of genericSources) {
+      expect(observations).toEqual(expect.arrayContaining([
+        expect.objectContaining({ tool: source.sourceId, projectPath }),
+      ]));
+    }
   });
   test("collectProjectObservations prefers codex repository_url and falls back to unique cwd project roots", () => {
     const observations = collectProjectObservationsFromCodexSessions([
@@ -176,6 +241,90 @@ describe("project observations", () => {
     await expect(fs.stat(path.join(cacheRoot, "project-observations-v1.json"))).resolves.toBeTruthy();
   });
 
+  test("invalidates a cached source when its parser revision changes", async () => {
+    const homeDir = await fs.mkdtemp(path.join(os.tmpdir(), "skill-flow-project-revision-home-"));
+    const cacheRoot = await fs.mkdtemp(path.join(os.tmpdir(), "skill-flow-project-revision-cache-"));
+    const sessionPath = path.join(homeDir, ".codex", "sessions", "session.jsonl");
+    await fs.mkdir(path.dirname(sessionPath), { recursive: true });
+    await fs.writeFile(
+      sessionPath,
+      `${JSON.stringify({ type: "session_meta", payload: { cwd: "/work/project-a" } })}\n`,
+    );
+    await collectProjectObservations(homeDir, cacheRoot);
+
+    const cachePath = path.join(cacheRoot, "project-observations-v1.json");
+    const cache = JSON.parse(await fs.readFile(cachePath, "utf8")) as {
+      sources: Record<string, { parserRevision: string; observations: unknown[] }>;
+    };
+    const codexCache = cache.sources.codex;
+    expect(codexCache).toBeDefined();
+    if (!codexCache) return;
+    codexCache.parserRevision = "codex-project-observation@test-revision";
+    codexCache.observations = [{
+      tool: "codex",
+      projectId: "/work/fake-cache-project",
+      title: "fake-cache-project",
+      observedAt: "2026-01-01T00:00:00.000Z",
+      projectPath: "/work/fake-cache-project",
+    }];
+    await fs.writeFile(cachePath, `${JSON.stringify(cache)}\n`);
+
+    const observations = await collectProjectObservations(homeDir, cacheRoot);
+
+    expect(observations).toEqual(expect.arrayContaining([
+      expect.objectContaining({ tool: "codex", projectPath: "/work/project-a" }),
+    ]));
+    expect(observations).not.toEqual(expect.arrayContaining([
+      expect.objectContaining({ tool: "codex", projectPath: "/work/fake-cache-project" }),
+    ]));
+
+    const refreshedCache = JSON.parse(await fs.readFile(cachePath, "utf8")) as {
+      sources: Record<string, { parserRevision: string; observations: unknown[] }>;
+    };
+    const refreshedCodexCache = refreshedCache.sources.codex;
+    expect(refreshedCodexCache).toBeDefined();
+    if (!refreshedCodexCache) return;
+    expect(refreshedCodexCache.parserRevision).toBe(
+      PROJECT_OBSERVATION_SOURCES.find((source) => source.sourceId === "codex")?.parserRevision,
+    );
+    expect(refreshedCodexCache.observations).toEqual(expect.arrayContaining([
+      expect.objectContaining({ projectPath: "/work/project-a" }),
+    ]));
+  });
+
+  test("does not use an old parser revision as the missing-source fallback", async () => {
+    const homeDir = await fs.mkdtemp(path.join(os.tmpdir(), "skill-flow-project-revision-fallback-home-"));
+    const cacheRoot = await fs.mkdtemp(path.join(os.tmpdir(), "skill-flow-project-revision-fallback-cache-"));
+    const sessionPath = path.join(homeDir, ".codex", "sessions", "session.jsonl");
+    await fs.mkdir(path.dirname(sessionPath), { recursive: true });
+    await fs.writeFile(sessionPath, `${JSON.stringify({ type: "session_meta", payload: { cwd: "/work/project-a" } })}\n`);
+    await collectProjectObservations(homeDir, cacheRoot);
+    await fs.rm(sessionPath);
+
+    const cachePath = path.join(cacheRoot, "project-observations-v1.json");
+    const cache = JSON.parse(await fs.readFile(cachePath, "utf8")) as {
+      sources: Record<string, { parserRevision: string; observations: unknown[] }>;
+    };
+    const codexCache = cache.sources.codex;
+    expect(codexCache).toBeDefined();
+    if (!codexCache) return;
+    codexCache.parserRevision = "codex-project-observation@old-revision";
+    codexCache.observations = [{
+      tool: "codex",
+      projectId: "/work/stale-cache-project",
+      title: "stale-cache-project",
+      observedAt: "2026-01-01T00:00:00.000Z",
+      projectPath: "/work/stale-cache-project",
+    }];
+    await fs.writeFile(cachePath, `${JSON.stringify(cache)}\n`);
+
+    const observations = await collectProjectObservations(homeDir, cacheRoot);
+
+    expect(observations).not.toEqual(expect.arrayContaining([
+      expect.objectContaining({ projectPath: "/work/stale-cache-project" }),
+    ]));
+  });
+
   test("reads OpenCode project directories from the current SQLite session store", async () => {
     const sqlitePath = execFileSync("mktemp", ["-t", "skill-flow-opencode.XXXXXX"], { encoding: "utf8" }).trim();
     const homeDir = await fs.mkdtemp(path.join(os.tmpdir(), "skill-flow-opencode-home-"));
@@ -189,6 +338,81 @@ describe("project observations", () => {
 
     expect(observations).toEqual(expect.arrayContaining([
       expect.objectContaining({ tool: "opencode", projectPath: "/work/opencode-project" }),
+    ]));
+  });
+
+  test("reads OpenCode 2.x session_v2 directories without treating message fields as paths", async () => {
+    const homeDir = await fs.mkdtemp(path.join(os.tmpdir(), "skill-flow-opencode-v2-home-"));
+    const databasePath = path.join(homeDir, ".local", "share", "opencode", "opencode.db");
+    await fs.mkdir(path.dirname(databasePath), { recursive: true });
+    execFileSync("sqlite3", [databasePath, "CREATE TABLE session_v2 (id TEXT, directory TEXT); INSERT INTO session_v2 VALUES ('session-1', '/work/opencode-v2-project'); CREATE TABLE session_message (id TEXT, session_id TEXT, data TEXT);"]);
+
+    const observations = await collectProjectObservations(homeDir);
+
+    expect(observations).toEqual(expect.arrayContaining([
+      expect.objectContaining({ tool: "opencode", projectPath: "/work/opencode-v2-project" }),
+    ]));
+  });
+
+  test("uses real Qwen, CodeBuddy, and Copilot session shapes and rejects pathless lifecycle events", async () => {
+    const homeDir = await fs.mkdtemp(path.join(os.tmpdir(), "skill-flow-real-session-shapes-home-"));
+    const qwenChats = path.join(homeDir, ".qwen", "tmp", "project-hash", "chats");
+    const codeBuddyProjects = path.join(homeDir, ".codebuddy", "projects", "private-work-demo-project");
+    const copilotSessions = path.join(homeDir, ".copilot", "session-state", "session-1");
+    const workBuddyApp = path.join(homeDir, ".workbuddy-ai", "app");
+    const grokSession = path.join(homeDir, ".grok", "sessions", "encoded-project", "session-1");
+    const piSessions = path.join(homeDir, ".pi", "agent", "sessions");
+    await Promise.all([
+      fs.mkdir(qwenChats, { recursive: true }),
+      fs.mkdir(codeBuddyProjects, { recursive: true }),
+      fs.mkdir(copilotSessions, { recursive: true }),
+      fs.mkdir(workBuddyApp, { recursive: true }),
+      fs.mkdir(grokSession, { recursive: true }),
+      fs.mkdir(piSessions, { recursive: true }),
+    ]);
+    await fs.writeFile(
+      path.join(qwenChats, "session-1.jsonl"),
+      [
+        { type: "user", cwd: "/work/qwen-project", timestamp: "2026-09-03T16:43:22.740Z" },
+        { type: "assistant", cwd: "/work/qwen-project", timestamp: "2026-09-03T16:43:25.697Z", usageMetadata: { promptTokenCount: 1200, candidatesTokenCount: 40 } },
+      ].map((record) => JSON.stringify(record)).join("\n") + "\n",
+    );
+    await fs.writeFile(
+      path.join(codeBuddyProjects, "session-1.jsonl"),
+      [
+        { id: "user-1", type: "message", role: "user", cwd: "/work/codebuddy-project", sessionId: "session-1" },
+        { id: "assistant-1", type: "assistant", cwd: "/work/codebuddy-project", sessionId: "session-1", message: { role: "assistant" } },
+      ].map((record) => JSON.stringify(record)).join("\n") + "\n",
+    );
+    await fs.writeFile(
+      path.join(copilotSessions, "events.jsonl"),
+      [
+        { type: "session.start", sessionId: "session-1" },
+        { type: "session.resume", sessionId: "session-1", context: { cwd: "/work/copilot-project", gitRoot: "/work/copilot-project" } },
+      ].map((record) => JSON.stringify(record)).join("\n") + "\n",
+    );
+    await fs.writeFile(
+      path.join(workBuddyApp, "sessions.json"),
+      JSON.stringify({ sessions: [{ conversationId: "workbuddy-1", workDir: "/work/workbuddy-project" }] }),
+    );
+    await fs.writeFile(path.join(grokSession, ".cwd"), "/work/grok-project\n");
+    await fs.writeFile(
+      path.join(piSessions, "session.jsonl"),
+      `${JSON.stringify({ type: "session", id: "pi-1", cwd: "/work/pi-project", timestamp: "2026-09-03T16:43:22.740Z" })}\n`,
+    );
+
+    const observations = await collectProjectObservations(homeDir);
+
+    expect(observations).toEqual(expect.arrayContaining([
+      expect.objectContaining({ tool: "qwen-code", projectPath: "/work/qwen-project" }),
+      expect.objectContaining({ tool: "codebuddy", projectPath: "/work/codebuddy-project" }),
+      expect.objectContaining({ tool: "copilot-cli", projectPath: "/work/copilot-project" }),
+      expect.objectContaining({ tool: "workbuddy", projectPath: "/work/workbuddy-project" }),
+      expect.objectContaining({ tool: "grok", projectPath: "/work/grok-project" }),
+      expect.objectContaining({ tool: "pi", projectPath: "/work/pi-project" }),
+    ]));
+    expect(observations).not.toEqual(expect.arrayContaining([
+      expect.objectContaining({ tool: "copilot-cli", projectPath: "session.start" }),
     ]));
   });
 });

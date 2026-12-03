@@ -902,6 +902,29 @@ describe.sequential("bridge command dispatcher", () => {
     );
   });
 
+  test("forget-project forwards the project id", async () => {
+    const app = new SkillFlowApp();
+    const forgetSpy = vi.spyOn(app, "forgetProject").mockResolvedValue({
+      ok: true,
+      data: {
+        recentProjects: [],
+        selectedProjectScope: { kind: "global" },
+        projectDrafts: {},
+      },
+      warnings: [],
+      errors: [],
+    });
+
+    const response = await executeBridgeRequest(app, {
+      protocolVersion: PROTOCOL_VERSION,
+      command: "forget-project",
+      payload: { projectId: "repo-a" },
+    });
+
+    expect(response.ok).toBe(true);
+    expect(forgetSpy).toHaveBeenCalledWith("repo-a");
+  });
+
   test("rejects malformed project scope payload instead of downgrading to global", async () => {
     const app = new SkillFlowApp();
     const applySpy = vi.spyOn(app, "applyDraft");

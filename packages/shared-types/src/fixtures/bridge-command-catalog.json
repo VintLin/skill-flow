@@ -29,6 +29,7 @@
     "apply",
     "update",
     "uninstall",
+    "forget-project",
     "save-settings"
   ]
 }

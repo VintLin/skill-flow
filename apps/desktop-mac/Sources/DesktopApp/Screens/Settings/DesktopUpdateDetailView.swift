@@ -30,7 +30,7 @@ struct DesktopUpdateDetailView: View {
                 .buttonStyle(.bordered)
             }
 
-            if viewModel.updateStatus == .downloading {
+            if [.downloading, .downloaded, .verifying].contains(viewModel.updateStatus) {
                 VStack(alignment: .leading, spacing: 6) {
                     ProgressView(value: viewModel.updateProgress)
                     Text("\(Int(viewModel.updateProgress * 100))% · \(formatBytes(viewModel.updateDownloadedBytes)) / \(formatBytes(viewModel.updateTotalBytes)) · \(formatBytes(Int64(viewModel.updateDownloadSpeed)))/s")
@@ -52,10 +52,17 @@ struct DesktopUpdateDetailView: View {
                                         .foregroundStyle(AppTheme.textMuted(for: theme))
                                 }
                             }
-                        Text(release.notes.isEmpty || viewModel.releaseNotesUnavailable ? t("settings.row.release_notes.unavailable") : release.notes)
-                                .font(.system(size: 12))
-                                .foregroundStyle(AppTheme.textMuted(for: theme))
-                                .textSelection(.enabled)
+                            if release.notes.isEmpty || viewModel.releaseNotesUnavailable {
+                                Text(t("settings.row.release_notes.unavailable"))
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(AppTheme.textMuted(for: theme))
+                            } else {
+                                MarkdownDocumentView(
+                                    model: .init(document: releaseNotesDocument(for: release)),
+                                    theme: theme
+                                )
+                                .equatable()
+                            }
                         }
                     }
                 }
@@ -68,6 +75,12 @@ struct DesktopUpdateDetailView: View {
                 }
                 .buttonStyle(.bordered)
                 Spacer()
+                if canContinueInBackground {
+                    Button(t("settings.action.download_in_background")) {
+                        onClose()
+                    }
+                    .buttonStyle(.bordered)
+                }
                 Button(actionTitle) {
                     handleAction()
                 }
@@ -107,6 +120,10 @@ struct DesktopUpdateDetailView: View {
 
     private var isActionDisabled: Bool {
         [.checking, .downloading, .downloaded, .verifying, .installing, .restarting].contains(viewModel.updateStatus)
+    }
+
+    private var canContinueInBackground: Bool {
+        [.downloading, .downloaded, .verifying].contains(viewModel.updateStatus)
     }
 
     private var statusText: String {
@@ -158,6 +175,18 @@ struct DesktopUpdateDetailView: View {
         case .checking, .downloading, .downloaded, .verifying, .installing, .restarting:
             break
         }
+    }
+
+    private func releaseNotesDocument(for release: DesktopReleaseInfo) -> DocumentTab {
+        DocumentTab(
+            id: "desktop-update-release-notes-\(release.version)",
+            title: release.version,
+            path: "\(release.version).md",
+            metadata: [],
+            content: release.notes,
+            renderCacheKey: "desktop-update-release-notes-\(release.version)-\(release.notes.utf8.count)",
+            externalURL: release.releaseURL.absoluteString
+        )
     }
 
     private func formatBytes(_ bytes: Int64) -> String {

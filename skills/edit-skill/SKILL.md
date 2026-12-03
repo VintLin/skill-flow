@@ -1,5 +1,5 @@
 ---
-name: skill-flow
+name: edit-skill
 description: Use when the user asks Codex to inspect, import, enable, disable, deploy, update, repair, migrate, or uninstall Skill Flow skill groups through the skill-flow CLI or bridge protocol.
 ---
 

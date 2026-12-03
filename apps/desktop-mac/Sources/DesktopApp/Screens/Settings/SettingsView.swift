@@ -263,37 +263,6 @@ struct SettingsView: View {
                             }
                         }
 
-                        if !viewModel.releaseNotes.isEmpty {
-                            settingsRow(
-                                title: t("settings.row.release_notes.title"),
-                                description: viewModel.releaseNotesUnavailable
-                                    ? t("settings.row.release_notes.unavailable")
-                                    : t("settings.row.release_notes.description")
-                            ) {
-                                VStack(alignment: .leading, spacing: 8) {
-                                    ForEach(viewModel.releaseNotes, id: \.version) { release in
-                                        VStack(alignment: .leading, spacing: 3) {
-                                            HStack(spacing: 8) {
-                                                Text(release.version)
-                                                    .font(.system(size: 12, weight: .semibold))
-                                                    .foregroundStyle(AppTheme.textPrimary(for: theme))
-                                                if let publishedAt = release.publishedAt {
-                                                    Text(publishedAt.formatted(date: .abbreviated, time: .omitted))
-                                                        .font(.system(size: 10))
-                                                        .foregroundStyle(AppTheme.textMuted(for: theme))
-                                                }
-                                            }
-                                            Text(release.notes.isEmpty ? t("settings.row.release_notes.unavailable") : release.notes)
-                                                .font(.system(size: 11))
-                                                .foregroundStyle(AppTheme.textMuted(for: theme))
-                                                .textSelection(.enabled)
-                                        }
-                                    }
-                                }
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                            }
-                        }
-
                         settingsRow(title: t("settings.row.open_releases.title"), description: t("settings.row.open_releases.description")) {
                             settingsActionButton(t("settings.action.open_releases")) {
                                 viewModel.openReleasePage()

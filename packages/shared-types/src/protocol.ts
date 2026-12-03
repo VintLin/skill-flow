@@ -29,6 +29,7 @@ export const BRIDGE_COMMAND_NAMES = [
   "apply",
   "update",
   "uninstall",
+  "forget-project",
   "save-settings",
 ] as const;
 

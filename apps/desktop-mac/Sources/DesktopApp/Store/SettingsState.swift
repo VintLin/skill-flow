@@ -21,6 +21,7 @@ struct RecentProjectScopeItem: Codable, Equatable {
     var lastActivityAt: String
     var projectPath: String? = nil
     var tools: [String]
+    var pathStatus: String? = nil
 }
 
 struct SettingsState: Equatable {

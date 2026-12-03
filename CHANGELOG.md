@@ -4,6 +4,26 @@ All notable changes to `skill-flow` will be documented in this file.
 
 ## Unreleased
 
+## v1.6.25 - 2026-12-03
+
+### Fixed
+
+- Project scopes with no persisted configuration now start with empty Skill and Agent selections instead of inheriting the global configuration.
+- Project Group Cards and project inspection no longer report Skills or Agents as enabled before they have been applied to the project.
+
+## v1.6.24 - 2026-12-03
+
+### Added
+
+- Added complete recent-project listing with pagination metadata and desktop refresh coverage.
+- Added Agent session project-path discovery improvements with source-specific parsing and parser-cache invalidation.
+- Added project-scope Skill and Agent configuration coverage for desktop refresh and relaunch flows.
+
+### Fixed
+
+- Removed the ten-project limit from the desktop recent-project list.
+- Preserved discovered projects through cache-backed refreshes and desktop restarts.
+
 ## v1.6.23 - 2026-12-01
 
 ### Added

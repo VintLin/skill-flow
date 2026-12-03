@@ -13,6 +13,9 @@
 "page.detail.title" = "グループ詳細";
 "project_scope.global" = "グローバル";
 "project_scope.project" = "プロジェクト";
+"project_scope.unavailable" = "プロジェクトを利用できません";
+"project_scope.forget" = "プロジェクトを削除";
+"project_scope.forget.confirm.title" = "このプロジェクトを削除しますか？";
 "home.sidebar.status" = "状態";
 "home.sidebar.source_type" = "ソース種別";
 "home.sidebar.tags" = "タグ";
@@ -535,6 +538,7 @@
 "import.recommendation.description.vercel_labs_skills" = "フロントエンド開発、Web 開発、実務的なデリバリーワークフローをカバーする Vercel 公式 Skill 集です。";
 "import.recommendation.description.mattpocock_skills" = "構造化デバッグ、コードレビュー、テスト、保守しやすい TypeScript 開発に向いた Matt Pocock のエンジニアリング Skill 集です。";
 "settings.action.download_update" = "更新をダウンロード";
+"settings.action.download_in_background" = "バックグラウンドでダウンロード";
 "settings.action.restart_update" = "再起動して更新";
 "settings.action.retry_check" = "確認を再試行";
 "settings.action.retry_download" = "ダウンロードを再試行";

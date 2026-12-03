@@ -952,6 +952,7 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
     }
 
     func retryConfiguration(sourceId: String) {
+        guard isCurrentProjectScopeAvailable else { return }
         groupConfiguration.retry(sourceId: sourceId, scope: currentProjectScope())
     }
 
@@ -995,6 +996,7 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
     }
 
     func saveImportConfiguration(for card: ImportViewModel.Card, draft: ImportDraftState) {
+        guard isCurrentProjectScopeAvailable else { return }
         guard let summary = installedSummary(for: card),
               let currentConfiguration = groupConfiguration.configuration(
                   for: summary.sourceId,
@@ -1052,6 +1054,7 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
     }
 
     func toggleAllSkills(sourceId: String? = nil) async {
+        guard isCurrentProjectScopeAvailable else { return }
         guard let sourceId = resolveSourceId(sourceId), let summary = sourceManagement.summary(for: sourceId), var draft = draft(for: sourceId) else { return }
 
         let treeState = TreeSelectionState(allLeafIds: summary.leafs.map(\.id), selectedLeafIds: draft.selectedLeafIds)
@@ -1063,6 +1066,7 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
     }
 
     func setSkillEnabled(_ leafId: String, enabled: Bool, sourceId: String? = nil) async {
+        guard isCurrentProjectScopeAvailable else { return }
         guard let sourceId = resolveSourceId(sourceId), let summary = sourceManagement.summary(for: sourceId), var draft = draft(for: sourceId) else { return }
         guard summary.leafs.contains(where: { $0.id == leafId }) else { return }
 
@@ -1087,6 +1091,7 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
     }
 
     func toggleAllTargets(sourceId: String? = nil) async {
+        guard isCurrentProjectScopeAvailable else { return }
         guard let sourceId = resolveSourceId(sourceId), var draft = draft(for: sourceId) else { return }
 
         let targetIds = visibleTargetIds()
@@ -1106,6 +1111,7 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
     }
 
     func setTargetEnabled(_ target: String, enabled: Bool, sourceId: String? = nil, expectedCurrentEnabled: Bool? = nil) async {
+        guard isCurrentProjectScopeAvailable else { return }
         guard let groupId = resolveSourceId(sourceId), var draft = draft(for: groupId) else { return }
 
         let currentlyEnabled = draft.enabledTargets.contains(target)
@@ -1131,6 +1137,7 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
         sourceId: String,
         configuration: GroupConfiguration.Configuration
     ) {
+        guard isCurrentProjectScopeAvailable else { return }
         groupConfiguration.edit(
             sourceId: sourceId,
             scope: currentProjectScope(),
@@ -1139,6 +1146,16 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
                 enabledTargets: configuration.enabledTargets
             ))
         )
+    }
+
+    private var isCurrentProjectScopeAvailable: Bool {
+        guard case .project(let projectId) = currentProjectScope() else {
+            return true
+        }
+        guard let pathStatus = recentProjectScopes.first(where: { $0.projectId == projectId })?.pathStatus else {
+            return true
+        }
+        return pathStatus == "usable"
     }
 
     private func presentGroupConfigurationOutcome(sourceId: String, scope: ProjectScopeSelection) {
@@ -1648,7 +1665,7 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
     func bindRouteState(_ state: DesktopAppState) {
         routeState = state
         cachedSelectedProjectScope = state.settings.selectedProjectScope
-        cachedRecentProjectScopes = Array(state.settings.recentProjectScopes.prefix(10))
+        cachedRecentProjectScopes = state.settings.recentProjectScopes
         projectScopeChangeToken &+= 1
     }
 
@@ -1686,6 +1703,27 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
         )
     }
 
+    func forgetProject(_ projectId: String) async {
+        do {
+            let response = try await bridgeClient.forgetProject(projectId: projectId)
+            guard response.ok else {
+                showBridgeCommandFailure(response)
+                return
+            }
+            groupConfiguration.forgetProject(projectId)
+            if let data = response.data?.value as? [String: Any] {
+                applyProjectScopeState(data)
+            }
+            await refreshList(showProjectScopeToast: false)
+        } catch {
+            showOperationFailureToast(
+                fallbackKey: "toast.project_scope.refresh.failed",
+                fallbackArgument: firstErrorLine(from: error),
+                error: error
+            )
+        }
+    }
+
     var selectedProjectScope: ProjectScopeSelection {
         _ = projectScopeChangeToken
         return routeState?.settings.selectedProjectScope ?? cachedSelectedProjectScope
@@ -1693,7 +1731,7 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
 
     var recentProjectScopes: [RecentProjectScopeItem] {
         _ = projectScopeChangeToken
-        return Array((routeState?.settings.recentProjectScopes ?? cachedRecentProjectScopes).prefix(10))
+        return routeState?.settings.recentProjectScopes ?? cachedRecentProjectScopes
     }
 
     func projectionNameMap(for sourceId: String? = nil) -> [String: String] {
@@ -1885,15 +1923,25 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
     }
 
     func applyProjectScopeState(_ data: [String: Any]) {
-        if data.keys.contains("selectedProjectScope"),
-           let scope = parseProjectScopeSelection(data["selectedProjectScope"]) {
+        let localSelection = selectedProjectScope
+        if data.keys.contains("recentProjects") {
+            let recentProjects = parseRecentProjectScopes(data["recentProjects"])
+            cachedRecentProjectScopes = recentProjects
+            routeState?.settings.recentProjectScopes = cachedRecentProjectScopes
+
+            if case .project(let projectId) = localSelection,
+               recentProjects.contains(where: { $0.projectId == projectId }) {
+                cachedSelectedProjectScope = localSelection
+                routeState?.settings.selectedProjectScope = localSelection
+            } else if data.keys.contains("selectedProjectScope"),
+                      let scope = parseProjectScopeSelection(data["selectedProjectScope"]) {
+                cachedSelectedProjectScope = scope
+                routeState?.settings.selectedProjectScope = scope
+            }
+        } else if data.keys.contains("selectedProjectScope"),
+                  let scope = parseProjectScopeSelection(data["selectedProjectScope"]) {
             cachedSelectedProjectScope = scope
             routeState?.settings.selectedProjectScope = scope
-        }
-
-        if data.keys.contains("recentProjects") {
-            cachedRecentProjectScopes = parseRecentProjectScopes(data["recentProjects"])
-            routeState?.settings.recentProjectScopes = cachedRecentProjectScopes
         }
 
         persistProjectScopeSettingsIfNeeded()
@@ -1960,9 +2008,10 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
                 title: title,
                 lastActivityAt: lastActivityAt,
                 projectPath: (item["projectPath"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty,
-                tools: uniqueSorted(item["tools"] as? [String] ?? [])
+                tools: uniqueSorted(item["tools"] as? [String] ?? []),
+                pathStatus: (item["pathStatus"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
             )
-        }.prefix(10).map { $0 }
+        }
     }
 
     private func projectScopeTitle(for scope: ProjectScopeSelection) -> String {

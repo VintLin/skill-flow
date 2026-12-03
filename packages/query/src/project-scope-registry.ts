@@ -1,0 +1,253 @@
+import type {
+  DraftBinding,
+  PreferencesFile,
+  ProjectPathStatus,
+  ProjectScope,
+  RecentProject,
+} from "@skill-flow/domain/types";
+import {
+  probeProjectPathStatus,
+  type ProjectDiscoveryResult,
+} from "@skill-flow/core-engine/services/recent-project-service";
+
+export type ProjectPathProbe = (
+  projectPath: string | undefined,
+) => Promise<ProjectPathStatus>;
+
+export type ProjectScopeRegistryResult = {
+  preferences: PreferencesFile;
+  projects: RecentProject[];
+  discoveryStatus: ProjectDiscoveryResult["status"];
+};
+
+type ProjectScopeRegistryOptions = {
+  probeProjectPath?: ProjectPathProbe;
+  retentionMs?: number;
+};
+
+const EMPTY_DRAFT: DraftBinding = {
+  selectedLeafIds: [],
+  enabledTargets: [],
+};
+
+export class ProjectScopeRegistry {
+  private readonly probeProjectPath: ProjectPathProbe;
+  private readonly retentionMs: number;
+
+  constructor(options: ProjectScopeRegistryOptions = {}) {
+    this.probeProjectPath = options.probeProjectPath ?? probeProjectPathStatus;
+    this.retentionMs = options.retentionMs ?? 180 * 24 * 60 * 60 * 1000;
+  }
+
+  resolveDraft(
+    preferences: PreferencesFile,
+    scope: ProjectScope,
+    sourceId: string,
+    globalDraft: DraftBinding,
+  ): DraftBinding {
+    if (scope.kind === "global") {
+      return { ...globalDraft };
+    }
+
+    const projectDraft = preferences.projectSourceDrafts[scope.projectId]?.[sourceId];
+    return projectDraft
+      ? {
+          selectedLeafIds: [...projectDraft.selectedLeafIds],
+          enabledTargets: [...projectDraft.enabledTargets],
+        }
+      : { ...EMPTY_DRAFT };
+  }
+
+  async reconcile(
+    preferences: PreferencesFile,
+    discovery: ProjectDiscoveryResult,
+    sourceIds: Set<string>,
+    now = new Date(),
+  ): Promise<ProjectScopeRegistryResult> {
+    const existingProjects = new Map(
+      preferences.recentProjects.map((project) => [project.projectId, project]),
+    );
+    const observedProjects = new Map(
+      discovery.projects.map((project) => [project.projectId, project]),
+    );
+    const canApplyObservedProjects = discovery.status === "complete" || discovery.status === "partial";
+    const projectIds = new Set([
+      ...existingProjects.keys(),
+      ...observedProjects.keys(),
+      ...Object.keys(preferences.projectSourceDrafts),
+    ]);
+    const projects: RecentProject[] = [];
+
+    for (const projectId of projectIds) {
+      const observed = canApplyObservedProjects ? observedProjects.get(projectId) : undefined;
+      const existing = existingProjects.get(projectId);
+      const projectDrafts = preferences.projectSourceDrafts[projectId];
+      const base = observed ?? existing ?? this.projectFromDraft(projectId, projectDrafts);
+      if (!base) {
+        continue;
+      }
+
+      if (observed) {
+        const projectPath = observed.projectPath ?? existing?.projectPath;
+        const tools = observed.tools ?? existing?.tools;
+        const mergedProject = {
+          projectId: observed.projectId,
+          title: observed.title,
+          lastActivityAt: observed.lastActivityAt,
+          ...(projectPath ? { projectPath } : {}),
+          ...(tools ? { tools: [...new Set([...(existing?.tools ?? []), ...(observed.tools ?? [])])] } : {}),
+        } satisfies RecentProject;
+        projects.push({
+          ...mergedProject,
+          ...(observed.projectPath
+            ? { pathStatus: "usable" as const }
+            : existing?.pathStatus
+              ? { pathStatus: existing.pathStatus }
+              : { pathStatus: "unknown" as const }),
+          lastSeenAt: now.toISOString(),
+        });
+        continue;
+      }
+
+      if (discovery.status !== "complete") {
+        projects.push(base);
+        continue;
+      }
+
+      const pathStatus = base.projectPath
+        ? await this.probeProjectPath(base.projectPath)
+        : "unknown" as const;
+      projects.push({
+        ...base,
+        pathStatus: pathStatus === "usable" ? "stale" : pathStatus,
+      });
+    }
+
+    const retainedProjects = projects.filter((project) =>
+      this.shouldRetainProject(project, preferences, now),
+    );
+    const retainedProjectIds = new Set(retainedProjects.map((project) => project.projectId));
+    const nextPreferences: PreferencesFile = {
+      ...preferences,
+      recentProjects: retainedProjects,
+      selectedProjectScope: this.normalizeSelectedScope(preferences.selectedProjectScope, retainedProjects),
+      projectSourceDrafts: this.pruneMissingSources(
+        Object.fromEntries(
+          Object.entries(preferences.projectSourceDrafts).filter(([projectId]) =>
+            retainedProjectIds.has(projectId) || Object.keys(preferences.projectSourceDrafts[projectId] ?? {}).length > 0,
+          ),
+        ),
+        sourceIds,
+      ),
+    };
+
+    return {
+      preferences: nextPreferences,
+      projects: retainedProjects,
+      discoveryStatus: discovery.status,
+    };
+  }
+
+  commitProjectDraft(
+    preferences: PreferencesFile,
+    projectId: string,
+    sourceId: string,
+    draft: DraftBinding,
+    updatedAt = new Date().toISOString(),
+  ): PreferencesFile {
+    return {
+      ...preferences,
+      projectSourceDrafts: {
+        ...preferences.projectSourceDrafts,
+        [projectId]: {
+          ...(preferences.projectSourceDrafts[projectId] ?? {}),
+          [sourceId]: {
+            sourceId,
+            selectedLeafIds: [...new Set(draft.selectedLeafIds)],
+            enabledTargets: [...new Set(draft.enabledTargets)],
+            updatedAt,
+          },
+        },
+      },
+    };
+  }
+
+  forgetProject(preferences: PreferencesFile, projectId: string): PreferencesFile {
+    const { [projectId]: _removedDrafts, ...remainingProjectDrafts } = preferences.projectSourceDrafts;
+    return {
+      ...preferences,
+      selectedProjectScope:
+        preferences.selectedProjectScope.kind === "project" &&
+          preferences.selectedProjectScope.projectId === projectId
+          ? { kind: "global" }
+          : preferences.selectedProjectScope,
+      recentProjects: preferences.recentProjects.filter((project) => project.projectId !== projectId),
+      projectSourceDrafts: remainingProjectDrafts,
+    };
+  }
+
+  pruneMissingSources(
+    projectSourceDrafts: PreferencesFile["projectSourceDrafts"],
+    sourceIds: Set<string>,
+  ): PreferencesFile["projectSourceDrafts"] {
+    return Object.fromEntries(
+      Object.entries(projectSourceDrafts).flatMap(([projectId, drafts]) => {
+        const remainingDrafts = Object.fromEntries(
+          Object.entries(drafts).filter(([sourceId]) => sourceIds.has(sourceId)),
+        );
+        return Object.keys(remainingDrafts).length > 0
+          ? [[projectId, remainingDrafts]]
+          : [];
+      }),
+    );
+  }
+
+  private normalizeSelectedScope(
+    scope: ProjectScope,
+    projects: RecentProject[],
+  ): ProjectScope {
+    if (scope.kind === "project" && projects.some((project) => project.projectId === scope.projectId)) {
+      return scope;
+    }
+    return { kind: "global" };
+  }
+
+  private projectFromDraft(
+    projectId: string,
+    drafts: PreferencesFile["projectSourceDrafts"][string] | undefined,
+  ): RecentProject | undefined {
+    const updatedAt = Object.values(drafts ?? {})
+      .map((draft) => draft.updatedAt)
+      .sort()
+      .at(-1);
+    if (!updatedAt) {
+      return undefined;
+    }
+    return {
+      projectId,
+      title: projectId,
+      lastActivityAt: updatedAt,
+      pathStatus: "unknown",
+    };
+  }
+
+  private shouldRetainProject(
+    project: RecentProject,
+    preferences: PreferencesFile,
+    now: Date,
+  ): boolean {
+    if (project.pathStatus !== "missing" && project.pathStatus !== "stale") {
+      return true;
+    }
+    if (preferences.selectedProjectScope.kind === "project" &&
+      preferences.selectedProjectScope.projectId === project.projectId) {
+      return true;
+    }
+    if (Object.keys(preferences.projectSourceDrafts[project.projectId] ?? {}).length > 0) {
+      return true;
+    }
+    const lastReference = project.lastSeenAt ?? project.lastActivityAt;
+    const lastReferenceAt = Date.parse(lastReference);
+    return !Number.isFinite(lastReferenceAt) || now.getTime() - lastReferenceAt < this.retentionMs;
+  }
+}

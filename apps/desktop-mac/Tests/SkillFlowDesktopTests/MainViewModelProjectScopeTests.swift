@@ -1,5 +1,6 @@
 import XCTest
 import Observation
+import Foundation
 
 @testable import SkillFlowDesktop
 
@@ -60,6 +61,33 @@ final class MainViewModelProjectScopeTests: XCTestCase {
 
         await fulfillment(of: [changed], timeout: 1)
         XCTAssertEqual(model.recentProjectScopes.map(\.projectId), ["repo-b"])
+    }
+
+    func testRefreshingProjectScopesKeepsTheCompleteRecentProjectList() async {
+        let query = ProjectScopeQueryStub()
+        let model = MainViewModel(
+            bridgeClient: BridgeClient(),
+            queryFacade: query,
+            commandFacade: ProjectScopeCommandStub()
+        )
+        let state = DesktopAppState()
+        model.bindRouteState(state)
+        await model.bootstrap()
+
+        query.listRecentProjects = (0..<12).map { index in
+            [
+                "projectId": "repo-\(index)",
+                "title": "Repo \(index)",
+                "lastActivityAt": "2026-04-\(String(format: "%02d", index + 1))T12:00:00.000Z",
+                "projectPath": "/Users/test/src/repo-\(index)",
+                "tools": ["codex"]
+            ]
+        }
+
+        await model.refreshProjectScopes()
+
+        XCTAssertEqual(model.recentProjectScopes.count, 12)
+        XCTAssertEqual(model.recentProjectScopes.last?.projectId, "repo-11")
     }
 
     func testBootstrapAgentOrderIsAppliedToDesktopSettingsState() {
@@ -230,7 +258,7 @@ final class MainViewModelProjectScopeTests: XCTestCase {
         XCTAssertEqual(model.toast?.message, "Switched to Global.")
     }
 
-    func testSelectingProjectScopeInitializesMissingProjectDraftFromAuthoritativeSummarySelectionMode() async {
+    func testSelectingProjectScopeStartsMissingProjectDraftEmpty() async {
         let query = ProjectScopeQueryStub()
         query.bootstrapProjectDrafts = [:]
         let command = ProjectScopeCommandStub()
@@ -251,13 +279,13 @@ final class MainViewModelProjectScopeTests: XCTestCase {
 
         await model.selectProjectScope(.project("repo-a"))
 
-        XCTAssertEqual(model.skillSelectionState(sourceId: "alpha"), .partial)
-        XCTAssertEqual(model.targetSelectionState(sourceId: "alpha"), .full)
-        XCTAssertTrue(model.isSkillEnabled("alpha-a", sourceId: "alpha"))
+        XCTAssertEqual(model.skillSelectionState(sourceId: "alpha"), .empty)
+        XCTAssertEqual(model.targetSelectionState(sourceId: "alpha"), .empty)
+        XCTAssertFalse(model.isSkillEnabled("alpha-a", sourceId: "alpha"))
         XCTAssertFalse(model.isSkillEnabled("alpha-b", sourceId: "alpha"))
     }
 
-    func testSelectingProjectScopeInitializesMissingProjectDraftWithAllSkillsWhenSummaryIsAllSelected() async {
+    func testSelectingProjectScopeDoesNotReuseGlobalConfigurationWhenGlobalSummarySelectsAllSkills() async {
         let query = ProjectScopeQueryStub()
         query.bootstrapProjectDrafts = [:]
         query.bootstrapSummarySelectedLeafIds = []
@@ -274,10 +302,36 @@ final class MainViewModelProjectScopeTests: XCTestCase {
         await model.bootstrap()
         await model.selectProjectScope(.project("repo-a"))
 
-        XCTAssertEqual(model.skillSelectionState(sourceId: "alpha"), .full)
-        XCTAssertEqual(model.targetSelectionState(sourceId: "alpha"), .full)
+        XCTAssertEqual(model.skillSelectionState(sourceId: "alpha"), .empty)
+        XCTAssertEqual(model.targetSelectionState(sourceId: "alpha"), .empty)
+        XCTAssertFalse(model.isSkillEnabled("alpha-a", sourceId: "alpha"))
+        XCTAssertFalse(model.isSkillEnabled("alpha-b", sourceId: "alpha"))
+    }
+
+    func testSelectingProjectScopeAfterGlobalEditStillStartsMissingProjectDraftEmpty() async {
+        let query = ProjectScopeQueryStub()
+        query.bootstrapProjectDrafts = [:]
+        let command = ProjectScopeCommandStub()
+        let state = DesktopAppState()
+        let model = MainViewModel(
+            bridgeClient: BridgeClient(),
+            queryFacade: query,
+            commandFacade: command
+        )
+        model.bindRouteState(state)
+
+        await model.bootstrap()
+        await model.setSkillEnabled("alpha-b", enabled: true, sourceId: "alpha")
+
         XCTAssertTrue(model.isSkillEnabled("alpha-a", sourceId: "alpha"))
         XCTAssertTrue(model.isSkillEnabled("alpha-b", sourceId: "alpha"))
+
+        await model.selectProjectScope(.project("repo-a"))
+
+        XCTAssertEqual(model.skillSelectionState(sourceId: "alpha"), .empty)
+        XCTAssertEqual(model.targetSelectionState(sourceId: "alpha"), .empty)
+        XCTAssertFalse(model.isSkillEnabled("alpha-a", sourceId: "alpha"))
+        XCTAssertFalse(model.isSkillEnabled("alpha-b", sourceId: "alpha"))
     }
 
     func testSelectingProjectScopeDoesNotReinitializeExistingProjectDraftAfterProjectSpecificSkillChanges() async {
@@ -298,9 +352,9 @@ final class MainViewModelProjectScopeTests: XCTestCase {
         await model.selectProjectScope(.global)
         await model.selectProjectScope(.project("repo-a"))
 
-        XCTAssertEqual(model.skillSelectionState(sourceId: "alpha"), .full)
-        XCTAssertEqual(model.targetSelectionState(sourceId: "alpha"), .full)
-        XCTAssertTrue(model.isSkillEnabled("alpha-a", sourceId: "alpha"))
+        XCTAssertEqual(model.skillSelectionState(sourceId: "alpha"), .partial)
+        XCTAssertEqual(model.targetSelectionState(sourceId: "alpha"), .empty)
+        XCTAssertFalse(model.isSkillEnabled("alpha-a", sourceId: "alpha"))
         XCTAssertTrue(model.isSkillEnabled("alpha-b", sourceId: "alpha"))
     }
 
@@ -343,6 +397,55 @@ final class MainViewModelProjectScopeTests: XCTestCase {
         await model.bootstrap()
 
         XCTAssertEqual(model.recentProjectScopes.first?.projectPath, "/Users/test/src/repo-a")
+    }
+
+    func testProjectScopeStatePreservesUnavailablePathStatus() async {
+        let state = DesktopAppState()
+        let model = MainViewModel(bridgeClient: BridgeClient())
+        model.bindRouteState(state)
+
+        model.applyProjectScopeState([
+            "recentProjects": [[
+                "projectId": "repo-a",
+                "title": "Repo A",
+                "lastActivityAt": "2026-03-31T12:00:00.000Z",
+                "projectPath": "/Users/test/src/repo-a",
+                "pathStatus": "missing",
+                "tools": ["codex"],
+            ]],
+        ])
+
+        XCTAssertEqual(state.settings.recentProjectScopes.first?.pathStatus, "missing")
+        XCTAssertEqual(model.recentProjectScopes.first?.pathStatus, "missing")
+    }
+
+    func testProjectScopeStateKeepsLocalProjectSelectionWhenRefreshReturnsOlderGlobalScope() {
+        let state = DesktopAppState()
+        state.settings.selectedProjectScope = .project("repo-a")
+        state.settings.recentProjectScopes = [
+            RecentProjectScopeItem(
+                projectId: "repo-a",
+                title: "Repo A",
+                lastActivityAt: "2026-03-31T12:00:00.000Z",
+                projectPath: "/Users/test/src/repo-a",
+                tools: ["codex"]
+            )
+        ]
+        let model = MainViewModel(bridgeClient: BridgeClient())
+        model.bindRouteState(state)
+
+        model.applyProjectScopeState([
+            "recentProjects": [[
+                "projectId": "repo-a",
+                "title": "Repo A",
+                "lastActivityAt": "2026-04-01T12:00:00.000Z",
+                "projectPath": "/Users/test/src/repo-a",
+            ]],
+            "selectedProjectScope": ["kind": "global"],
+        ])
+
+        XCTAssertEqual(model.selectedProjectScope, .project("repo-a"))
+        XCTAssertEqual(state.settings.selectedProjectScope, .project("repo-a"))
     }
 
     func testProjectScopedDetailSurfacesProjectLocalDeploymentPath() async {

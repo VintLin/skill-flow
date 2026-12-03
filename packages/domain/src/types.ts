@@ -123,12 +123,24 @@ export type ProjectScope =
   | { kind: "global" }
   | { kind: "project"; projectId: string };
 
+export const PROJECT_PATH_STATUSES = [
+  "usable",
+  "missing",
+  "unreadable",
+  "unknown",
+  "stale",
+] as const;
+
+export type ProjectPathStatus = typeof PROJECT_PATH_STATUSES[number];
+
 export type RecentProject = {
   projectId: string;
   title: string;
   lastActivityAt: string;
   projectPath?: string;
   tools?: string[];
+  pathStatus?: ProjectPathStatus;
+  lastSeenAt?: string;
 };
 
 export const USAGE_AGENTS = [

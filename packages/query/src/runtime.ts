@@ -166,6 +166,7 @@ import {
   type SourceRepairStateResult,
   type SourceUninstallResult,
 } from "./source-lifecycle.js";
+import { ProjectScopeRegistry } from "./project-scope-registry.js";
 import {
   SkillCollectionMemberOriginMissingError,
   materializeSkillCollectionMembers,
@@ -381,6 +382,8 @@ function normalizeRecentProjects(value: PreferencesFile["recentProjects"]): Rece
       lastActivityAt: project.lastActivityAt,
       ...(project.projectPath ? { projectPath: project.projectPath } : {}),
       ...(project.tools ? { tools: uniqueNonEmptyStrings(project.tools) } : {}),
+      ...(project.pathStatus ? { pathStatus: project.pathStatus } : {}),
+      ...(project.lastSeenAt ? { lastSeenAt: project.lastSeenAt } : {}),
     }];
   });
 }
@@ -457,6 +460,7 @@ export class SkillFlowApp {
   readonly doctorService: DoctorService;
   readonly workflowService: WorkflowService;
   readonly recentProjectService: RecentProjectService;
+  readonly projectScopeRegistry: ProjectScopeRegistry;
   readonly workspaceBootstrapService: WorkspaceBootstrapService;
   readonly configCoordinator: ConfigCoordinator;
   readonly usageService: SkillUsageService;
@@ -518,6 +522,7 @@ export class SkillFlowApp {
     this.doctorService = new DoctorService();
     this.workflowService = new WorkflowService();
     this.recentProjectService = new RecentProjectService();
+    this.projectScopeRegistry = new ProjectScopeRegistry();
     this.workspaceBootstrapService = new WorkspaceBootstrapService({
       stateRoot: this.stateStore.rootPath,
     });
@@ -691,33 +696,25 @@ export class SkillFlowApp {
     return nextPreferences;
   }
 
-  private async pruneMissingSourceIds(preferences?: PreferencesFile): Promise<PreferencesFile> {
-    const state = await this.stateStore.readState();
-    const sourceIds = new Set(state.manifest.sources.map((source) => source.id));
-    const currentPreferences = preferences ?? state.preferences;
-    const projectIds = new Set(currentPreferences.recentProjects.map((project) => project.projectId));
-    const projectSourceDrafts = Object.fromEntries(
-      Object.entries(currentPreferences.projectSourceDrafts)
-        .map(([projectId, drafts]) => [
-          projectId,
-          Object.fromEntries(
-            Object.entries(drafts).filter(([sourceId]) => sourceIds.has(sourceId)),
-          ),
-        ]),
+  private async reconcileProjectScopePreferences(
+    runtimeView: RuntimeAuthoritySnapshot,
+  ): Promise<PreferencesFile> {
+    const discovery = await this.recentProjectService.discoverRecentProjects(
+      runtimeView.preferences.recentProjects,
     );
-    const selectedProjectScope =
-      currentPreferences.selectedProjectScope.kind === "project" &&
-        !projectIds.has(currentPreferences.selectedProjectScope.projectId)
-        ? { kind: "global" as const }
-        : currentPreferences.selectedProjectScope;
+    const reconciled = await this.projectScopeRegistry.reconcile(
+      runtimeView.preferences,
+      discovery,
+      new Set(runtimeView.manifest.sources.map((source) => source.id)),
+    );
     const nextPreferences = normalizePreferencesFile({
-      ...currentPreferences,
-      pinnedSourceIds: currentPreferences.pinnedSourceIds.filter((sourceId) => sourceIds.has(sourceId)),
-      selectedProjectScope,
-      projectSourceDrafts,
+      ...reconciled.preferences,
+      pinnedSourceIds: reconciled.preferences.pinnedSourceIds.filter((sourceId) =>
+        runtimeView.manifest.sources.some((source) => source.id === sourceId),
+      ),
     });
     await this.stateStore.writeState({
-      ...state,
+      ...runtimeView.state,
       preferences: nextPreferences,
     });
     return nextPreferences;
@@ -3065,13 +3062,7 @@ export class SkillFlowApp {
   > {
     const runtimeView = await this.readRuntimeAuthorityView();
     const { manifest, lockFile, collections } = runtimeView;
-    const recentProjects = await this.recentProjectService
-      .listRecentProjects(runtimeView.preferences.recentProjects)
-      .catch(() => runtimeView.preferences.recentProjects);
-    const reconciledPreferences = await this.pruneMissingSourceIds({
-      ...runtimeView.preferences,
-      recentProjects,
-    });
+    const reconciledPreferences = await this.reconcileProjectScopePreferences(runtimeView);
     const availableTargets = await this.getAvailableTargets();
     const groupCardEnrichmentBySourceId = await this.readCachedGroupCardEnrichmentBySourceId(
       manifest,
@@ -3176,7 +3167,9 @@ export class SkillFlowApp {
     if (!boot.ok) {
       return fail(boot.errors, boot.warnings);
     }
-    const preferences = await this.pruneMissingSourceIds();
+    const preferences = await this.reconcileProjectScopePreferences(
+      await this.readRuntimeAuthorityView(),
+    );
     const groupCardEnrichmentBySourceId = await this.readCachedGroupCardEnrichmentBySourceId(
       boot.data.manifest,
       boot.data.lockFile,
@@ -3663,21 +3656,12 @@ export class SkillFlowApp {
           targetRootOverrides.data,
           this.createAdaptersForPreferences(preferences),
         );
-      const nextPreferences: PreferencesFile = {
-        ...preferences,
-        projectSourceDrafts: {
-          ...preferences.projectSourceDrafts,
-          [scope.projectId]: {
-            ...(preferences.projectSourceDrafts[scope.projectId] ?? {}),
-            [sourceId]: {
-              sourceId,
-              selectedLeafIds: [...prepared.data.draft.selectedLeafIds],
-              enabledTargets: [...prepared.data.draft.enabledTargets],
-              updatedAt: new Date().toISOString(),
-            },
-          },
-        },
-      };
+      const nextPreferences = this.projectScopeRegistry.commitProjectDraft(
+        preferences,
+        scope.projectId,
+        sourceId,
+        prepared.data.draft,
+      );
 
       if (scopedTargets.length > 0) {
         const scopedLockFile = this.cloneLockFileForScopedDeployments(lockFile, scopedDeployments);
@@ -4372,7 +4356,196 @@ export class SkillFlowApp {
   }
 
   private async uninstallImpl(sourceIds: string[]): Promise<Result<SourceUninstallResult>> {
-    return this.sourceLifecycle.uninstall(sourceIds);
+    const result = await this.sourceLifecycle.uninstall(sourceIds);
+    if (!result.ok) {
+      return result;
+    }
+
+    const state = await this.stateStore.readState();
+    const projectSourceDrafts = this.projectScopeRegistry.pruneMissingSources(
+      state.preferences.projectSourceDrafts,
+      new Set(state.manifest.sources.map((source) => source.id)),
+    );
+    await this.stateStore.writeState({
+      ...state,
+      preferences: {
+        ...state.preferences,
+        projectSourceDrafts,
+      },
+    });
+    return result;
+  }
+
+  async forgetProject(projectId: string): Promise<Result<{
+    recentProjects: RecentProject[];
+    selectedProjectScope: ProjectScope;
+    projectDrafts: ScopedSourceDrafts;
+    projectCleanup: {
+      status: "complete" | "unavailable" | "none";
+      removedProjectionCount: number;
+      message?: string;
+    };
+  }>> {
+    return this.runSerializedMutation(async () => {
+      const state = await this.stateStore.readState();
+      const normalizedProjectId = projectId.trim();
+      if (!normalizedProjectId) {
+        return fail({
+          code: "PROJECT_ID_REQUIRED",
+          message: "Project id cannot be empty.",
+        });
+      }
+
+      const cleanup = await this.forgetProjectDeployments(state, normalizedProjectId);
+      const preferences = this.projectScopeRegistry.forgetProject(
+        state.preferences,
+        normalizedProjectId,
+      );
+      await this.stateStore.writeState({
+        ...state,
+        lockFile: cleanup.lockFile,
+        preferences,
+      });
+      return ok({
+        recentProjects: preferences.recentProjects,
+        selectedProjectScope: preferences.selectedProjectScope,
+        projectDrafts: this.projectDraftsForPreferences(preferences),
+        projectCleanup: cleanup.result,
+      }, []);
+    });
+  }
+
+  private async forgetProjectDeployments(
+    state: RuntimeAuthoritySnapshot["state"],
+    projectId: string,
+  ): Promise<{
+    lockFile: LockFile;
+    result: {
+      status: "complete" | "unavailable" | "none";
+      removedProjectionCount: number;
+      message?: string;
+    };
+  }> {
+    const project = state.preferences.recentProjects.find((item) => item.projectId === projectId);
+    if (!project?.projectPath) {
+      return {
+        lockFile: state.lockFile,
+        result: { status: "none", removedProjectionCount: 0 },
+      };
+    }
+
+    const persistedProjectProjections = state.lockFile.projections.filter((projection) =>
+      projection.status === "active"
+      && projection.targetRootPath
+      && isPathInside(project.projectPath!, projection.targetRootPath)
+      && isPathInside(projection.targetRootPath, projection.targetPath),
+    );
+
+    const usableProjectPath = await resolveUsableProjectPath(project.projectPath);
+    if (!usableProjectPath) {
+      return {
+        lockFile: {
+          ...state.lockFile,
+          projections: state.lockFile.projections.filter((projection) =>
+            !persistedProjectProjections.includes(projection),
+          ),
+        },
+        result: {
+          status: "unavailable",
+          removedProjectionCount: persistedProjectProjections.length,
+          message: `Project path '${project.projectPath}' is unavailable, so project-local deployment files could not be inspected.`,
+        },
+      };
+    }
+
+    const discoveredProjectDeployments: DeploymentSummaryRecord[] = [];
+    const projectDrafts = state.preferences.projectSourceDrafts[projectId] ?? {};
+    const adapters = this.createAdaptersForPreferences(state.preferences);
+    for (const [sourceId, draft] of Object.entries(projectDrafts)) {
+      if (draft.enabledTargets.length === 0) {
+        continue;
+      }
+      const targetRootOverrides = await this.resolveProjectTargetRootOverrides(
+        { kind: "project", projectId },
+        draft.enabledTargets,
+        state.preferences,
+      );
+      if (!targetRootOverrides.ok) {
+        continue;
+      }
+      const prepared = this.prepareAuthorityManifestForDraft(
+        this.cloneAuthorityManifest(state.manifest),
+        state.lockFile,
+        sourceId,
+        draft,
+      );
+      if (!prepared.ok) {
+        continue;
+      }
+      discoveredProjectDeployments.push(
+        ...await this.findScopedDeploymentsOnDisk(
+          prepared.data.manifest,
+          state.lockFile,
+          sourceId,
+          targetRootOverrides.data,
+          adapters,
+        ),
+      );
+    }
+
+    const projectDeployments = [
+      ...persistedProjectProjections.map((projection) => this.deploymentSummaryFromProjection(projection)),
+      ...discoveredProjectDeployments,
+    ];
+    const uniqueProjectDeployments = Array.from(
+      new Map(projectDeployments.map((deployment) => [
+        `${deployment.target}|${deployment.targetPath}`,
+        deployment,
+      ])).values(),
+    );
+    if (uniqueProjectDeployments.length === 0) {
+      return {
+        lockFile: state.lockFile,
+        result: { status: "complete", removedProjectionCount: 0 },
+      };
+    }
+
+    let cleanupFailed = false;
+    for (const deployment of uniqueProjectDeployments) {
+      const hasPersistentOwner = state.lockFile.projections.some((candidate) =>
+        candidate.targetPath === deployment.targetPath
+        && !persistedProjectProjections.some((projection) =>
+          projection.targetPath === candidate.targetPath
+          && projection.sourceId === candidate.sourceId
+          && projection.leafId === candidate.leafId
+          && projection.target === candidate.target,
+        ),
+      );
+      if (hasPersistentOwner) {
+        continue;
+      }
+      try {
+        await removePath(deployment.targetPath);
+      } catch {
+        cleanupFailed = true;
+      }
+    }
+
+    return {
+      lockFile: {
+        ...state.lockFile,
+        projections: state.lockFile.projections.filter((projection) =>
+          !persistedProjectProjections.includes(projection),
+        ),
+      },
+      result: {
+        status: cleanupFailed ? "unavailable" : "complete",
+        removedProjectionCount: uniqueProjectDeployments.length,
+        ...(cleanupFailed
+          ? { message: `Some project-local deployment files under '${usableProjectPath}' could not be removed.` }
+          : {}),
+      },
+    };
   }
 
   private uniqueCollectionSourceId(
@@ -4598,14 +4771,11 @@ export class SkillFlowApp {
     preferences: PreferencesFile,
     scope: ProjectScope,
   ): DraftBinding {
-    if (scope.kind === "global") {
-      return initialDrafts[sourceId] ?? EMPTY_DRAFT;
-    }
-
-    return (
-      this.projectDraftsForPreferences(preferences)[scope.projectId]?.[sourceId] ??
-      initialDrafts[sourceId] ??
-      EMPTY_DRAFT
+    return this.projectScopeRegistry.resolveDraft(
+      preferences,
+      scope,
+      sourceId,
+      initialDrafts[sourceId] ?? EMPTY_DRAFT,
     );
   }
 
@@ -5457,12 +5627,7 @@ export class SkillFlowApp {
     targets: DeploymentTargetId[],
   ): Promise<Result<TargetRootOverrides>> {
     const { preferences } = await this.readRuntimeAuthorityView();
-    const resolved = await this.resolveProjectTargetRootOverrides(scope, targets, preferences);
-    if (!resolved.ok && resolved.errors.some((error) => error.code === "PROJECT_SCOPE_PATH_UNAVAILABLE")) {
-      await this.removeUnavailableProjectScope(scope.projectId, preferences);
-    }
-
-    return resolved;
+    return this.resolveProjectTargetRootOverrides(scope, targets, preferences);
   }
 
   private async resolveProjectTargetRootOverrides(
@@ -5502,37 +5667,6 @@ export class SkillFlowApp {
     }
 
     return ok(overrides);
-  }
-
-  private async removeUnavailableProjectScope(
-    projectId: string,
-    preferences?: PreferencesFile,
-  ): Promise<void> {
-    const currentPreferences = preferences ?? (await this.readRuntimeAuthorityView()).preferences;
-    if (
-      !currentPreferences.recentProjects.some((project) => project.projectId === projectId) &&
-      !(projectId in currentPreferences.projectSourceDrafts) &&
-      !(
-        currentPreferences.selectedProjectScope.kind === "project" &&
-        currentPreferences.selectedProjectScope.projectId === projectId
-      )
-    ) {
-      return;
-    }
-
-    const { [projectId]: _removedDrafts, ...remainingProjectDrafts } = currentPreferences.projectSourceDrafts;
-    await this.writePreferences({
-      ...currentPreferences,
-      selectedProjectScope:
-        currentPreferences.selectedProjectScope.kind === "project" &&
-          currentPreferences.selectedProjectScope.projectId === projectId
-          ? { kind: "global" }
-          : currentPreferences.selectedProjectScope,
-      recentProjects: currentPreferences.recentProjects.filter(
-        (project) => project.projectId !== projectId,
-      ),
-      projectSourceDrafts: remainingProjectDrafts,
-    });
   }
 
   private cloneLockFileForScopedDeployments(

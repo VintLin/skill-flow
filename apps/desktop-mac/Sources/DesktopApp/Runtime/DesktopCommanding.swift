@@ -14,6 +14,10 @@ protocol DesktopSourceApplying: Sendable {
     func apply(sourceId: String, scope: ProjectScopeSelection, selectedLeafIds: [String], enabledTargets: [String]) async throws -> BridgeResponse
 }
 
+protocol DesktopProjectCommanding: Sendable {
+    func forgetProject(projectId: String) async throws -> BridgeResponse
+}
+
 protocol DesktopImportCommanding: Sendable {
     func importSource(locator: String, selectedSkills: [ImportSkillSelection], enabledTargets: [String]) async throws -> BridgeResponse
     func importSource(locator: String, selectedSkills: [ImportSkillSelection], enabledTargets: [String], skillSelectionMode: ImportSkillSelectionMode) async throws -> BridgeResponse
@@ -31,7 +35,7 @@ protocol DesktopCollectionCommanding: Sendable {
 
 /// Composition-root transport. Feature modules depend only on their own
 /// command interface above.
-protocol DesktopCommandTransporting: DesktopSettingsCommanding, DesktopSourceMutationCommanding, DesktopSourceApplying, DesktopImportCommanding, DesktopCollectionCommanding {}
+protocol DesktopCommandTransporting: DesktopSettingsCommanding, DesktopSourceMutationCommanding, DesktopSourceApplying, DesktopProjectCommanding, DesktopImportCommanding, DesktopCollectionCommanding {}
 
 extension DesktopSettingsCommanding {
     func saveSettings(customTargets: [[String: String]], agentDisplayOrder: [String]) async throws -> BridgeResponse {
@@ -49,6 +53,10 @@ extension DesktopSourceApplying {
     func apply(sourceId: String, scope: ProjectScopeSelection, selectedLeafIds: [String], enabledTargets: [String]) async throws -> BridgeResponse {
         throw BridgeClientError.invalidResponse
     }
+}
+
+extension DesktopProjectCommanding {
+    func forgetProject(projectId: String) async throws -> BridgeResponse { throw BridgeClientError.invalidResponse }
 }
 
 extension DesktopImportCommanding {

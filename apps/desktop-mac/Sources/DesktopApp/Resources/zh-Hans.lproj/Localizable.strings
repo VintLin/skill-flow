@@ -13,6 +13,9 @@
 "page.detail.title" = "分组详情";
 "project_scope.global" = "全局";
 "project_scope.project" = "项目";
+"project_scope.unavailable" = "项目不可用";
+"project_scope.forget" = "清除项目";
+"project_scope.forget.confirm.title" = "清除这个项目？";
 "home.sidebar.status" = "状态";
 "home.sidebar.source_type" = "来源类型";
 "home.sidebar.tags" = "标签";
@@ -539,6 +542,7 @@
 "import.recommendation.description.vercel_labs_skills" = "Vercel 官方技能集合，覆盖前端工程、Web 开发和实际交付工作流。";
 "import.recommendation.description.mattpocock_skills" = "Matt Pocock 的工程技能集合，适合结构化调试、代码评审、测试和可维护的 TypeScript 开发。";
 "settings.action.download_update" = "下载更新";
+"settings.action.download_in_background" = "后台下载";
 "settings.action.restart_update" = "重启并更新";
 "settings.action.retry_check" = "重试检查";
 "settings.action.retry_download" = "重试下载";

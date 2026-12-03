@@ -315,6 +315,11 @@ const bridgeCommandHandlers = {
     const sourceIds = parseRequiredStringArray(payload.sourceIds, "uninstall.sourceIds");
     return runBridgeResult(request, () => app.uninstall(sourceIds), { includeSuccessWarnings: false });
   },
+  "forget-project": async (app, request) => {
+    const payload = expectObjectPayload(request.payload, "forget-project");
+    const projectId = expectString(payload.projectId, "projectId", "forget-project");
+    return runBridgeResult(request, () => app.forgetProject(projectId));
+  },
   "save-settings": async (app, request) => {
     const payload = expectObjectPayload(request.payload, "save-settings");
     const customTargets = expectCustomTargets(payload.customTargets);

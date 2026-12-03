@@ -97,14 +97,16 @@ describe.sequential("project scoped drafts", () => {
   });
 
   test("listWorkflows returns recent projects and reconciled selected scope", async () => {
-    vi.spyOn(RecentProjectService.prototype, "listRecentProjects").mockResolvedValue([
-      {
+    vi.spyOn(RecentProjectService.prototype, "discoverRecentProjects").mockResolvedValue({
+      projects: [{
         projectId: "acme/skill-flow",
         title: "Skill Flow",
         lastActivityAt: "2026-03-30T00:00:00.000Z",
         tools: ["codex"],
-      },
-    ]);
+      }],
+      status: "complete",
+      sources: [],
+    });
 
     const repoPath = await createRepo(sandbox.sandboxRoot, {
       "skills/review/SKILL.md": skillDoc("review", "Review code."),
@@ -181,10 +183,75 @@ describe.sequential("project scoped drafts", () => {
     });
   });
 
+  test("inspectSource(project) starts empty when the project draft is missing", async () => {
+    const repoPath = await createRepo(sandbox.sandboxRoot, {
+      "skills/review/SKILL.md": skillDoc("review", "Review code."),
+    });
+    const app = new SkillFlowApp();
+    await updatePreferences(app, (preferences) => ({
+      ...preferences,
+      recentProjects: [{
+        projectId: "repo-a",
+        title: "Repo A",
+        lastActivityAt: "2026-03-30T00:00:00.000Z",
+        projectPath: repoPath,
+        tools: ["codex"],
+      }],
+      projectSourceDrafts: {},
+    }));
+
+    const added = await app.addSource(repoPath, {
+      sourceIdOverride: "alpha",
+      project: false,
+    });
+    expect(added.ok).toBe(true);
+    if (!added.ok) {
+      return;
+    }
+
+    const globalApplied = await app.applyDraft(added.data.manifest.id, {
+      selectedLeafIds: added.data.draft.selectedLeafIds,
+      enabledTargets: ["codex"],
+    });
+    expect(globalApplied.ok).toBe(true);
+    if (!globalApplied.ok) {
+      return;
+    }
+
+    const globalInspect = await app.inspectSource(added.data.manifest.id);
+    expect(globalInspect.ok).toBe(true);
+    if (!globalInspect.ok) {
+      return;
+    }
+    expect(globalInspect.data.binding.resolvedSelectedLeafCount).toBe(added.data.draft.selectedLeafIds.length);
+    expect(globalInspect.data.binding.targets).toEqual({
+      codex: {
+        enabled: true,
+        leafIds: added.data.draft.selectedLeafIds,
+      },
+    });
+
+    const projectInspect = await app.inspectSource(added.data.manifest.id, {
+      kind: "project",
+      projectId: "repo-a",
+    });
+    expect(projectInspect.ok).toBe(true);
+    if (!projectInspect.ok) {
+      return;
+    }
+
+    expect(projectInspect.data.binding.selectedLeafIds).toEqual([]);
+    expect(projectInspect.data.binding.targets).toEqual({});
+  });
+
   test("bootstrapWorkspaceState preserves the cached project scope without rescanning observations", async () => {
-    const listRecentProjects = vi
-      .spyOn(RecentProjectService.prototype, "listRecentProjects")
-      .mockResolvedValue([]);
+    const discoverRecentProjects = vi
+      .spyOn(RecentProjectService.prototype, "discoverRecentProjects")
+      .mockResolvedValue({
+        projects: [],
+        status: "failed",
+        sources: [{ sourceId: "project-observations", status: "failed" }],
+      });
 
     const repoPath = await createRepo(sandbox.sandboxRoot, {
       "skills/review/SKILL.md": skillDoc("review", "Review code."),
@@ -223,7 +290,7 @@ describe.sequential("project scoped drafts", () => {
 
     expect(result.data.selectedProjectScope).toEqual({ kind: "project", projectId: "repo-a" });
     expect(result.data.recentProjects.map((project) => project.projectId)).toEqual(["repo-a"]);
-    expect(listRecentProjects).not.toHaveBeenCalled();
+    expect(discoverRecentProjects).toHaveBeenCalled();
   });
 
   test("applyDraft(project) only updates the project layer", async () => {
@@ -540,7 +607,51 @@ describe.sequential("project scoped drafts", () => {
     );
   });
 
-  test("applyDraft(project) removes invalid project scope data when the project path disappears", async () => {
+  test("forgetProject removes project metadata and owned project deployments", async () => {
+    const repoPath = await createRepo(sandbox.sandboxRoot, {
+      "skills/review/SKILL.md": skillDoc("review", "Review code."),
+    });
+    const app = new SkillFlowApp();
+    await updatePreferences(app, (preferences) => ({
+      ...preferences,
+      selectedProjectScope: { kind: "project", projectId: "repo-a" },
+      recentProjects: [{
+        projectId: "repo-a",
+        title: "Repo A",
+        lastActivityAt: "2026-03-30T00:00:00.000Z",
+        projectPath: repoPath,
+        tools: ["codex"],
+      }],
+    }));
+
+    const added = await app.addSource(repoPath, { sourceIdOverride: "alpha", project: false });
+    expect(added.ok).toBe(true);
+    if (!added.ok) return;
+    const leafId = `${added.data.manifest.id}:skills/review`;
+    const applied = await app.applyDraft(
+      added.data.manifest.id,
+      { enabledTargets: ["codex"], selectedLeafIds: [leafId] },
+      { kind: "project", projectId: "repo-a" },
+    );
+    expect(applied.ok).toBe(true);
+    if (!applied.ok) return;
+
+    const forgotten = await app.forgetProject("repo-a");
+
+    expect(forgotten.ok).toBe(true);
+    if (!forgotten.ok) return;
+    expect(forgotten.data.selectedProjectScope).toEqual({ kind: "global" });
+    expect(forgotten.data.recentProjects).toEqual([]);
+    expect(forgotten.data.projectDrafts).toEqual({});
+    expect(forgotten.data.projectCleanup.status).toBe("complete");
+    expect(forgotten.data.projectCleanup.removedProjectionCount).toBe(1);
+
+    const state = await new StateStore(app.store.rootPath).readState();
+    expect(state.lockFile.projections).toEqual([]);
+    expect(await pathExists(path.join(repoPath, ".agents", "skills", "review"))).toBe(false);
+  });
+
+  test("applyDraft(project) preserves project scope data when the project path disappears", async () => {
     const repoPath = await createRepo(sandbox.sandboxRoot, {
       "skills/review/SKILL.md": skillDoc("review", "Review code."),
     });
@@ -591,11 +702,11 @@ describe.sequential("project scoped drafts", () => {
     }
 
     const preferences = (await new StateStore(app.store.rootPath).readState()).preferences;
-    expect(preferences.selectedProjectScope).toEqual({ kind: "global" });
-    expect(preferences.recentProjects).toEqual([]);
-    expect(preferences.projectSourceDrafts["repo-a"]).toBeUndefined();
-    expect(applied.data?.selectedProjectScope).toEqual({ kind: "global" });
-    expect(applied.data?.recentProjects).toEqual([]);
-    expect(applied.data?.projectDrafts).toEqual({});
+    expect(preferences.selectedProjectScope).toEqual({ kind: "project", projectId: "repo-a" });
+    expect(preferences.recentProjects.map((project) => project.projectId)).toEqual(["repo-a"]);
+    expect(preferences.projectSourceDrafts["repo-a"]?.alpha).toBeDefined();
+    expect(applied.data?.selectedProjectScope).toEqual({ kind: "project", projectId: "repo-a" });
+    expect(applied.data?.recentProjects?.map((project) => project.projectId)).toEqual(["repo-a"]);
+    expect(applied.data?.projectDrafts["repo-a"]?.alpha).toBeDefined();
   });
 });

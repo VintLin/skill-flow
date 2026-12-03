@@ -1,5 +1,5 @@
 ---
-name: ask-skillflow
+name: ask-skill
 description: Use when the user asks which local skill fits a task, wants to discover or compare installed skills, or describes a goal without naming the skill to use.
 ---
 

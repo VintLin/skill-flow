@@ -48,6 +48,7 @@ describe("bridge protocol", () => {
       "apply",
       "update",
       "uninstall",
+      "forget-project",
       "save-settings",
     ]);
 

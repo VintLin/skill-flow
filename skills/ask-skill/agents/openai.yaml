@@ -1,4 +1,4 @@
 interface:
   display_name: "Ask Skill Flow"
   short_description: "Find the right local skill for a task"
-  default_prompt: "Use $ask-skillflow to find and compare the best local skills for my current task."
+  default_prompt: "Use $ask-skill to find and compare the best local skills for my current task."

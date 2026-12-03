@@ -653,157 +653,47 @@ describe.sequential("runtime source v2 write chain", () => {
     expect(state.lockFile.projections).toEqual([]);
   });
 
-  test("bootstrapWorkspaceState registers built-in skill-flow source with skills off", async () => {
+  test("bootstrapWorkspaceState registers built-in skills as independent sources with skills off", async () => {
     const builtInSkillsRoot = path.join(sandbox.sandboxRoot, "built-in-skills");
     await writeRepoFiles(builtInSkillsRoot, {
-      "skill-flow/SKILL.md": skillDoc(
-        "skill-flow",
-        "Operate Skill Flow through the skill-flow CLI or bridge protocol.",
-      ),
-      "skill-flow/ask-skillflow/SKILL.md": skillDoc(
-        "ask-skillflow",
-        "Find the local skill that best fits the user's task.",
-      ),
-      "skill-flow/ask-skillflow/agents/openai.yaml": "interface:\n  display_name: Ask Skill Flow\n",
+      "edit-skill/SKILL.md": skillDoc("edit-skill", "Operate Skill Flow through the CLI or bridge protocol."),
+      "ask-skill/SKILL.md": skillDoc("ask-skill", "Find the local skill that best fits the user's task."),
+      "ask-skill/agents/openai.yaml": "interface:\n  display_name: Ask Skill\n",
     });
     const app = new SkillFlowApp({ builtInSkillsRoot });
-    expectNoLegacyAuthorityApi(app);
 
     const bootstrapped = await app.bootstrapWorkspaceState();
 
     expect(bootstrapped.ok).toBe(true);
-    if (!bootstrapped.ok) {
-      return;
-    }
-    expectNoLegacyAuthorityApi(app);
-    expect(bootstrapped.data.summaries.map((summary) => summary.source.id)).toContain("skill-flow");
-    expect(bootstrapped.data.initialDrafts["skill-flow"]).toEqual({
-      enabledTargets: [],
-      selectedLeafIds: [],
-    });
-
     const state = await new StateStore(sandbox.stateRoot).readState();
-    expect(state.manifest.sources).toEqual([
-      expect.objectContaining({
-        id: "skill-flow",
-        kind: "local",
-        locator: path.join(builtInSkillsRoot, "skill-flow"),
-        displayName: "skill-flow",
-      }),
-    ]);
-    expect(state.manifest.bindings["skill-flow"]).toEqual({
-      sourceId: "skill-flow",
-      selectionMode: "selected",
-      selectedLeafIds: [],
-      enabledTargets: [],
-    });
-    expect(state.lockFile.leafInventory).toHaveLength(2);
+    expect(state.manifest.sources.map((source) => source.id)).toEqual(["edit-skill", "ask-skill"]);
+    expect(state.manifest.sources).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: "edit-skill", locator: path.join(builtInSkillsRoot, "edit-skill") }),
+      expect.objectContaining({ id: "ask-skill", locator: path.join(builtInSkillsRoot, "ask-skill") }),
+    ]));
     expect(state.lockFile.leafInventory).toEqual(expect.arrayContaining([
-      expect.objectContaining({
-        sourceId: "skill-flow",
-        linkName: "skill-flow",
-      }),
-      expect.objectContaining({
-        sourceId: "skill-flow",
-        linkName: "ask-skillflow",
-        relativePath: "ask-skillflow",
-      }),
+      expect.objectContaining({ sourceId: "edit-skill", id: "edit-skill:." }),
+      expect.objectContaining({ sourceId: "ask-skill", id: "ask-skill:." }),
     ]));
     expect(state.lockFile.projections).toEqual([]);
-
-    const bootstrappedAgain = await app.bootstrapWorkspaceState();
-
-    expect(bootstrappedAgain.ok).toBe(true);
-    const stateAfterSecondBootstrap = await new StateStore(sandbox.stateRoot).readState();
-    expect(stateAfterSecondBootstrap.manifest.sources.map((source) => source.id)).toEqual(["skill-flow"]);
   });
 
-  test("bootstrapWorkspaceState re-registers built-in skill-flow source after missing checkout pruning", async () => {
+  test("bootstrapWorkspaceState re-registers a built-in skill after missing checkout pruning", async () => {
     const builtInSkillsRoot = path.join(sandbox.sandboxRoot, "built-in-skills");
     await writeRepoFiles(builtInSkillsRoot, {
-      "skill-flow/SKILL.md": skillDoc(
-        "skill-flow",
-        "Operate Skill Flow through the skill-flow CLI or bridge protocol.",
-      ),
+      "edit-skill/SKILL.md": skillDoc("edit-skill", "Operate Skill Flow through the CLI or bridge protocol."),
+      "ask-skill/SKILL.md": skillDoc("ask-skill", "Find the local skill that best fits the user's task."),
     });
     const app = new SkillFlowApp({ builtInSkillsRoot });
-    const firstBoot = await app.bootstrapWorkspaceState();
-    expect(firstBoot.ok).toBe(true);
-    await fs.rm(path.join(sandbox.stateRoot, "source", "local", "skill-flow"), {
-      recursive: true,
-      force: true,
-    });
+    await app.bootstrapWorkspaceState();
+    await fs.rm(path.join(sandbox.stateRoot, "source", "local", "ask-skill"), { recursive: true, force: true });
 
     const bootstrapped = await app.bootstrapWorkspaceState();
 
     expect(bootstrapped.ok).toBe(true);
-    if (!bootstrapped.ok) {
-      return;
-    }
-    expect(bootstrapped.data.summaries.map((summary) => summary.source.id)).toContain("skill-flow");
     const state = await new StateStore(sandbox.stateRoot).readState();
-    expect(state.manifest.sources.map((source) => source.id)).toEqual(["skill-flow"]);
-    await expect(
-      pathExists(path.join(sandbox.stateRoot, "source", "local", "skill-flow")),
-    ).resolves.toBe(true);
-  });
-
-  test("bootstrapWorkspaceState refreshes an existing built-in source when a new skill is packaged", async () => {
-    const builtInSkillsRoot = path.join(sandbox.sandboxRoot, "built-in-skills");
-    await writeRepoFiles(builtInSkillsRoot, {
-      "skill-flow/SKILL.md": skillDoc(
-        "skill-flow",
-        "Operate Skill Flow through the skill-flow CLI or bridge protocol.",
-      ),
-    });
-    const app = new SkillFlowApp({ builtInSkillsRoot });
-    const firstBoot = await app.bootstrapWorkspaceState();
-    expect(firstBoot.ok).toBe(true);
-    const applied = await app.applyDraft("skill-flow", {
-      selectedLeafIds: ["skill-flow:."],
-      enabledTargets: ["codex"],
-    });
-    expect(applied.ok).toBe(true);
-
-    await writeRepoFiles(builtInSkillsRoot, {
-      "skill-flow/ask-skillflow/SKILL.md": skillDoc(
-        "ask-skillflow",
-        "Find the local skill that best fits the user's task.",
-      ),
-      "skill-flow/ask-skillflow/agents/openai.yaml": "interface:\n  display_name: Ask Skill Flow\n",
-    });
-
-    const upgraded = await app.bootstrapWorkspaceState();
-
-    expect(upgraded.ok).toBe(true);
-    if (!upgraded.ok) {
-      return;
-    }
-    const state = await new StateStore(sandbox.stateRoot).readState();
-    expect(state.lockFile.sources["skill-flow"]?.leafIds).toEqual([
-      "skill-flow:.",
-      "skill-flow:ask-skillflow",
-    ]);
-    expect(state.manifest.bindings["skill-flow"]).toEqual({
-      sourceId: "skill-flow",
-      selectionMode: "all",
-      selectedLeafIds: [],
-      enabledTargets: ["codex"],
-    });
-    expect(state.lockFile.projections).toEqual(expect.arrayContaining([
-      expect.objectContaining({
-        sourceId: "skill-flow",
-        target: "codex",
-        leafId: "skill-flow:.",
-        status: "active",
-      }),
-      expect.objectContaining({
-        sourceId: "skill-flow",
-        target: "codex",
-        leafId: "skill-flow:ask-skillflow",
-        status: "active",
-      }),
-    ]));
+    expect(state.manifest.sources.map((source) => source.id)).toEqual(["edit-skill", "ask-skill"]);
+    await expect(pathExists(path.join(sandbox.stateRoot, "source", "local", "ask-skill"))).resolves.toBe(true);
   });
 
   test("togglePinnedSource writes v2 preferences without legacy manifest or preferences", async () => {

@@ -8,45 +8,138 @@ import { getStateRoot } from "./utils/constants.js";
 const execFileAsync = promisify(execFile);
 
 export type ProjectObservation = {
-  tool: "claude-code" | "codex" | "gemini-cli" | "opencode";
+  tool: string;
   projectId: string;
   title: string;
   observedAt: string;
   projectPath?: string;
 };
 
+type ProjectObservationDiscovery = "claude" | "codex" | "gemini" | "opencode" | "generic" | "none";
+
 export type ProjectObservationSource = {
-  sourceId: ProjectObservation["tool"];
+  sourceId: string;
   parserRevision: string;
   roots: (homeDir: string) => string[];
+  discovery: ProjectObservationDiscovery;
+  includeFile?: (filePath: string) => boolean;
+  includeRecord?: (value: unknown) => boolean;
+  sqliteTables?: readonly string[];
+  sqliteColumns?: readonly string[];
 };
 
-export const PROJECT_OBSERVATION_SOURCES: readonly ProjectObservationSource[] = [
-  {
-    sourceId: "claude-code",
-    parserRevision: "claude-project-observation@2",
-    roots: (homeDir) => [path.join(homeDir, ".claude", "projects"), path.join(homeDir, ".claude", "transcripts")],
-  },
-  {
-    sourceId: "codex",
-    parserRevision: "codex-project-observation@2",
-    roots: (homeDir) => [path.join(homeDir, ".codex", "sessions"), path.join(homeDir, ".codex", "archived_sessions")],
-  },
-  {
-    sourceId: "gemini-cli",
-    parserRevision: "gemini-project-observation@2",
-    roots: (homeDir) => [path.join(homeDir, ".gemini", "history"), path.join(homeDir, ".gemini", "tmp")],
-  },
-  {
-    sourceId: "opencode",
-    parserRevision: "opencode-project-observation@2",
-    roots: (homeDir) => [
-      path.join(homeDir, ".config", "opencode"),
-      path.join(homeDir, ".opencode"),
-      path.join(homeDir, ".local", "share", "opencode"),
-    ],
-  },
+export type ProjectObservationScanStatus = "complete" | "partial" | "failed" | "unsupported";
+
+export type ProjectObservationSourceStatus = {
+  sourceId: string;
+  status: ProjectObservationScanStatus;
+  error?: string;
+};
+
+export type ProjectObservationScanResult = {
+  observations: ProjectObservation[];
+  status: ProjectObservationScanStatus;
+  sources: ProjectObservationSourceStatus[];
+};
+
+const projectObservationSource = (
+  sourceId: string,
+  relativeRoots: string[],
+  discovery: ProjectObservationDiscovery = "generic",
+  parserRevision = `${sourceId}-project-observation@1`,
+  options: Pick<ProjectObservationSource, "includeFile" | "includeRecord" | "sqliteTables" | "sqliteColumns"> = {},
+): ProjectObservationSource => ({
+  sourceId,
+  parserRevision,
+  roots: (homeDir) => relativeRoots.map((relativeRoot) => path.join(homeDir, relativeRoot)),
+  discovery,
+  ...options,
+});
+
+function piSessionRecord(value: unknown): boolean {
+  if (typeof value !== "object" || value === null) return false;
+  const record = value as Record<string, unknown>;
+  return record.type === "session" || record.type === "message";
+}
+
+function workBuddySessionRecord(value: unknown): boolean {
+  if (typeof value !== "object" || value === null) return false;
+  const record = value as Record<string, unknown>;
+  if (Array.isArray(record.sessions)) return true;
+  return typeof record.cwd === "string"
+    && (record.type === "message" || record.type === "function_call" || record.type === "session");
+}
+
+function codeBuddySessionRecord(value: unknown): boolean {
+  if (typeof value !== "object" || value === null) return false;
+  const record = value as Record<string, unknown>;
+  return record.type === "message" || record.type === "assistant";
+}
+
+function qoderSessionRecord(value: unknown): boolean {
+  if (typeof value !== "object" || value === null) return false;
+  const record = value as Record<string, unknown>;
+  return record.type === "workspace-directories"
+    || record.type === "user"
+    || record.type === "assistant";
+}
+
+const PROJECT_OBSERVATION_SOURCE_DEFINITIONS: readonly ProjectObservationSource[] = [
+  projectObservationSource("claude-code", [".claude/projects", ".claude/transcripts"], "claude", "claude-project-observation@2"),
+  projectObservationSource("codex", [".codex/sessions", ".codex/archived_sessions"], "codex", "codex-project-observation@2"),
+  projectObservationSource("zcode", [".zcode/cli/db/db.sqlite"], "generic", "zcode-project-observation@1", { sqliteTables: ["session"], sqliteColumns: ["directory"] }),
+  projectObservationSource("cursor", [".cursor/projects", "Library/Application Support/Cursor/User/globalStorage/state.vscdb"], "none"),
+  projectObservationSource("grok", [".grok/sessions"], "generic", "grok-project-observation@1", { includeFile: (filePath) => path.basename(filePath) === "chat_history.jsonl" || path.basename(filePath) === ".cwd", includeRecord: (value) => typeof value === "object" && value !== null && ("cwd" in value || (value as Record<string, unknown>).type === "session") }),
+  projectObservationSource("grok-build", [".grok/sessions"], "generic", "grok-build-project-observation@1", { includeFile: (filePath) => path.basename(filePath) === "chat_history.jsonl" || path.basename(filePath) === ".cwd", includeRecord: (value) => typeof value === "object" && value !== null && ("cwd" in value || (value as Record<string, unknown>).type === "session") }),
+  projectObservationSource("pi", [".pi/agent/sessions"], "generic", "pi-project-observation@1", { includeFile: (filePath) => filePath.endsWith(".jsonl"), includeRecord: piSessionRecord }),
+  projectObservationSource("pi-coding-agent", [".pi/agent/sessions"], "generic", "pi-coding-agent-project-observation@1", { includeFile: (filePath) => filePath.endsWith(".jsonl"), includeRecord: piSessionRecord }),
+  projectObservationSource("omp", [".omp/agent/sessions"], "generic", "omp-project-observation@1", { includeFile: (filePath) => filePath.endsWith(".jsonl"), includeRecord: piSessionRecord }),
+  projectObservationSource("workbuddy", [".workbuddy-ai/projects", ".workbuddy/projects", ".workbuddy-ai/app"], "generic", "workbuddy-project-observation@1", { includeFile: (filePath) => path.basename(filePath) === "sessions.json" || filePath.endsWith(".jsonl"), includeRecord: workBuddySessionRecord }),
+  projectObservationSource("codebuddy", [".codebuddy/projects"], "generic", "codebuddy-project-observation@1", { includeFile: (filePath) => filePath.endsWith(".jsonl") && filePath.includes(`${path.sep}projects${path.sep}`), includeRecord: codeBuddySessionRecord }),
+  projectObservationSource("trae", [".trae/sessions"], "none"),
+  projectObservationSource("trae-cn", [".trae-cn/sessions"], "none"),
+  projectObservationSource("trae-cli", ["Library/Caches/trae-cli/sessions"], "generic", "trae-cli-project-observation@1", { includeFile: (filePath) => path.basename(filePath) === "session.json", includeRecord: (value) => typeof value === "object" && value !== null && (value as Record<string, unknown>).metadata !== undefined }),
+  projectObservationSource("kimi-code", [".kimi-code/sessions", ".kimi/sessions"], "generic", "kimi-code-project-observation@1", { includeFile: (filePath) => filePath.endsWith(".jsonl"), includeRecord: piSessionRecord }),
+  projectObservationSource("opencode", [".config/opencode", ".opencode", ".local/share/opencode"], "opencode", "opencode-project-observation@2"),
+  projectObservationSource("minimax-code", [".minimax/v2/sqlite/runtime-state.sqlite", ".minimax-code/v2/sqlite/runtime-state.sqlite", ".mavis/v2/sqlite/runtime-state.sqlite"], "generic", "minimax-code-project-observation@1", { sqliteTables: ["local_runtime_sessions"], sqliteColumns: ["workspace_dir", "project_workspace_dir"] }),
+  projectObservationSource("mcode", [".minimax/v2/sqlite/runtime-state.sqlite", ".minimax-code/v2/sqlite/runtime-state.sqlite", ".mavis/v2/sqlite/runtime-state.sqlite"], "generic", "mcode-project-observation@1", { sqliteTables: ["local_runtime_sessions"], sqliteColumns: ["workspace_dir", "project_workspace_dir"] }),
+  projectObservationSource("mimocode", [".local/share/mimocode/mimocode.db"]),
+  projectObservationSource("hermes-agent", [".hermes"], "none"),
+  projectObservationSource("hermes", [".hermes"], "none"),
+  projectObservationSource("openclaw", [".openclaw/agents", ".openclaw"], "none"),
+  projectObservationSource("github-copilot", [".copilot/session-state", "Library/Application Support/Code/User/globalStorage/github.copilot-chat"], "none"),
+  projectObservationSource("copilot-cli", [".copilot/session-state"], "generic", "copilot-cli-project-observation@1", { includeFile: (filePath) => path.basename(filePath) === "events.jsonl", includeRecord: (value) => typeof value === "object" && value !== null && typeof (value as Record<string, unknown>).type === "string" && String((value as Record<string, unknown>).type).startsWith("session.") }),
+  projectObservationSource("gemini-cli", [".gemini/history", ".gemini/tmp"], "gemini", "gemini-project-observation@2"),
+  projectObservationSource("windsurf", [".codeium/windsurf"], "none"),
+  projectObservationSource("amp", [".local/share/amp/threads"], "none"),
+  projectObservationSource("kiro", [".kiro", "Library/Application Support/Kiro/User/globalStorage/kiro.kiroagent"], "none"),
+  projectObservationSource("roo-code", [".roo", "Library/Application Support/Code/User/globalStorage/rooveterinaryinc.roo-cline"], "generic", "roo-code-project-observation@1", { includeFile: (filePath) => path.basename(filePath) === "history_item.json" || path.basename(filePath) === "_index.json" }),
+  projectObservationSource("cline", [".cline", "Library/Application Support/Code/User/globalStorage/saoudrizwan.claude-dev"], "generic", "cline-project-observation@1", { includeFile: (filePath) => path.basename(filePath) === "taskHistory.json" }),
+  projectObservationSource("deepseek-harness", [".dsh/sessions"]),
+  projectObservationSource("dsh", [".dsh/sessions"]),
+  projectObservationSource("antigravity", [".gemini/antigravity"], "none"),
+  projectObservationSource("junie", [".junie"], "none"),
+  projectObservationSource("mistral-vibe", [".vibe"], "none"),
+  projectObservationSource("openhands", [".openhands"], "none"),
+  projectObservationSource("qoder", [".qoder/projects"], "generic", "qoder-project-observation@1", { includeFile: (filePath) => filePath.endsWith(".jsonl"), includeRecord: qoderSessionRecord }),
+  projectObservationSource("qoder-cn", [".qoder-cn/projects"], "generic", "qoder-cn-project-observation@1", { includeFile: (filePath) => filePath.endsWith(".jsonl"), includeRecord: qoderSessionRecord }),
+  projectObservationSource("qwen-code", [".qwen/tmp"], "generic", "qwen-code-project-observation@1", { includeFile: (filePath) => filePath.includes(`${path.sep}chats${path.sep}`) && filePath.endsWith(".jsonl"), includeRecord: (value) => typeof value === "object" && value !== null && ((value as Record<string, unknown>).type === "user" || (value as Record<string, unknown>).type === "assistant") }),
+  projectObservationSource("zencoder", [".zencoder"], "none"),
+  projectObservationSource("kilo-code", [".kilocode"], "none"),
+  projectObservationSource("kilo", [".local/share/kilo", ".config/kilo"], "generic", "kilo-project-observation@1", { sqliteTables: ["session"], sqliteColumns: ["directory"] }),
+  projectObservationSource("goose", [".config/goose"], "none"),
+  projectObservationSource("alma", ["Library/Application Support/alma/chat_threads.db", ".config/alma/chat_threads.db"], "none"),
+  projectObservationSource("cindy", [".cindy"], "none"),
+  projectObservationSource("codearts-agent", [".codearts-agent"], "generic", "codearts-agent-project-observation@1", { sqliteTables: ["session"], sqliteColumns: ["directory"] }),
+  projectObservationSource("cola", [".cola/sessions"], "generic", "cola-project-observation@1", { includeFile: (filePath) => filePath.endsWith(".jsonl"), includeRecord: piSessionRecord }),
+  projectObservationSource("craft-agent", [".craft-agent/workspaces"], "generic", "craft-agent-project-observation@1", { includeFile: (filePath) => filePath.endsWith(".jsonl"), includeRecord: piSessionRecord }),
+  projectObservationSource("dimagent", [".dimcode/v2/dimcode.sqlite", ".dimcode/v2/rust/dimcode.sqlite", ".dimcode/rust/dimcode.sqlite"], "generic", "dimagent-project-observation@1", { sqliteTables: ["sessions"], sqliteColumns: ["cwd"] }),
+  projectObservationSource("droid", [".factory/sessions"], "none"),
+  projectObservationSource("devin", [".local/share/devin/cli/sessions.db"], "generic", "devin-project-observation@1", { sqliteTables: ["sessions"], sqliteColumns: ["working_directory"] }),
+  projectObservationSource("kiki", [".kiki/sessions"], "generic", "kiki-project-observation@1", { includeFile: (filePath) => filePath.endsWith(".jsonl"), includeRecord: piSessionRecord }),
 ];
+
+export const PROJECT_OBSERVATION_SOURCES = PROJECT_OBSERVATION_SOURCE_DEFINITIONS;
 
 type ProjectObservationCache = {
   schemaVersion: 1;
@@ -76,13 +169,17 @@ type SessionPayload = {
 };
 
 function normalizeProjectPath(inputPath: string | undefined): string | null {
-  if (!inputPath) {
+  const trimmedPath = inputPath?.trim();
+  if (!trimmedPath) {
     return null;
   }
-  const isWindowsPath = /^[A-Za-z]:[\\/]/.test(inputPath) || inputPath.includes("\\");
-  const normalized = (isWindowsPath ? path.win32.normalize(inputPath) : path.normalize(inputPath))
-    .replace(/[\\/]+$/, "");
-  return normalized || null;
+
+  const isWindowsPath = /^[A-Za-z]:[\\/]/.test(trimmedPath) || trimmedPath.includes("\\");
+  const normalized = isWindowsPath
+    ? path.win32.normalize(path.win32.isAbsolute(trimmedPath) ? trimmedPath : path.win32.resolve(trimmedPath))
+    : path.resolve(trimmedPath);
+  const root = isWindowsPath ? path.win32.parse(normalized).root : path.parse(normalized).root;
+  return (normalized === root ? normalized : normalized.replace(/[\\/]+$/, "")) || null;
 }
 
 function basenameMaybe(inputPath: string | undefined): string | null {
@@ -140,7 +237,7 @@ function repositoryUrlToProjectId(repositoryUrl: string): string | null {
 function deriveProjectIdentity(args: {
   repositoryUrl: string | undefined;
   projectPath: string | undefined;
-}): { projectId: string; title: string } | null {
+}): { projectId: string; title: string; projectPath?: string } | null {
   const projectPath = normalizeProjectPath(args.projectPath);
   const repositoryProjectId = args.repositoryUrl
     ? repositoryUrlToProjectId(args.repositoryUrl)
@@ -154,6 +251,7 @@ function deriveProjectIdentity(args: {
   return {
     projectId,
     title: basenameMaybe(projectPath ?? projectId) ?? projectId,
+    ...(projectPath ? { projectPath } : {}),
   };
 }
 
@@ -198,9 +296,7 @@ function collectProjectObservationsFromSessionPayloads(
         projectId: project.projectId,
         title: project.title,
         observedAt,
-        ...(projectPath
-          ? { projectPath }
-          : {}),
+        ...(project.projectPath ? { projectPath: project.projectPath } : {}),
       } satisfies ProjectObservation;
     })
     .filter((observation): observation is ProjectObservation => observation !== null);
@@ -236,6 +332,11 @@ async function collectFilesMatching(
   matcher: (filePath: string) => boolean,
   maxDepth = 4,
 ): Promise<string[]> {
+  const rootStat = await fs.stat(rootDir).catch(() => null);
+  if (rootStat?.isFile()) {
+    return matcher(rootDir) ? [rootDir] : [];
+  }
+
   async function visit(currentDir: string, depth: number): Promise<string[]> {
     if (depth > maxDepth) {
       return [];
@@ -391,7 +492,7 @@ async function collectClaudeObservations(homeDir: string): Promise<ProjectObserv
         projectId: project.projectId,
         title: project.title,
         observedAt,
-        ...(firstCwd ? { projectPath: firstCwd } : {}),
+        ...(project.projectPath ? { projectPath: project.projectPath } : {}),
       });
   }
 
@@ -441,7 +542,7 @@ async function collectGeminiObservations(homeDir: string): Promise<ProjectObserv
       projectId: project.projectId,
       title: project.title,
       observedAt: session.observedAt ?? new Date(0).toISOString(),
-      ...(projectPath ? { projectPath } : {}),
+      ...(project.projectPath ? { projectPath: project.projectPath } : {}),
     });
   }
 
@@ -515,19 +616,40 @@ async function pathExists(filePath: string): Promise<boolean> {
 
 async function collectOpenCodeDatabaseObservations(databasePath: string): Promise<ProjectObservation[]> {
   try {
-    const { stdout } = await execFileAsync("sqlite3", [
+    const { stdout: tablesOutput } = await execFileAsync("sqlite3", [
       "-json",
       databasePath,
-      "SELECT directory FROM session WHERE directory IS NOT NULL AND directory <> '' GROUP BY directory;",
+      "SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('session', 'session_v2');",
     ], { timeout: 5000, maxBuffer: 1024 * 1024 });
-    const rows = JSON.parse(stdout.trim() || "[]") as unknown;
-    if (!Array.isArray(rows)) return [];
+    const tables = JSON.parse(tablesOutput.trim() || "[]") as unknown;
+    if (!Array.isArray(tables)) return [];
+    const tableNames = tables.flatMap((table) => {
+      if (typeof table !== "object" || table === null) return [];
+      const name = (table as Record<string, unknown>).name;
+      return name === "session" || name === "session_v2" ? [name] : [];
+    });
+    if (tableNames.length === 0) return [];
+
+    const rows: unknown[] = [];
+    for (const tableName of tableNames) {
+      const { stdout } = await execFileAsync("sqlite3", [
+      "-json",
+      databasePath,
+        `SELECT directory FROM "${tableName}" WHERE directory IS NOT NULL AND directory <> '' GROUP BY directory;`,
+      ], { timeout: 5000, maxBuffer: 1024 * 1024 });
+      const parsedRows = JSON.parse(stdout.trim() || "[]") as unknown;
+      if (Array.isArray(parsedRows)) rows.push(...parsedRows);
+    }
     const observedAt = (await statMtimeIso(databasePath)) ?? new Date(0).toISOString();
+    const seen = new Set<string>();
     return rows.flatMap((row) => {
       if (typeof row !== "object" || row === null) return [];
       const projectPath = normalizeProjectPath((row as Record<string, unknown>).directory as string | undefined);
       const project = deriveProjectIdentity({ projectPath: projectPath ?? undefined, repositoryUrl: undefined });
       if (!project) return [];
+      const key = `${project.projectId}|${projectPath ?? ""}`;
+      if (seen.has(key)) return [];
+      seen.add(key);
       return [{
         tool: "opencode" as const,
         projectId: project.projectId,
@@ -536,15 +658,264 @@ async function collectOpenCodeDatabaseObservations(databasePath: string): Promis
         ...(projectPath ? { projectPath } : {}),
       }];
     });
-  } catch {
-    return [];
+  } catch (error) {
+    throw error;
   }
 }
 
-export async function collectProjectObservations(
+const PROJECT_PATH_KEYS = new Set([
+  "cwd",
+  "projectPath",
+  "project_path",
+  "workspace_root",
+  "workspaceRoot",
+  "workspacePath",
+  "workspace_path",
+  "working_directory",
+  "workingDirectory",
+  "project_workspace_dir",
+  "workspace_dir",
+  "directory",
+  "workDir",
+  "work_dir",
+  "workspaceDir",
+  "rootPath",
+  "root_path",
+  "projectDir",
+  "project_dir",
+  "workspace",
+  "cwdOnTaskInitialization",
+  "shadowGitConfigWorkTree",
+  "projectRoot",
+  "project_root",
+]);
+
+function projectPathFromUnknown(value: unknown): string | undefined {
+  if (typeof value === "string") {
+    return value.trim() || undefined;
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      const candidate = projectPathFromUnknown(item);
+      if (candidate) return candidate;
+    }
+    return undefined;
+  }
+  if (typeof value !== "object" || value === null) {
+    return undefined;
+  }
+
+  const record = value as Record<string, unknown>;
+  for (const key of PROJECT_PATH_KEYS) {
+    const candidate = projectPathFromUnknown(record[key]);
+    if (candidate) return candidate;
+  }
+  const directories = projectPathFromUnknown(record.directories);
+  if (directories) return directories;
+
+  for (const key of ["context", "metadata", "session", "sessions", "workspace", "project", "path", "message", "payload"]) {
+    const candidate = projectPathFromUnknown(record[key]);
+    if (candidate) return candidate;
+  }
+  return undefined;
+}
+
+function repositoryUrlFromUnknown(value: unknown): string | undefined {
+  if (typeof value !== "object" || value === null) {
+    return undefined;
+  }
+  const record = value as Record<string, unknown>;
+  const git = record.git;
+  if (typeof git === "object" && git !== null && typeof (git as Record<string, unknown>).repository_url === "string") {
+    return (git as Record<string, unknown>).repository_url as string;
+  }
+  for (const key of ["repository_url", "repositoryUrl", "repoUrl", "remoteUrl"]) {
+    if (typeof record[key] === "string") return record[key] as string;
+  }
+  for (const child of Object.values(record)) {
+    const candidate = repositoryUrlFromUnknown(child);
+    if (candidate) return candidate;
+  }
+  return undefined;
+}
+
+function timestampFromUnknown(value: unknown): string | undefined {
+  if (typeof value !== "object" || value === null) {
+    return undefined;
+  }
+  const record = value as Record<string, unknown>;
+  for (const key of ["timestamp", "createdAt", "created_at", "updatedAt", "updated_at", "time_created"]) {
+    const timestamp = toIsoString(record[key]);
+    if (timestamp) return timestamp;
+  }
+  return undefined;
+}
+
+function observationFromSessionValue(
+  tool: string,
+  value: unknown,
+  observedAt: string,
+): ProjectObservation | null {
+  const projectPath = projectPathFromUnknown(value);
+  const project = deriveProjectIdentity({
+    repositoryUrl: repositoryUrlFromUnknown(value),
+    projectPath,
+  });
+  if (!project) return null;
+  return {
+    tool,
+    projectId: project.projectId,
+    title: project.title,
+    observedAt: timestampFromUnknown(value) ?? observedAt,
+    ...(projectPath ? { projectPath: normalizeProjectPath(projectPath) ?? projectPath } : {}),
+  };
+}
+
+async function collectGenericJsonObservations(
+  tool: string,
+  filePath: string,
+  includeRecord?: (value: unknown) => boolean,
+): Promise<ProjectObservation[]> {
+  const content = await readFileSafe(filePath);
+  if (!content) return [];
+  const fallbackTimestamp = (await statMtimeIso(filePath)) ?? new Date(0).toISOString();
+  const observations: ProjectObservation[] = [];
+  const seen = new Set<string>();
+  const add = (value: unknown) => {
+    if (includeRecord && !includeRecord(value)) return;
+    const observation = observationFromSessionValue(tool, value, fallbackTimestamp);
+    if (!observation) return;
+    const key = `${observation.projectId}|${observation.projectPath ?? ""}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    observations.push(observation);
+  };
+
+  if (path.basename(filePath) === ".cwd") {
+    const observation = observationFromSessionValue(tool, { cwd: content.trim() }, fallbackTimestamp);
+    return observation ? [observation] : [];
+  }
+
+  if (filePath.endsWith(".jsonl") || filePath.endsWith(".ndjson")) {
+    for (const line of content.split("\n")) {
+      const trimmed = line.trim();
+      if (!trimmed) continue;
+      try {
+        add(JSON.parse(trimmed));
+      } catch {
+        // Ignore malformed session records.
+      }
+    }
+    return observations;
+  }
+
+  try {
+    add(JSON.parse(content));
+  } catch {
+    return [];
+  }
+  return observations;
+}
+
+function quoteSqlIdentifier(identifier: string): string {
+  return `"${identifier.replaceAll("\"", "\"\"")}"`;
+}
+
+async function collectGenericSqliteObservations(
+  tool: string,
+  databasePath: string,
+  allowedTables?: readonly string[],
+  allowedColumns?: readonly string[],
+): Promise<ProjectObservation[]> {
+  try {
+    const { stdout: tablesOutput } = await execFileAsync("sqlite3", [
+      "-json",
+      databasePath,
+      "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%';",
+    ], { timeout: 5000, maxBuffer: 1024 * 1024 });
+    const tables = JSON.parse(tablesOutput.trim() || "[]") as unknown;
+    if (!Array.isArray(tables)) return [];
+    const observedAt = (await statMtimeIso(databasePath)) ?? new Date(0).toISOString();
+    const observations: ProjectObservation[] = [];
+    const seen = new Set<string>();
+
+    for (const table of tables) {
+      if (typeof table !== "object" || table === null || typeof (table as Record<string, unknown>).name !== "string") continue;
+      const tableName = (table as Record<string, unknown>).name as string;
+      if (allowedTables && !allowedTables.includes(tableName)) continue;
+      const { stdout: columnsOutput } = await execFileAsync("sqlite3", [
+        "-json",
+        databasePath,
+        `PRAGMA table_info(${quoteSqlIdentifier(tableName)});`,
+      ], { timeout: 5000, maxBuffer: 1024 * 1024 });
+      const columns = JSON.parse(columnsOutput.trim() || "[]") as unknown;
+      if (!Array.isArray(columns)) continue;
+      const candidateColumns = columns
+        .flatMap((column) => {
+          if (typeof column !== "object" || column === null) return [];
+          const name = (column as Record<string, unknown>).name;
+          return typeof name === "string"
+            && PROJECT_PATH_KEYS.has(name)
+            && (!allowedColumns || allowedColumns.includes(name))
+            ? [name]
+            : [];
+        });
+
+      for (const columnName of candidateColumns) {
+        const { stdout: rowsOutput } = await execFileAsync("sqlite3", [
+          "-json",
+          databasePath,
+          `SELECT ${quoteSqlIdentifier(columnName)} AS projectPath FROM ${quoteSqlIdentifier(tableName)} WHERE ${quoteSqlIdentifier(columnName)} IS NOT NULL AND CAST(${quoteSqlIdentifier(columnName)} AS TEXT) <> '' GROUP BY ${quoteSqlIdentifier(columnName)};`,
+        ], { timeout: 5000, maxBuffer: 1024 * 1024 });
+        const rows = JSON.parse(rowsOutput.trim() || "[]") as unknown;
+        if (!Array.isArray(rows)) continue;
+        for (const row of rows) {
+          if (typeof row !== "object" || row === null) continue;
+          const projectPath = (row as Record<string, unknown>).projectPath;
+          const observation = observationFromSessionValue(tool, { projectPath }, observedAt);
+          if (!observation) continue;
+          const key = `${observation.projectId}|${observation.projectPath ?? ""}`;
+          if (seen.has(key)) continue;
+          seen.add(key);
+          observations.push(observation);
+        }
+      }
+    }
+    return observations;
+  } catch (error) {
+    throw error;
+  }
+}
+
+async function collectGenericAgentObservations(
+  source: ProjectObservationSource,
+  homeDir: string,
+): Promise<ProjectObservation[]> {
+  const files = (await Promise.all(
+    source.roots(homeDir).map((root) => collectFilesMatching(root, source.includeFile ?? (() => true), 6)),
+  )).flat();
+  const observations: ProjectObservation[] = [];
+  for (const filePath of files) {
+    if (/\.(?:db|sqlite|sqlite3|vscdb)$/i.test(filePath)) {
+      observations.push(...await collectGenericSqliteObservations(
+        source.sourceId,
+        filePath,
+        source.sqliteTables,
+        source.sqliteColumns,
+      ));
+      continue;
+    }
+    if (/\.(?:json|jsonl|ndjson)$/i.test(filePath) || path.basename(filePath) === ".cwd") {
+      observations.push(...await collectGenericJsonObservations(source.sourceId, filePath, source.includeRecord));
+    }
+  }
+  return observations;
+}
+
+export async function collectProjectObservationScan(
   homeDir = os.homedir(),
   cacheRoot?: string,
-): Promise<ProjectObservation[]> {
+): Promise<ProjectObservationScanResult> {
   const cachePath = cacheRoot
     ? path.join(cacheRoot, "project-observations-v1.json")
     : homeDir === os.homedir()
@@ -555,30 +926,106 @@ export async function collectProjectObservations(
   const hasCurrentSessionFiles = signatures
     ? Object.values(signatures).some((signature) => signature.includes("|/"))
     : false;
-  if (cached && signatures && !hasCurrentSessionFiles && Object.values(cached.sources).some((source) => source.observations.length > 0)) {
-    return Object.values(cached.sources).flatMap((source) => source.observations);
-  }
   if (cached && signatures && cacheMatches(cached, signatures)) {
-    return Object.values(cached.sources).flatMap((source) => source.observations);
+    return {
+      observations: Object.values(cached.sources).flatMap((source) => source.observations),
+      status: "complete",
+      sources: PROJECT_OBSERVATION_SOURCES.map((source) => ({
+        sourceId: source.sourceId,
+        status: source.discovery === "none" ? "unsupported" as const : "complete" as const,
+      })),
+    };
+  }
+  if (
+    cached
+    && signatures
+    && !hasCurrentSessionFiles
+    && cacheParserRevisionsMatch(cached)
+    && Object.values(cached.sources).some((source) => source.observations.length > 0)
+  ) {
+    return {
+      observations: Object.values(cached.sources).flatMap((source) => source.observations),
+      status: "partial",
+      sources: PROJECT_OBSERVATION_SOURCES.map((source) => ({
+        sourceId: source.sourceId,
+        status: source.discovery === "none" ? "unsupported" as const : "partial" as const,
+      })),
+    };
   }
 
-  const observations = [
-    ...(await collectClaudeObservations(homeDir)),
-    ...(await collectCodexObservations(homeDir)),
-    ...(await collectGeminiObservations(homeDir)),
-    ...(await collectOpencodeObservations(homeDir)),
-  ];
-  if (cachePath && signatures) {
+  const sourceResults = await Promise.all(PROJECT_OBSERVATION_SOURCES.map(async (source) => {
+    if (source.discovery === "none") {
+      return {
+        observations: [] as ProjectObservation[],
+        status: "unsupported" as const,
+        sourceId: source.sourceId,
+      } satisfies ProjectObservationSourceStatus & { observations: ProjectObservation[] };
+    }
+
+    try {
+      const observations = await (async () => {
+      switch (source.discovery) {
+        case "claude":
+          return collectClaudeObservations(homeDir);
+        case "codex":
+          return collectCodexObservations(homeDir);
+        case "gemini":
+          return collectGeminiObservations(homeDir);
+        case "opencode":
+          return collectOpencodeObservations(homeDir);
+        case "generic":
+          return collectGenericAgentObservations(source, homeDir);
+        case "none":
+          return [];
+      }
+      })();
+      return {
+        observations: await observations,
+        status: "complete" as const,
+        sourceId: source.sourceId,
+      } satisfies ProjectObservationSourceStatus & { observations: ProjectObservation[] };
+    } catch (error) {
+      return {
+        observations: [] as ProjectObservation[],
+        status: "failed" as const,
+        sourceId: source.sourceId,
+        error: error instanceof Error ? error.message : String(error),
+      } satisfies ProjectObservationSourceStatus & { observations: ProjectObservation[] };
+    }
+  }));
+  const observations = sourceResults.flatMap((result) => result.observations);
+  const supportedResults = sourceResults.filter((result) => result.status !== "unsupported");
+  const failedCount = supportedResults.filter((result) => result.status === "failed").length;
+  const status: ProjectObservationScanStatus = supportedResults.length === 0
+    ? "unsupported"
+    : failedCount === 0
+      ? "complete"
+      : failedCount === supportedResults.length
+        ? "failed"
+        : "partial";
+  if (cachePath && signatures && status === "complete") {
     await writeProjectObservationCache(cachePath, observations, signatures);
   }
-  return observations;
+  return {
+    observations,
+    status,
+    sources: sourceResults.map(({ observations: _observations, ...source }) => source),
+  };
+}
+
+export async function collectProjectObservations(
+  homeDir = os.homedir(),
+  cacheRoot?: string,
+): Promise<ProjectObservation[]> {
+  const scan = await collectProjectObservationScan(homeDir, cacheRoot);
+  return scan.observations;
 }
 
 async function projectObservationSourceSignatures(homeDir: string): Promise<Record<string, string>> {
   const signatures: Record<string, string> = {};
   for (const source of PROJECT_OBSERVATION_SOURCES) {
     const files = (await Promise.all(
-      source.roots(homeDir).map((root) => collectFilesMatching(root, () => true)),
+      source.roots(homeDir).map((root) => collectFilesMatching(root, source.includeFile ?? (() => true), 6)),
     )).flat().sort();
     const parts: string[] = [];
     for (const filePath of files) {
@@ -594,6 +1041,12 @@ function cacheMatches(cache: ProjectObservationCache, signatures: Record<string,
   return PROJECT_OBSERVATION_SOURCES.every((source) =>
     cache.sources[source.sourceId]?.parserRevision === source.parserRevision
       && cache.sources[source.sourceId]?.signature === signatures[source.sourceId],
+  );
+}
+
+function cacheParserRevisionsMatch(cache: ProjectObservationCache): boolean {
+  return PROJECT_OBSERVATION_SOURCES.every((source) =>
+    cache.sources[source.sourceId]?.parserRevision === source.parserRevision,
   );
 }
 

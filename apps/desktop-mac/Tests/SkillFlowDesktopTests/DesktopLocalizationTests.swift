@@ -518,6 +518,7 @@ final class DesktopLocalizationTests: XCTestCase {
     func testUpdateActionAndProgressKeysExistInAllSupportedLocales() {
         let requiredKeys = [
             "settings.action.download_update",
+            "settings.action.download_in_background",
             "settings.action.restart_update",
             "settings.action.retry_check",
             "settings.action.retry_download",

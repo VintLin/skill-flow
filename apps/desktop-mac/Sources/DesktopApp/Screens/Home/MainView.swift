@@ -392,6 +392,7 @@ struct MainView: View {
 
     @State private var updateButtonRotation: Double = 0
     @State private var projectScopeRefreshButtonRotation: Double = 0
+    @State private var projectToForget: String?
     @State private var searchFocusResetToken = 0
     @State private var isHomeSidebarVisible = true
     @State private var homeAgentDragFrames: [String: CGRect] = [:]
@@ -602,6 +603,23 @@ struct MainView: View {
                 theme: theme,
                 onClose: { isUpdateDetailPresented = false }
             )
+        }
+        .confirmationDialog(
+            t("project_scope.forget.confirm.title"),
+            isPresented: Binding(
+                get: { projectToForget != nil },
+                set: { if !$0 { projectToForget = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            Button(t("project_scope.forget"), role: .destructive) {
+                guard let projectId = projectToForget else { return }
+                projectToForget = nil
+                Task { await viewModel.forgetProject(projectId) }
+            }
+            Button(t("settings.action.cancel"), role: .cancel) {
+                projectToForget = nil
+            }
         }
         .onAppear {
             focusedSearchField = nil
@@ -1140,23 +1158,65 @@ struct MainView: View {
     @ViewBuilder
     private var applicationUpdateIndicator: some View {
         switch settingsViewModel.updateStatus {
-        case .available, .updateAvailable, .readyToInstall, .failed:
+        case .available, .updateAvailable, .readyToInstall, .failed,
+             .downloading, .downloaded, .verifying, .installing, .restarting:
             Button {
                 isUpdateDetailPresented = true
             } label: {
-                Image(systemName: settingsViewModel.updateStatus == .failed ? "exclamationmark.triangle.fill" : "arrow.down.circle.fill")
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(settingsViewModel.updateStatus == .failed ? .orange : AppTheme.brand(for: accent, in: theme))
-                    .frame(width: Self.toolbarButtonSize, height: Self.toolbarButtonSize)
-                    .contentShape(Rectangle())
+                ZStack(alignment: .bottom) {
+                    if let progressHeight = updateProgressHeight {
+                        Rectangle()
+                            .fill(updateIndicatorColor.opacity(0.18))
+                            .frame(height: progressHeight)
+                    }
+
+                    Image(systemName: updateIndicatorSymbol)
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(updateIndicatorColor)
+                        .frame(width: Self.toolbarButtonSize, height: Self.toolbarButtonSize)
+                        .contentShape(Rectangle())
+                }
             }
             .buttonStyle(.plain)
             .desktopMotionButton(kind: .icon, theme: theme, accent: accent, isEnabled: true)
             .frame(width: Self.toolbarButtonSize, height: Self.toolbarButtonSize)
+            .contentShape(Rectangle())
+            .overlay {
+                RoundedRectangle(cornerRadius: 8)
+                    .stroke(updateIndicatorColor, lineWidth: 1.25)
+            }
+            .accessibilityLabel(t("settings.row.check_updates.title"))
             .help(t("settings.row.check_updates.title"))
         default:
             EmptyView()
         }
+    }
+
+    private var updateIndicatorSymbol: String {
+        switch settingsViewModel.updateStatus {
+        case .available, .updateAvailable, .readyToInstall,
+             .downloading, .downloaded, .verifying, .installing, .restarting:
+            return "arrow.up"
+        case .failed:
+            return "exclamationmark.triangle.fill"
+        case .checking:
+            return "arrow.triangle.2.circlepath"
+        case .idle, .upToDate, .runningNewerBuild, .installerOpened:
+            return "arrow.up"
+        }
+    }
+
+    private var updateIndicatorColor: Color {
+        settingsViewModel.updateStatus == .failed
+            ? .orange
+            : AppTheme.brand(for: .blue, in: theme)
+    }
+
+    private var updateProgressHeight: CGFloat? {
+        guard [.downloading, .downloaded, .verifying].contains(settingsViewModel.updateStatus) else {
+            return nil
+        }
+        return Self.toolbarButtonSize * min(max(settingsViewModel.updateProgress, 0), 1)
     }
 
     private var usageRefreshButton: some View {
@@ -1462,11 +1522,11 @@ struct MainView: View {
                 .frame(width: Self.homeMainHeaderBrandWidth, alignment: .leading)
             homeSearchField(width: searchWidth)
             Spacer(minLength: 0)
+            applicationUpdateIndicator
             importButton
             usageButton
             groupEditorButton
             homeUpdateButton
-            applicationUpdateIndicator
             settingsButton
         }
         .padding(.leading, leadingPadding)
@@ -2199,6 +2259,7 @@ struct MainView: View {
             homeProjectScopeRow(
                 title: t("project_scope.global"),
                 projectPath: nil,
+                pathStatus: nil,
                 count: groupCards.count,
                 isSelected: viewModel.selectedProjectScope == .global
             ) {
@@ -2210,14 +2271,20 @@ struct MainView: View {
             ForEach(projects, id: \.projectId) { item in
                 homeProjectScopeRow(
                     title: item.title,
+                    projectId: item.projectId,
                     projectPath: item.projectPath,
+                    pathStatus: item.pathStatus,
                     count: nil,
-                    isSelected: viewModel.selectedProjectScope == .project(item.projectId)
-                ) {
+                    isSelected: viewModel.selectedProjectScope == .project(item.projectId),
+                    action: {
                     Task {
                         await homeContainer.selectProjectScope(.project(item.projectId))
                     }
-                }
+                    },
+                    onForget: {
+                        projectToForget = item.projectId
+                    }
+                )
             }
         }
     }
@@ -2255,13 +2322,18 @@ struct MainView: View {
 
     private func homeProjectScopeRow(
         title: String,
+        projectId: String? = nil,
         projectPath: String?,
+        pathStatus: String?,
         count: Int?,
         isSelected: Bool,
-        action: @escaping () -> Void
+        action: @escaping () -> Void,
+        onForget: (() -> Void)? = nil
     ) -> some View {
         HStack(alignment: .center, spacing: 8) {
-            Button(action: action) {
+            Button {
+                action()
+            } label: {
                 HStack(alignment: .center, spacing: 8) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(title)
@@ -2276,6 +2348,12 @@ struct MainView: View {
                                 .foregroundStyle(AppTheme.textMuted(for: theme))
                                 .lineLimit(1)
                                 .truncationMode(.middle)
+                        }
+                        if let pathStatus, pathStatus != "usable" {
+                            Text(t("project_scope.unavailable"))
+                                .font(.system(size: 10, weight: .medium))
+                                .foregroundStyle(.orange)
+                                .lineLimit(1)
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -2327,6 +2405,11 @@ struct MainView: View {
                     isSelected ? AppTheme.brand(for: accent, in: theme).opacity(0.28) : Color.clear,
                     lineWidth: 0.5
                 )
+        }
+        .contextMenu {
+            if projectId != nil, let onForget {
+                Button(t("project_scope.forget"), role: .destructive, action: onForget)
+            }
         }
     }
 

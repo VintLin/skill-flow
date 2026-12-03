@@ -136,7 +136,7 @@ final class GroupConfiguration {
                 }
                 let configuration = key.scope == .global
                     ? baseline(for: snapshot)
-                    : (persistedConfigurations[key] ?? baseline(for: snapshot))
+                    : (persistedConfigurations[key] ?? emptyProjectConfiguration())
                 if key.scope == .global {
                     persistedConfigurations.removeValue(forKey: key)
                 }
@@ -198,7 +198,7 @@ final class GroupConfiguration {
         for snapshot in snapshotsBySourceId.values {
             let key = Key(sourceId: snapshot.sourceId, scope: scope)
             guard entries[key] == nil else { continue }
-            let configuration = persistedConfigurations[key] ?? baseline(for: snapshot)
+            let configuration = persistedConfigurations[key] ?? emptyProjectConfiguration()
             entries[key] = Entry(snapshot: snapshot, configuration: configuration, phase: phase(for: snapshot))
             if persistedConfigurations[key] == nil {
                 didInitialize = true
@@ -272,6 +272,19 @@ final class GroupConfiguration {
         persistedConfigurations = persistedConfigurations.filter { $0.key.sourceId != sourceId }
     }
 
+    func forgetProject(_ projectId: String) {
+        entries = entries.filter { key, entry in
+            if key.scope == .project(projectId) {
+                entry.task?.cancel()
+                return false
+            }
+            return true
+        }
+        persistedConfigurations = persistedConfigurations.filter { key, _ in
+            key.scope != .project(projectId)
+        }
+    }
+
     var hasRunningSave: Bool {
         entries.values.contains { $0.task != nil }
     }
@@ -290,7 +303,9 @@ final class GroupConfiguration {
         let key = Key(sourceId: sourceId, scope: scope)
         if let entry = entries[key] { return entry }
         guard let snapshot = snapshotsBySourceId[sourceId] else { return nil }
-        let configuration = persistedConfigurations[key] ?? baseline(for: snapshot)
+        let configuration = key.scope == .global
+            ? (persistedConfigurations[key] ?? baseline(for: snapshot))
+            : (persistedConfigurations[key] ?? emptyProjectConfiguration())
         let entry = Entry(snapshot: snapshot, configuration: configuration, phase: phase(for: snapshot))
         entries[key] = entry
         return entry
@@ -422,6 +437,10 @@ final class GroupConfiguration {
             selectedLeafIds: selectedLeafIds,
             enabledTargets: snapshot.enabledTargets
         ))
+    }
+
+    private func emptyProjectConfiguration() -> Configuration {
+        Configuration(selectedLeafIds: [], enabledTargets: [])
     }
 
     private func phase(for snapshot: SourceSnapshot) -> Phase {

@@ -7,6 +7,7 @@ import type { ProjectObservation } from "@skill-flow/integration";
 import * as integration from "@skill-flow/integration";
 import {
   aggregateRecentProjects,
+  paginateRecentProjects,
   RecentProjectService,
 } from "../services/recent-project-service.js";
 
@@ -17,6 +18,14 @@ describe("recent project service", () => {
     vi.restoreAllMocks();
     tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), "skill-flow-recent-projects-"));
   });
+
+  function completeScan(observations: ProjectObservation[]) {
+    return {
+      observations,
+      status: "complete" as const,
+      sources: [],
+    };
+  }
 
   test("aggregateRecentProjects aggregates by latest activity", () => {
     const observations: ProjectObservation[] = [
@@ -78,6 +87,30 @@ describe("recent project service", () => {
     });
   });
 
+  test("keeps different repositories separate when they reuse a path", () => {
+    const projects = aggregateRecentProjects([
+      {
+        tool: "codex",
+        projectId: "acme/first",
+        title: "shared",
+        observedAt: "2026-08-23T00:00:00.000Z",
+        projectPath: "/work/shared",
+      },
+      {
+        tool: "claude-code",
+        projectId: "acme/second",
+        title: "shared",
+        observedAt: "2026-08-23T00:01:00.000Z",
+        projectPath: "/work/shared",
+      },
+    ]);
+
+    expect(projects.map((project) => project.projectId)).toEqual([
+      "acme/second",
+      "acme/first",
+    ]);
+  });
+
   test("aggregateRecentProjects keeps same-name projects at different paths separate", () => {
     const aggregated = aggregateRecentProjects([
       {
@@ -102,7 +135,7 @@ describe("recent project service", () => {
     ]);
   });
 
-  test("aggregateRecentProjects truncates to ten projects", () => {
+  test("aggregateRecentProjects preserves the complete project list", () => {
     const observations: ProjectObservation[] = Array.from({ length: 12 }, (_, index) => ({
       tool: "codex",
       projectId: `repo-${index}`,
@@ -112,9 +145,42 @@ describe("recent project service", () => {
 
     const aggregated = aggregateRecentProjects(observations);
 
-    expect(aggregated).toHaveLength(10);
+    expect(aggregated).toHaveLength(12);
     expect(aggregated[0]?.projectId).toBe("repo-11");
-    expect(aggregated[9]?.projectId).toBe("repo-2");
+    expect(aggregated[11]?.projectId).toBe("repo-0");
+  });
+
+  test("paginateRecentProjects returns complete pages and metadata", () => {
+    const projects = Array.from({ length: 23 }, (_, index) => ({
+      projectId: `repo-${index}`,
+      title: `repo-${index}`,
+      lastActivityAt: `2026-03-${String(index + 1).padStart(2, "0")}T00:00:00.000Z`,
+    }));
+
+    const firstPage = paginateRecentProjects(projects, 1, 10);
+    const secondPage = paginateRecentProjects(projects, 2, 10);
+    const lastPage = paginateRecentProjects(projects, 9, 10);
+
+    expect(firstPage).toMatchObject({
+      page: 1,
+      pageSize: 10,
+      total: 23,
+      totalPages: 3,
+      hasPreviousPage: false,
+      hasNextPage: true,
+    });
+    expect(firstPage.projects.map((project) => project.projectId)).toEqual(
+      projects.slice(0, 10).map((project) => project.projectId),
+    );
+    expect(secondPage.projects.map((project) => project.projectId)).toEqual(
+      projects.slice(10, 20).map((project) => project.projectId),
+    );
+    expect(lastPage.page).toBe(3);
+    expect(lastPage.projects.map((project) => project.projectId)).toEqual(
+      projects.slice(20).map((project) => project.projectId),
+    );
+    expect(lastPage.hasPreviousPage).toBe(true);
+    expect(lastPage.hasNextPage).toBe(false);
   });
 
   test("aggregateRecentProjects preserves an existing projectPath when a newer observation lacks one", () => {
@@ -148,7 +214,7 @@ describe("recent project service", () => {
     const repoPath = path.join(tempRoot, "repo-a");
     await fs.mkdir(repoPath, { recursive: true });
     const resolvedRepoPath = await fs.realpath(repoPath);
-    vi.spyOn(integration, "collectProjectObservations").mockResolvedValue([
+    vi.spyOn(integration, "collectProjectObservationScan").mockResolvedValue(completeScan([
       {
         tool: "codex",
         projectId: "repo-a",
@@ -169,7 +235,7 @@ describe("recent project service", () => {
         observedAt: "2026-03-03T00:00:00.000Z",
         projectPath: path.join(tempRoot, "missing-repo"),
       },
-    ]);
+    ]));
 
     const projects = await new RecentProjectService().listRecentProjects();
 
@@ -181,7 +247,7 @@ describe("recent project service", () => {
     const validRepoPath = path.join(tempRoot, "repo-a");
     await fs.mkdir(validRepoPath, { recursive: true });
     const resolvedRepoPath = await fs.realpath(validRepoPath);
-    vi.spyOn(integration, "collectProjectObservations").mockResolvedValue([
+    vi.spyOn(integration, "collectProjectObservationScan").mockResolvedValue(completeScan([
       {
         tool: "codex",
         projectId: "repo-a",
@@ -202,7 +268,7 @@ describe("recent project service", () => {
         title: "repo-a",
         observedAt: "2026-03-02T00:00:00.000Z",
       },
-    ]);
+    ]));
 
     const projects = await new RecentProjectService().listRecentProjects();
 
@@ -212,6 +278,25 @@ describe("recent project service", () => {
       lastActivityAt: "2026-03-02T00:00:00.000Z",
       projectPath: resolvedRepoPath,
       tools: ["codex", "gemini-cli"],
+    });
+  });
+
+  test("discoverRecentProjects preserves fallback projects when observation fails", async () => {
+    vi.spyOn(integration, "collectProjectObservationScan").mockRejectedValue(new Error("scan unavailable"));
+    const fallback = [{
+      projectId: "repo-a",
+      title: "Repo A",
+      lastActivityAt: "2026-03-01T00:00:00.000Z",
+      projectPath: path.join(tempRoot, "repo-a"),
+    }];
+
+    const discovery = await new RecentProjectService().discoverRecentProjects(fallback);
+
+    expect(discovery.status).toBe("failed");
+    expect(discovery.projects).toEqual(fallback);
+    expect(discovery.sources[0]).toMatchObject({
+      sourceId: "project-observations",
+      status: "failed",
     });
   });
 
@@ -227,11 +312,88 @@ describe("recent project service", () => {
 
     const service = new RecentProjectService(homeDir, cacheRoot);
     const first = await service.listRecentProjects();
+    await fs.rm(databasePath);
     const second = await service.listRecentProjects();
 
     expect(first).toEqual(expect.arrayContaining([
       expect.objectContaining({ projectPath: resolvedProjectPath }),
     ]));
     expect(second).toEqual(first);
+  });
+
+  test("listRecentProjects aggregates every registered Agent source into one project", async () => {
+    const homeDir = path.join(tempRoot, "all-agents-home");
+    const cacheRoot = path.join(tempRoot, "all-agents-cache");
+    const projectPath = path.join(tempRoot, "all-agents-project");
+    await fs.mkdir(projectPath, { recursive: true });
+
+    for (const source of integration.PROJECT_OBSERVATION_SOURCES) {
+      if (source.discovery !== "generic") {
+        continue;
+      }
+      const root = source.roots(homeDir)[0]!;
+      if (/\.(?:db|sqlite|sqlite3|vscdb)$/i.test(root)) {
+        await fs.mkdir(path.dirname(root), { recursive: true });
+        const table = source.sqliteTables?.[0] ?? "session";
+        const column = source.sqliteColumns?.[0] ?? "directory";
+        execFileSync("sqlite3", [root, `CREATE TABLE IF NOT EXISTS "${table}" ("${column}" TEXT); INSERT INTO "${table}" ("${column}") VALUES ('${projectPath}');`]);
+      } else {
+        const isQwen = source.sourceId === "qwen-code";
+        const fileRoot = isQwen ? path.join(root, "project-hash", "chats") : root;
+        await fs.mkdir(fileRoot, { recursive: true });
+        const fileName = source.sourceId === "grok" || source.sourceId === "grok-build"
+          ? "chat_history.jsonl"
+          : source.sourceId === "trae-cli"
+            ? "session.json"
+            : source.sourceId === "copilot-cli"
+              ? "events.jsonl"
+              : source.sourceId === "roo-code"
+                ? "history_item.json"
+                : source.sourceId === "cline"
+                  ? "taskHistory.json"
+                  : "session.jsonl";
+        const record = source.sourceId === "qwen-code"
+          ? { type: "user", cwd: projectPath }
+          : source.sourceId === "copilot-cli"
+            ? { type: "session.start", context: { cwd: projectPath } }
+            : source.sourceId === "trae-cli"
+              ? { metadata: { cwd: projectPath } }
+              : source.sourceId === "qoder" || source.sourceId === "qoder-cn"
+                ? { type: "workspace-directories", directories: [projectPath] }
+                : { type: "message", cwd: projectPath };
+        await fs.writeFile(
+          path.join(fileRoot, fileName),
+          fileName.endsWith(".json") ? JSON.stringify(record) : `${JSON.stringify(record)}\n`,
+        );
+      }
+    }
+
+    const claudeSession = path.join(homeDir, ".claude", "projects", "session.jsonl");
+    await fs.mkdir(path.dirname(claudeSession), { recursive: true });
+    await fs.writeFile(claudeSession, `${JSON.stringify({ cwd: projectPath, timestamp: "2026-08-23T00:00:00.000Z" })}\n`);
+
+    const codexSession = path.join(homeDir, ".codex", "sessions", "session.jsonl");
+    await fs.mkdir(path.dirname(codexSession), { recursive: true });
+    await fs.writeFile(codexSession, `${JSON.stringify({ type: "session_meta", payload: { cwd: projectPath } })}\n`);
+
+    const geminiMarker = path.join(homeDir, ".gemini", "history", "project", ".project_root");
+    await fs.mkdir(path.dirname(geminiMarker), { recursive: true });
+    await fs.writeFile(geminiMarker, `${projectPath}\n`);
+
+    const opencodeDatabase = path.join(homeDir, ".local", "share", "opencode", "opencode.db");
+    await fs.mkdir(path.dirname(opencodeDatabase), { recursive: true });
+    execFileSync("sqlite3", [opencodeDatabase, `CREATE TABLE session (directory TEXT); INSERT INTO session VALUES ('${projectPath}');`]);
+
+    const service = new RecentProjectService(homeDir, cacheRoot);
+    const projects = await service.listRecentProjects();
+    const refreshedProjects = await service.listRecentProjects();
+    expect(projects).toHaveLength(1);
+    expect(projects[0]?.projectPath).toBe(await fs.realpath(projectPath));
+    expect(refreshedProjects).toEqual(projects);
+    expect(projects[0]?.tools).toEqual(expect.arrayContaining(
+      integration.PROJECT_OBSERVATION_SOURCES
+        .filter((source) => source.discovery !== "none")
+        .map((source) => source.sourceId),
+    ));
   });
 });

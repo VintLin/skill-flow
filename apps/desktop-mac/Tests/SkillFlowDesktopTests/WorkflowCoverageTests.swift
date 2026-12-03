@@ -161,6 +161,27 @@ final class WorkflowCoverageTests: XCTestCase {
         XCTAssertEqual(model.selectedProjectScope, .global)
     }
 
+    func testRecentProjectScopesSurviveDesktopRestartWithTheCompleteList() async throws {
+        let fixture = try TestFixture.install()
+        var state = TestFixture.State.baseline
+        state.recentProjects = (0..<12).map { index in
+            TestFixture.RecentProjectState(
+                projectId: "repo-\(index)",
+                title: "Repo \(index)",
+                lastActivityAt: "2026-04-\(String(format: "%02d", index + 1))T12:00:00.000Z",
+                tools: ["codex"]
+            )
+        }
+        try fixture.reset(state: state)
+
+        let firstLaunch = try await fixture.makeModel()
+        let secondLaunch = try await fixture.makeModel()
+
+        XCTAssertEqual(firstLaunch.recentProjectScopes.count, 12)
+        XCTAssertEqual(secondLaunch.recentProjectScopes.count, 12)
+        XCTAssertEqual(secondLaunch.recentProjectScopes.last?.projectId, "repo-11")
+    }
+
     func testDetailFetchUsesCurrentProjectScope() async throws {
         let fixture = try TestFixture.install()
         try fixture.reset(state: .baselineWithRecentProjects)
@@ -323,6 +344,29 @@ final class WorkflowCoverageTests: XCTestCase {
             requestsAfterUpdate.filter { $0.command == "doctor" }.count,
             requestsBeforeUpdate.filter { $0.command == "doctor" }.count + 1
         )
+    }
+
+    func testUpdateFallbackAppliesRecentProjectsFromRefreshedList() async throws {
+        let fixture = try TestFixture.install()
+        var state = TestFixture.State.baseline
+        state.omitMutationWorkspace = true
+        try fixture.reset(state: state)
+
+        let model = try await fixture.makeModel()
+
+        state.recentProjects = [
+            TestFixture.RecentProjectState(
+                projectId: "repo-after-update",
+                title: "Repo After Update",
+                lastActivityAt: "2026-04-01T12:00:00.000Z",
+                tools: ["codex"]
+            )
+        ]
+        try fixture.reset(state: state)
+
+        await model.updateSource("alpha")
+
+        XCTAssertEqual(model.recentProjectScopes.map(\.projectId), ["repo-after-update"])
     }
 
     func testImportPageLoadsRecommendationsAndPreview() async throws {
