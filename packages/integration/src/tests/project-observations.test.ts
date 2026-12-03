@@ -6,6 +6,7 @@ import { describe, expect, test } from "vitest";
 import { USAGE_AGENTS } from "@skill-flow/domain/types";
 import {
   collectProjectObservations,
+  collectProjectObservationScan,
   collectProjectObservationsFromCodexSessions,
   PROJECT_OBSERVATION_SOURCES,
 } from "../project-observations.js";
@@ -265,6 +266,99 @@ describe("project observations", () => {
     expect(first).toEqual(expect.arrayContaining([expect.objectContaining({ projectPath })]));
     expect(second).toEqual([]);
     await expect(fs.stat(path.join(cacheRoot, "project-observations-v1.json"))).resolves.toBeTruthy();
+  });
+
+  test("scans only appended JSONL bytes after a cached file offset", async () => {
+    const homeDir = await fs.mkdtemp(path.join(os.tmpdir(), "skill-flow-project-incremental-home-"));
+    const cacheRoot = await fs.mkdtemp(path.join(os.tmpdir(), "skill-flow-project-incremental-cache-"));
+    const sessionPath = path.join(homeDir, ".pi", "agent", "sessions", "session.jsonl");
+    await fs.mkdir(path.dirname(sessionPath), { recursive: true });
+    const firstRecord = JSON.stringify({ type: "session", cwd: "/work/project-a", timestamp: "2026-09-03T00:00:00.000Z" });
+    await fs.writeFile(sessionPath, `${firstRecord}\n`);
+
+    const first = await collectProjectObservationScan(homeDir, cacheRoot);
+    const cachePath = path.join(cacheRoot, "project-observations-v1.json");
+    const firstCache = JSON.parse(await fs.readFile(cachePath, "utf8")) as {
+      sources: Record<string, { files: Record<string, { offset: number; observations: unknown[] }> }>;
+    };
+    const firstFile = firstCache.sources.pi?.files[sessionPath];
+    expect(firstFile?.offset).toBe(Buffer.byteLength(`${firstRecord}\n`));
+    expect(first.observations).toEqual(expect.arrayContaining([
+      expect.objectContaining({ projectPath: "/work/project-a" }),
+    ]));
+
+    const secondRecord = JSON.stringify({ type: "session", cwd: "/work/project-b", timestamp: "2026-09-03T00:01:00.000Z" });
+    await fs.appendFile(sessionPath, `${secondRecord}\n`);
+    const second = await collectProjectObservationScan(homeDir, cacheRoot);
+    const secondCache = JSON.parse(await fs.readFile(cachePath, "utf8")) as {
+      sources: Record<string, { files: Record<string, { offset: number; observations: unknown[] }> }>;
+    };
+    const secondFile = secondCache.sources.pi?.files[sessionPath];
+
+    expect(second.observations).toEqual(expect.arrayContaining([
+      expect.objectContaining({ projectPath: "/work/project-a" }),
+      expect.objectContaining({ projectPath: "/work/project-b" }),
+    ]));
+    expect(secondFile?.offset).toBe((await fs.stat(sessionPath)).size);
+    expect(secondFile?.observations).toHaveLength(2);
+  });
+
+  test("applies the byte offset cache to Codex session JSONL", async () => {
+    const homeDir = await fs.mkdtemp(path.join(os.tmpdir(), "skill-flow-codex-incremental-home-"));
+    const cacheRoot = await fs.mkdtemp(path.join(os.tmpdir(), "skill-flow-codex-incremental-cache-"));
+    const sessionPath = path.join(homeDir, ".codex", "sessions", "session.jsonl");
+    await fs.mkdir(path.dirname(sessionPath), { recursive: true });
+    const firstRecord = JSON.stringify({ type: "session_meta", payload: { cwd: "/work/codex-a" } });
+    await fs.writeFile(sessionPath, `${firstRecord}\n`);
+    await collectProjectObservationScan(homeDir, cacheRoot);
+
+    const secondRecord = JSON.stringify({ type: "session_meta", payload: { cwd: "/work/codex-b" } });
+    await fs.appendFile(sessionPath, `${secondRecord}\n`);
+    const result = await collectProjectObservationScan(homeDir, cacheRoot);
+
+    expect(result.observations).toEqual(expect.arrayContaining([
+      expect.objectContaining({ tool: "codex", projectPath: "/work/codex-a" }),
+      expect.objectContaining({ tool: "codex", projectPath: "/work/codex-b" }),
+    ]));
+  });
+
+  test("falls back to a full parse when a JSONL file is truncated", async () => {
+    const homeDir = await fs.mkdtemp(path.join(os.tmpdir(), "skill-flow-project-truncate-home-"));
+    const cacheRoot = await fs.mkdtemp(path.join(os.tmpdir(), "skill-flow-project-truncate-cache-"));
+    const sessionPath = path.join(homeDir, ".pi", "agent", "sessions", "session.jsonl");
+    await fs.mkdir(path.dirname(sessionPath), { recursive: true });
+    const firstRecord = JSON.stringify({ type: "session", cwd: "/work/project-a" });
+    const secondRecord = JSON.stringify({ type: "session", cwd: "/work/project-b" });
+    await fs.writeFile(sessionPath, `${firstRecord}\n${secondRecord}\n`);
+    await collectProjectObservationScan(homeDir, cacheRoot);
+
+    await fs.writeFile(sessionPath, `${firstRecord}\n`);
+    const result = await collectProjectObservationScan(homeDir, cacheRoot);
+
+    expect(result.observations).toHaveLength(2);
+    expect(result.observations).toEqual(expect.arrayContaining([
+      expect.objectContaining({ projectPath: "/work/project-a", tool: "pi" }),
+      expect.objectContaining({ projectPath: "/work/project-a", tool: "pi-coding-agent" }),
+    ]));
+  });
+
+  test("rebuilds the file cache after cache corruption", async () => {
+    const homeDir = await fs.mkdtemp(path.join(os.tmpdir(), "skill-flow-project-corrupt-cache-home-"));
+    const cacheRoot = await fs.mkdtemp(path.join(os.tmpdir(), "skill-flow-project-corrupt-cache-state-"));
+    const sessionPath = path.join(homeDir, ".pi", "agent", "sessions", "session.jsonl");
+    await fs.mkdir(path.dirname(sessionPath), { recursive: true });
+    await fs.writeFile(sessionPath, `${JSON.stringify({ type: "session", cwd: "/work/project-a" })}\n`);
+    await collectProjectObservationScan(homeDir, cacheRoot);
+    const cachePath = path.join(cacheRoot, "project-observations-v1.json");
+    await fs.writeFile(cachePath, "{broken cache\n");
+
+    const result = await collectProjectObservationScan(homeDir, cacheRoot);
+    const repaired = JSON.parse(await fs.readFile(cachePath, "utf8")) as { schemaVersion: number };
+
+    expect(result.observations).toEqual(expect.arrayContaining([
+      expect.objectContaining({ projectPath: "/work/project-a" }),
+    ]));
+    expect(repaired.schemaVersion).toBe(2);
   });
 
   test("invalidates a cached source when its parser revision changes", async () => {

@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import type { Dirent, Stats } from "node:fs";
+import crypto from "node:crypto";
 import { execFile } from "node:child_process";
 import os from "node:os";
 import path from "node:path";
@@ -149,12 +150,23 @@ const PROJECT_OBSERVATION_SOURCE_DEFINITIONS: readonly ProjectObservationSource[
 
 export const PROJECT_OBSERVATION_SOURCES = PROJECT_OBSERVATION_SOURCE_DEFINITIONS;
 
+type ProjectObservationFileCache = {
+  size: number;
+  mtimeMs: number;
+  ino?: number;
+  prefixHash: string;
+  offset: number;
+  remainder: string;
+  observations: ProjectObservation[];
+};
+
 type ProjectObservationCache = {
-  schemaVersion: 1;
+  schemaVersion: 2;
   sources: Record<string, {
     parserRevision: string;
     signature: string;
     observations: ProjectObservation[];
+    files: Record<string, ProjectObservationFileCache>;
   }>;
 };
 
@@ -463,23 +475,48 @@ async function readSessionPayloadFromJsonl(filePath: string): Promise<{
   return null;
 }
 
-async function collectCodexObservations(homeDir: string): Promise<ProjectObservation[]> {
+function parseCodexJsonlObservations(content: string, fallbackTimestamp: string): ProjectObservation[] {
+  const sessions: Array<{ payload?: SessionPayload; observedAt?: string }> = [];
+  for (const line of content.split("\n")) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    try {
+      const parsed = JSON.parse(trimmed) as { type?: string; payload?: unknown };
+      if (parsed.type === "session_meta" && parsed.payload && typeof parsed.payload === "object") {
+        sessions.push({ payload: parsed.payload as SessionPayload, observedAt: fallbackTimestamp });
+      }
+    } catch {
+      // Ignore malformed lines.
+    }
+  }
+  return collectProjectObservationsFromSessionPayloads(sessions, "codex");
+}
+
+async function collectCodexObservations(
+  homeDir: string,
+  cachedFiles: Record<string, ProjectObservationFileCache> = {},
+): Promise<{ observations: ProjectObservation[]; files: Record<string, ProjectObservationFileCache> }> {
   const roots = [
     path.join(homeDir, ".codex", "sessions"),
     path.join(homeDir, ".codex", "archived_sessions"),
   ];
   const jsonlFiles = (await Promise.all(roots.map((root) => collectFilesMatching(root, (filePath) => filePath.endsWith(".jsonl"))))).flat();
 
-  const sessions: Array<{ payload?: SessionPayload; observedAt?: string }> = [];
+  const observations: ProjectObservation[] = [];
+  const files: Record<string, ProjectObservationFileCache> = {};
   for (const fileName of jsonlFiles) {
-    const session = await readSessionPayloadFromJsonl(fileName);
-    if (!session?.payload) {
-      continue;
-    }
-    sessions.push(session);
+    const fileCache = await collectIncrementalJsonlObservations(
+      "codex",
+      fileName,
+      undefined,
+      cachedFiles[fileName],
+      parseCodexJsonlObservations,
+    );
+    files[fileName] = fileCache;
+    observations.push(...fileCache.observations);
   }
 
-  return collectProjectObservationsFromSessionPayloads(sessions, "codex");
+  return { observations, files };
 }
 
 type ClaudeLogLine = {
@@ -818,6 +855,16 @@ async function collectGenericJsonObservations(
   const content = await readFileSafe(filePath);
   if (!content) return [];
   const fallbackTimestamp = (await statMtimeIso(filePath)) ?? new Date(0).toISOString();
+  return parseGenericJsonObservations(tool, filePath, content, fallbackTimestamp, includeRecord);
+}
+
+function parseGenericJsonObservations(
+  tool: string,
+  filePath: string,
+  content: string,
+  fallbackTimestamp: string,
+  includeRecord?: (value: unknown) => boolean,
+): ProjectObservation[] {
   const observations: ProjectObservation[] = [];
   const seen = new Set<string>();
   const add = (value: unknown) => {
@@ -854,6 +901,71 @@ async function collectGenericJsonObservations(
     return [];
   }
   return observations;
+}
+
+function observationCachePrefixHash(buffer: Buffer): string {
+  return crypto.createHash("sha1").update(buffer).digest("hex");
+}
+
+async function readFileBytes(filePath: string, offset: number, length: number): Promise<Buffer> {
+  if (length <= 0) return Buffer.alloc(0);
+  const handle = await fs.open(filePath, "r");
+  try {
+    const buffer = Buffer.alloc(length);
+    const { bytesRead } = await handle.read(buffer, 0, length, offset);
+    return buffer.subarray(0, bytesRead);
+  } finally {
+    await handle.close();
+  }
+}
+
+async function readFilePrefix(filePath: string, length: number): Promise<Buffer> {
+  return readFileBytes(filePath, 0, length);
+}
+
+async function collectIncrementalJsonlObservations(
+  tool: string,
+  filePath: string,
+  includeRecord: ((value: unknown) => boolean) | undefined,
+  previous: ProjectObservationFileCache | undefined,
+  parseContent: (content: string, fallbackTimestamp: string) => ProjectObservation[] = (content, fallbackTimestamp) =>
+    parseGenericJsonObservations(tool, filePath, content, fallbackTimestamp, includeRecord),
+): Promise<ProjectObservationFileCache> {
+  const stat = await fs.stat(filePath);
+  const prefix = await readFilePrefix(filePath, Math.min(stat.size, 4096));
+  const prefixHash = observationCachePrefixHash(prefix);
+  const sameFile = previous
+    && previous.ino === stat.ino
+    && previous.size <= stat.size
+    && previous.prefixHash === prefixHash;
+
+  if (sameFile && previous.size === stat.size && previous.mtimeMs === stat.mtimeMs) {
+    return previous;
+  }
+
+  const offset = sameFile ? previous.offset : 0;
+  const priorRemainder = sameFile ? previous.remainder : "";
+  const chunk = await readFileBytes(filePath, offset, stat.size - offset);
+  const combined = priorRemainder + chunk.toString("utf8");
+  const lastNewline = combined.lastIndexOf("\n");
+  const completeText = lastNewline >= 0 ? combined.slice(0, lastNewline) : "";
+  const remainder = lastNewline >= 0 ? combined.slice(lastNewline + 1) : combined;
+  const addedObservations = completeText
+    ? parseContent(`${completeText}\n`, (await statMtimeIso(filePath)) ?? new Date(0).toISOString())
+    : [];
+  const observations = sameFile
+    ? [...previous.observations, ...addedObservations]
+    : addedObservations;
+
+  return {
+    size: stat.size,
+    mtimeMs: stat.mtimeMs,
+    ...(typeof stat.ino === "number" ? { ino: stat.ino } : {}),
+    prefixHash,
+    offset: stat.size - Buffer.byteLength(remainder),
+    remainder,
+    observations,
+  };
 }
 
 function quoteSqlIdentifier(identifier: string): string {
@@ -929,11 +1041,16 @@ async function collectGenericSqliteObservations(
 async function collectGenericAgentObservations(
   source: ProjectObservationSource,
   homeDir: string,
-): Promise<ProjectObservation[]> {
+  cachedFiles: Record<string, ProjectObservationFileCache> = {},
+): Promise<{
+  observations: ProjectObservation[];
+  files: Record<string, ProjectObservationFileCache>;
+}> {
   const files = (await Promise.all(
     source.roots(homeDir).map((root) => collectFilesMatching(root, source.includeFile ?? (() => true), 6)),
   )).flat();
   const observations: ProjectObservation[] = [];
+  const filesCache: Record<string, ProjectObservationFileCache> = {};
   for (const filePath of files) {
     if (/\.(?:db|sqlite|sqlite3|vscdb)$/i.test(filePath)) {
       observations.push(...await collectGenericSqliteObservations(
@@ -944,11 +1061,22 @@ async function collectGenericAgentObservations(
       ));
       continue;
     }
-    if (/\.(?:json|jsonl|ndjson)$/i.test(filePath) || path.basename(filePath) === ".cwd") {
+    if (/\.(?:jsonl|ndjson)$/i.test(filePath)) {
+      const fileCache = await collectIncrementalJsonlObservations(
+        source.sourceId,
+        filePath,
+        source.includeRecord,
+        cachedFiles[filePath],
+      );
+      filesCache[filePath] = fileCache;
+      observations.push(...fileCache.observations);
+      continue;
+    }
+    if (/\.json$/i.test(filePath) || path.basename(filePath) === ".cwd") {
       observations.push(...await collectGenericJsonObservations(source.sourceId, filePath, source.includeRecord));
     }
   }
-  return observations;
+  return { observations, files: filesCache };
 }
 
 export async function collectProjectObservationScan(
@@ -976,40 +1104,50 @@ export async function collectProjectObservationScan(
     if (source.discovery === "none") {
       return {
         observations: [] as ProjectObservation[],
+        files: {} as Record<string, ProjectObservationFileCache>,
         status: "unsupported" as const,
         sourceId: source.sourceId,
-      } satisfies ProjectObservationSourceStatus & { observations: ProjectObservation[] };
+      } satisfies ProjectObservationSourceStatus & { observations: ProjectObservation[]; files: Record<string, ProjectObservationFileCache> };
     }
 
     try {
-      const observations = await (async () => {
+      const result = await (async () => {
       switch (source.discovery) {
         case "claude":
-          return collectClaudeObservations(homeDir);
+          return { observations: await collectClaudeObservations(homeDir), files: {} };
         case "codex":
-          return collectCodexObservations(homeDir);
+          return collectCodexObservations(
+            homeDir,
+            cached?.sources[source.sourceId]?.files,
+          );
         case "gemini":
-          return collectGeminiObservations(homeDir);
+          return { observations: await collectGeminiObservations(homeDir), files: {} };
         case "opencode":
-          return collectOpencodeObservations(homeDir);
+          return { observations: await collectOpencodeObservations(homeDir), files: {} };
         case "generic":
-          return collectGenericAgentObservations(source, homeDir);
+          return collectGenericAgentObservations(
+            source,
+            homeDir,
+            cached?.sources[source.sourceId]?.files,
+          );
         case "none":
-          return [];
+          return { observations: [], files: {} };
       }
       })();
       return {
-        observations: await observations,
+        observations: result.observations,
+        files: result.files,
         status: "complete" as const,
         sourceId: source.sourceId,
-      } satisfies ProjectObservationSourceStatus & { observations: ProjectObservation[] };
+      } satisfies ProjectObservationSourceStatus & { observations: ProjectObservation[]; files: Record<string, ProjectObservationFileCache> };
     } catch (error) {
       return {
         observations: [] as ProjectObservation[],
+        files: {} as Record<string, ProjectObservationFileCache>,
         status: "failed" as const,
         sourceId: source.sourceId,
         error: error instanceof Error ? error.message : String(error),
-      } satisfies ProjectObservationSourceStatus & { observations: ProjectObservation[] };
+      } satisfies ProjectObservationSourceStatus & { observations: ProjectObservation[]; files: Record<string, ProjectObservationFileCache> };
     }
   }));
   const observations = sourceResults.flatMap((result) => result.observations);
@@ -1023,12 +1161,12 @@ export async function collectProjectObservationScan(
         ? "failed"
         : "partial";
   if (cachePath && signatures && status === "complete") {
-    await writeProjectObservationCache(cachePath, observations, signatures);
+    await writeProjectObservationCache(cachePath, sourceResults, signatures);
   }
   return {
     observations,
     status,
-    sources: sourceResults.map(({ observations: _observations, ...source }) => source),
+    sources: sourceResults.map(({ observations: _observations, files: _files, ...source }) => source),
   };
 }
 
@@ -1066,7 +1204,10 @@ function cacheMatches(cache: ProjectObservationCache, signatures: Record<string,
 async function readProjectObservationCache(filePath: string): Promise<ProjectObservationCache | null> {
   try {
     const parsed = JSON.parse(await fs.readFile(filePath, "utf8")) as ProjectObservationCache;
-    if (parsed.schemaVersion !== 1 || !parsed.sources) return null;
+    if (parsed.schemaVersion !== 2 || !parsed.sources) return null;
+    if (PROJECT_OBSERVATION_SOURCES.some((source) => !parsed.sources[source.sourceId]?.files)) {
+      return null;
+    }
     return parsed;
   } catch {
     return null;
@@ -1075,22 +1216,24 @@ async function readProjectObservationCache(filePath: string): Promise<ProjectObs
 
 async function writeProjectObservationCache(
   filePath: string,
-  observations: ProjectObservation[],
+  sourceResults: Array<{
+    sourceId: string;
+    observations: ProjectObservation[];
+    files: Record<string, ProjectObservationFileCache>;
+  }>,
   signatures: Record<string, string>,
 ): Promise<void> {
-  const bySource = new Map<ProjectObservation["tool"], ProjectObservation[]>();
-  for (const observation of observations) {
-    bySource.set(observation.tool, [...(bySource.get(observation.tool) ?? []), observation]);
-  }
+  const bySource = new Map(sourceResults.map((result) => [result.sourceId, result]));
   const sources = Object.fromEntries(PROJECT_OBSERVATION_SOURCES.map((source) => [source.sourceId, {
     parserRevision: source.parserRevision,
     signature: signatures[source.sourceId] ?? "",
-    observations: bySource.get(source.sourceId) ?? [],
+    observations: bySource.get(source.sourceId)?.observations ?? [],
+    files: bySource.get(source.sourceId)?.files ?? {},
   }]));
   await fs.mkdir(path.dirname(filePath), { recursive: true });
   const tempPath = `${filePath}.${process.pid}.tmp`;
   try {
-    await fs.writeFile(tempPath, `${JSON.stringify({ schemaVersion: 1, sources })}\n`, "utf8");
+    await fs.writeFile(tempPath, `${JSON.stringify({ schemaVersion: 2, sources })}\n`, "utf8");
     await fs.rename(tempPath, filePath);
   } catch {
     await fs.rm(tempPath, { force: true }).catch(() => undefined);
