@@ -14,6 +14,7 @@
 "project_scope.global" = "Global";
 "project_scope.project" = "Project";
 "project_scope.unavailable" = "Project unavailable";
+"project_scope.unavailable_section" = "Unavailable Projects";
 "project_scope.forget" = "Forget Project";
 "project_scope.forget.confirm.title" = "Forget this project?";
 "home.sidebar.status" = "Status";

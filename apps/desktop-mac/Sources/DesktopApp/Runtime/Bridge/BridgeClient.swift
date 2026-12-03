@@ -539,17 +539,21 @@ final class BridgeClient: @unchecked Sendable {
         }
     }
 
-    func apply(sourceId: String, scope: ProjectScopeSelection = .global, selectedLeafIds: [String], enabledTargets: [String]) async throws -> BridgeResponse {
+    func apply(sourceId: String, scope: ProjectScopeSelection = .global, selectedLeafIds: [String], enabledTargets: [String], expectedUpdatedAt: String? = nil) async throws -> BridgeResponse {
         try await mutationCoordinator.runMutation {
-            try await self.send(
+            var draftPayload: [String: Any] = [
+                "selectedLeafIds": selectedLeafIds,
+                "enabledTargets": enabledTargets,
+            ]
+            if let expectedUpdatedAt {
+                draftPayload["expectedUpdatedAt"] = expectedUpdatedAt
+            }
+            return try await self.send(
                 command: .apply,
                 payload: [
                     "sourceId": AnyCodable(sourceId),
                     "scope": AnyCodable(scope.bridgePayload),
-                    "draft": AnyCodable([
-                        "selectedLeafIds": selectedLeafIds,
-                        "enabledTargets": enabledTargets,
-                    ]),
+                    "draft": AnyCodable(draftPayload),
                 ]
             )
         }

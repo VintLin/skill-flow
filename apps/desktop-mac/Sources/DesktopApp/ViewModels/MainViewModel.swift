@@ -1155,10 +1155,7 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
         guard case .project(let projectId) = currentProjectScope() else {
             return true
         }
-        guard let pathStatus = recentProjectScopes.first(where: { $0.projectId == projectId })?.pathStatus else {
-            return true
-        }
-        return pathStatus == "usable"
+        return recentProjectScopes.first(where: { $0.projectId == projectId })?.isAvailable ?? true
     }
 
     private func presentGroupConfigurationOutcome(sourceId: String, scope: ProjectScopeSelection) {

@@ -120,6 +120,9 @@ final class DesktopLocalizationTests: XCTestCase {
         XCTAssertEqual(L10n.string("project_scope.global", locale: Locale(identifier: "en")), "Global")
         XCTAssertEqual(L10n.string("project_scope.global", locale: Locale(identifier: "zh-Hans")), "全局")
         XCTAssertEqual(L10n.string("project_scope.global", locale: Locale(identifier: "ja")), "グローバル")
+        XCTAssertEqual(L10n.string("project_scope.unavailable_section", locale: Locale(identifier: "en")), "Unavailable Projects")
+        XCTAssertEqual(L10n.string("project_scope.unavailable_section", locale: Locale(identifier: "zh-Hans")), "不可用项目")
+        XCTAssertEqual(L10n.string("project_scope.unavailable_section", locale: Locale(identifier: "ja")), "利用できないプロジェクト")
     }
 
     func testL10nFallsBackToEnglishBundleWhenKeyMissingInSelectedLocale() {

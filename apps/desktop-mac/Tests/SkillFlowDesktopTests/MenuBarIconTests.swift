@@ -376,6 +376,17 @@ final class MenuBarIconTests: XCTestCase {
         )
     }
 
+    func testUnselectedProjectPillUsesNeutralScopePillBackground() {
+        assertColorsEqual(
+            MainView.projectScopePillBackground(isSelected: false, accent: .green, theme: .light),
+            AppTheme.scopePillBackground(isSelected: false, for: .light)
+        )
+        assertColorsEqual(
+            MainView.projectScopePillBackground(isSelected: false, accent: .green, theme: .dark),
+            AppTheme.scopePillBackground(isSelected: false, for: .dark)
+        )
+    }
+
     func testSelectedProjectPillTransparencyLabelMatchesThemeOpacity() {
         XCTAssertEqual(MainView.projectScopePillOpacityLabel(isSelected: true, theme: .light), "alpha 18%")
         XCTAssertEqual(MainView.projectScopePillOpacityLabel(isSelected: true, theme: .dark), "alpha 28%")

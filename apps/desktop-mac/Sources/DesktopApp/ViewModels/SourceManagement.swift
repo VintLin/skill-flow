@@ -414,7 +414,8 @@ final class SourceManagement {
                     let enabledTargets = normalizedTargets(draftObject["enabledTargets"] as? [String] ?? [])
                     projectConfigurations[projectId, default: [:]][sourceId] = GroupConfiguration.Configuration(
                         selectedLeafIds: selectedLeafIds,
-                        enabledTargets: enabledTargets
+                        enabledTargets: enabledTargets,
+                        expectedUpdatedAt: draftObject["expectedUpdatedAt"] as? String
                     )
                 }
             }

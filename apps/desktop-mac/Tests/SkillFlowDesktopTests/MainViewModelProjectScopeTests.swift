@@ -417,6 +417,103 @@ final class MainViewModelProjectScopeTests: XCTestCase {
 
         XCTAssertEqual(state.settings.recentProjectScopes.first?.pathStatus, "missing")
         XCTAssertEqual(model.recentProjectScopes.first?.pathStatus, "missing")
+        XCTAssertEqual(model.recentProjectScopes.first?.isAvailable, false)
+    }
+
+    func testPartitionProjectScopesSeparatesAvailableAndUnavailablePreservingOrder() {
+        let items: [RecentProjectScopeItem] = [
+            RecentProjectScopeItem(
+                projectId: "repo-usable-1",
+                title: "Usable 1",
+                lastActivityAt: "2026-04-04T12:00:00.000Z",
+                projectPath: "/Users/test/src/usable-1",
+                tools: ["codex"],
+                pathStatus: "usable"
+            ),
+            RecentProjectScopeItem(
+                projectId: "repo-missing",
+                title: "Missing",
+                lastActivityAt: "2026-04-03T12:00:00.000Z",
+                projectPath: "/Users/test/src/missing",
+                tools: ["codex"],
+                pathStatus: "missing"
+            ),
+            RecentProjectScopeItem(
+                projectId: "repo-default",
+                title: "Default Nil Status",
+                lastActivityAt: "2026-04-02T12:00:00.000Z",
+                projectPath: "/Users/test/src/default",
+                tools: ["claude-code"],
+                pathStatus: nil
+            ),
+            RecentProjectScopeItem(
+                projectId: "repo-stale",
+                title: "Stale",
+                lastActivityAt: "2026-04-01T12:00:00.000Z",
+                projectPath: "/Users/test/src/stale",
+                tools: ["codex"],
+                pathStatus: "stale"
+            ),
+            RecentProjectScopeItem(
+                projectId: "repo-unknown",
+                title: "Unknown",
+                lastActivityAt: "2026-03-31T12:00:00.000Z",
+                projectPath: nil,
+                tools: ["codex"],
+                pathStatus: "unknown"
+            ),
+        ]
+
+        let partitions = HomeScreenContainer.partitionProjectScopes(items)
+
+        XCTAssertEqual(partitions.available.map(\.projectId), ["repo-usable-1", "repo-default"])
+        XCTAssertEqual(partitions.unavailable.map(\.projectId), ["repo-missing", "repo-stale", "repo-unknown"])
+    }
+
+    func testUnavailableProjectsSectionDefaultsCollapsedAndToggles() {
+        let appState = DesktopAppState()
+        let model = MainViewModel(bridgeClient: BridgeClient())
+        model.bindRouteState(appState)
+        let userDefaults = UserDefaults(suiteName: "ProjectScopeToggleTests.\(UUID().uuidString)")!
+        let settingsViewModel = SettingsViewModel(
+            state: appState,
+            store: DesktopSettingsStore(userDefaults: userDefaults),
+            commandFacade: nil
+        )
+        let groupTagController = GroupTagController(
+            state: appState,
+            store: DesktopGroupTagStore(userDefaults: userDefaults),
+            recommendationsProvider: { [] },
+            sourceCanonicalRepo: { _ in nil },
+            sourceLocator: { _ in nil },
+            randomAccent: { .blue }
+        )
+        let importContainer = ImportScreenContainer(
+            state: appState,
+            mainViewModel: model,
+            recommendationsProvider: { [] }
+        )
+        let detailContainer = DetailScreenContainer(
+            state: appState,
+            groupTagController: groupTagController,
+            detailSnapshot: { [weak model] sourceId in model?.detailSnapshot(for: sourceId) }
+        )
+        let container = HomeScreenContainer(
+            state: appState,
+            mainViewModel: model,
+            groupTagController: groupTagController,
+            settingsViewModel: settingsViewModel,
+            importContainer: importContainer,
+            detailContainer: detailContainer
+        )
+
+        XCTAssertFalse(container.isUnavailableProjectsExpanded())
+
+        container.toggleUnavailableProjectsExpanded()
+        XCTAssertTrue(container.isUnavailableProjectsExpanded())
+
+        container.toggleUnavailableProjectsExpanded()
+        XCTAssertFalse(container.isUnavailableProjectsExpanded())
     }
 
     func testProjectScopeStateKeepsLocalProjectSelectionWhenRefreshReturnsOlderGlobalScope() {
@@ -845,7 +942,7 @@ private final class ProjectScopeCommandStub: DesktopCommandTransporting {
         BridgeResponse.success(command: .saveSettings, payload: [:])
     }
 
-    func apply(sourceId: String, scope: ProjectScopeSelection, selectedLeafIds: [String], enabledTargets: [String]) async throws -> BridgeResponse {
+    func apply(sourceId: String, scope: ProjectScopeSelection, selectedLeafIds: [String], enabledTargets: [String], expectedUpdatedAt: String?) async throws -> BridgeResponse {
         recordedScopes.append(scope)
         if let applyError {
             throw applyError

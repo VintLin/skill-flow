@@ -14,6 +14,7 @@
 "project_scope.global" = "全局";
 "project_scope.project" = "项目";
 "project_scope.unavailable" = "项目不可用";
+"project_scope.unavailable_section" = "不可用项目";
 "project_scope.forget" = "清除项目";
 "project_scope.forget.confirm.title" = "清除这个项目？";
 "home.sidebar.status" = "状态";

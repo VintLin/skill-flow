@@ -11,7 +11,7 @@ protocol DesktopSourceMutationCommanding: DesktopSourceApplying {
 }
 
 protocol DesktopSourceApplying: Sendable {
-    func apply(sourceId: String, scope: ProjectScopeSelection, selectedLeafIds: [String], enabledTargets: [String]) async throws -> BridgeResponse
+    func apply(sourceId: String, scope: ProjectScopeSelection, selectedLeafIds: [String], enabledTargets: [String], expectedUpdatedAt: String?) async throws -> BridgeResponse
 }
 
 protocol DesktopProjectCommanding: Sendable {
@@ -51,7 +51,7 @@ extension DesktopSourceMutationCommanding {
 }
 
 extension DesktopSourceApplying {
-    func apply(sourceId: String, scope: ProjectScopeSelection, selectedLeafIds: [String], enabledTargets: [String]) async throws -> BridgeResponse {
+    func apply(sourceId: String, scope: ProjectScopeSelection, selectedLeafIds: [String], enabledTargets: [String], expectedUpdatedAt: String?) async throws -> BridgeResponse {
         throw BridgeClientError.invalidResponse
     }
 }

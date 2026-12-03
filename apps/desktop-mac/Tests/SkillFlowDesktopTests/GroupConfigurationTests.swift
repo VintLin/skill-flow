@@ -1,4 +1,5 @@
 import XCTest
+import Observation
 
 @testable import SkillFlowDesktop
 
@@ -248,6 +249,86 @@ final class GroupConfigurationTests: XCTestCase {
         )
     }
 
+    func testSequentialAndQueuedProjectEditsAdvanceExpectedUpdatedAtRevision() async {
+        let command = RecordingGroupConfigurationCommand()
+        await command.setResponseRevisions(["2026-04-01T00:00:02.000Z", "2026-04-01T00:00:03.000Z", "2026-04-01T00:00:04.000Z"])
+        let module = GroupConfiguration(commandFacade: command)
+        module.applySnapshots([makeSnapshot()])
+        module.applyPersistedConfigurations(
+            global: [:],
+            projects: [
+                "repo-a": [
+                    "alpha": .init(
+                        selectedLeafIds: ["alpha-a"],
+                        enabledTargets: ["codex"],
+                        expectedUpdatedAt: "2026-04-01T00:00:01.000Z"
+                    )
+                ]
+            ]
+        )
+
+        await command.pauseNextApply()
+        module.edit(
+            sourceId: "alpha",
+            scope: .project("repo-a"),
+            intent: .setSkill(identifier: "alpha-b", enabled: true)
+        )
+        await waitUntil { await command.calls().count == 1 }
+
+        // Queued edit while first save is still in flight must receive the new revision returned by save #1.
+        module.edit(
+            sourceId: "alpha",
+            scope: .project("repo-a"),
+            intent: .setTarget(identifier: "cursor", enabled: true)
+        )
+        await command.releaseApply()
+        await module.waitForSettled(sourceId: "alpha", scope: .project("repo-a"))
+
+        // Subsequent .replace edit must also carry forward the revision returned by save #2.
+        module.edit(
+            sourceId: "alpha",
+            scope: .project("repo-a"),
+            intent: .replace(.init(selectedLeafIds: ["alpha-a"], enabledTargets: ["codex"]))
+        )
+        await module.waitForSettled(sourceId: "alpha", scope: .project("repo-a"))
+
+        let calls = await command.calls()
+        XCTAssertEqual(calls.count, 3)
+        XCTAssertEqual(calls[0].expectedUpdatedAt, "2026-04-01T00:00:01.000Z")
+        XCTAssertEqual(calls[1].expectedUpdatedAt, "2026-04-01T00:00:02.000Z")
+        XCTAssertEqual(calls[2].expectedUpdatedAt, "2026-04-01T00:00:03.000Z")
+        XCTAssertEqual(
+            module.configuration(for: "alpha", scope: .project("repo-a"))?.expectedUpdatedAt,
+            "2026-04-01T00:00:04.000Z"
+        )
+    }
+
+    func testOptimisticEditNotifiesObservationBeforeSaveCompletes() async {
+        let command = RecordingGroupConfigurationCommand()
+        let module = GroupConfiguration(commandFacade: command)
+        module.applySnapshots([makeSnapshot()])
+
+        await command.pauseNextApply()
+
+        let observedChange = expectation(description: "configuration invalidates immediately on optimistic edit")
+        withObservationTracking {
+            _ = module.configuration(for: "alpha", scope: .global)
+        } onChange: {
+            observedChange.fulfill()
+        }
+
+        module.edit(
+            sourceId: "alpha",
+            scope: .global,
+            intent: .setSkill(identifier: "alpha-b", enabled: true)
+        )
+
+        await fulfillment(of: [observedChange], timeout: 1)
+        XCTAssertEqual(module.state(for: "alpha", scope: .global)?.phase, .saving)
+        await command.releaseApply()
+        await module.waitForSettled(sourceId: "alpha", scope: .global)
+    }
+
     private func makeSnapshot(ownership: String = "managed") -> GroupConfiguration.SourceSnapshot {
         GroupConfiguration.SourceSnapshot(
             sourceId: "alpha",
@@ -281,24 +362,28 @@ private actor GroupConfigurationCommandStore {
         let scope: ProjectScopeSelection
         let selectedLeafIds: [String]
         let enabledTargets: [String]
+        let expectedUpdatedAt: String?
     }
 
     var calls: [Call] = []
     var shouldFailNext = false
     var shouldPauseNext = false
+    var responseRevisions: [String] = []
     var release: CheckedContinuation<Void, Never>?
 
     func apply(
         sourceId: String,
         scope: ProjectScopeSelection,
         selectedLeafIds: [String],
-        enabledTargets: [String]
+        enabledTargets: [String],
+        expectedUpdatedAt: String?
     ) async throws -> BridgeResponse {
         calls.append(Call(
             sourceId: sourceId,
             scope: scope,
             selectedLeafIds: selectedLeafIds,
-            enabledTargets: enabledTargets
+            enabledTargets: enabledTargets,
+            expectedUpdatedAt: expectedUpdatedAt
         ))
 
         if shouldPauseNext {
@@ -313,10 +398,16 @@ private actor GroupConfigurationCommandStore {
             throw NSError(domain: "GroupConfigurationTests", code: 1)
         }
 
+        let nextRevision = responseRevisions.isEmpty ? expectedUpdatedAt : responseRevisions.removeFirst()
         return .configurationSuccess(
             selectedLeafIds: selectedLeafIds,
-            enabledTargets: enabledTargets
+            enabledTargets: enabledTargets,
+            expectedUpdatedAt: nextRevision
         )
+    }
+
+    func setResponseRevisions(_ revisions: [String]) {
+        responseRevisions = revisions
     }
 
     func pauseNextApply() {
@@ -340,13 +431,15 @@ private final class RecordingGroupConfigurationCommand: DesktopSourceApplying, @
         sourceId: String,
         scope: ProjectScopeSelection,
         selectedLeafIds: [String],
-        enabledTargets: [String]
+        enabledTargets: [String],
+        expectedUpdatedAt: String?
     ) async throws -> BridgeResponse {
         try await store.apply(
             sourceId: sourceId,
             scope: scope,
             selectedLeafIds: selectedLeafIds,
-            enabledTargets: enabledTargets
+            enabledTargets: enabledTargets,
+            expectedUpdatedAt: expectedUpdatedAt
         )
     }
 
@@ -365,20 +458,36 @@ private final class RecordingGroupConfigurationCommand: DesktopSourceApplying, @
     func enqueueFailure() async {
         await store.enqueueFailure()
     }
+
+    func setResponseRevisions(_ revisions: [String]) async {
+        await store.setResponseRevisions(revisions)
+    }
 }
 
 private extension BridgeResponse {
-    static func configurationSuccess(selectedLeafIds: [String], enabledTargets: [String]) -> BridgeResponse {
-        BridgeResponse(
+    static func configurationSuccess(
+        selectedLeafIds: [String],
+        enabledTargets: [String],
+        expectedUpdatedAt: String? = nil
+    ) -> BridgeResponse {
+        var draft: [String: Any] = [
+            "selectedLeafIds": selectedLeafIds,
+            "enabledTargets": enabledTargets,
+        ]
+        if let expectedUpdatedAt {
+            draft["expectedUpdatedAt"] = expectedUpdatedAt
+        }
+        return BridgeResponse(
             protocolVersion: "1.0",
             requestId: UUID().uuidString,
             command: .apply,
             ok: true,
             data: AnyCodable([
+                "draft": draft,
                 "summary": [
                     "selectedLeafIds": selectedLeafIds,
                     "enabledTargets": enabledTargets,
-                ]
+                ],
             ]),
             warnings: [],
             errors: []

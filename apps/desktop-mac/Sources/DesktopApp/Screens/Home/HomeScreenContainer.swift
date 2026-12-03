@@ -260,8 +260,40 @@ final class HomeScreenContainer {
         }
     }
 
+    struct ProjectScopePartitions: Equatable {
+        let available: [RecentProjectScopeItem]
+        let unavailable: [RecentProjectScopeItem]
+    }
+
+    static let unavailableProjectsSectionId = "unavailableProjects"
+
     func recentProjectScopes() -> [RecentProjectScopeItem] {
         mainViewModel.recentProjectScopes
+    }
+
+    func partitionedRecentProjectScopes() -> ProjectScopePartitions {
+        Self.partitionProjectScopes(mainViewModel.recentProjectScopes)
+    }
+
+    static func partitionProjectScopes(_ projects: [RecentProjectScopeItem]) -> ProjectScopePartitions {
+        var available: [RecentProjectScopeItem] = []
+        var unavailable: [RecentProjectScopeItem] = []
+        for item in projects {
+            if item.isAvailable {
+                available.append(item)
+            } else {
+                unavailable.append(item)
+            }
+        }
+        return ProjectScopePartitions(available: available, unavailable: unavailable)
+    }
+
+    func isUnavailableProjectsExpanded() -> Bool {
+        isHomeSidebarSectionExpanded(Self.unavailableProjectsSectionId)
+    }
+
+    func toggleUnavailableProjectsExpanded() {
+        toggleHomeSidebarSection(Self.unavailableProjectsSectionId)
     }
 
     func selectProjectScope(_ scope: ProjectScopeSelection) async {

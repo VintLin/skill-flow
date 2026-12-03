@@ -17,10 +17,12 @@ final class GroupConfiguration {
     struct Configuration: Equatable {
         var selectedLeafIds: [String]
         var enabledTargets: [String]
+        var expectedUpdatedAt: String?
 
-        init(selectedLeafIds: [String], enabledTargets: [String]) {
+        init(selectedLeafIds: [String], enabledTargets: [String], expectedUpdatedAt: String? = nil) {
             self.selectedLeafIds = selectedLeafIds
             self.enabledTargets = enabledTargets
+            self.expectedUpdatedAt = expectedUpdatedAt
         }
     }
 
@@ -80,7 +82,8 @@ final class GroupConfiguration {
         let scope: ProjectScopeSelection
     }
 
-    private final class Entry {
+    @Observable
+    fileprivate final class Entry {
         var snapshot: SourceSnapshot
         var saved: Configuration
         var desired: Configuration
@@ -322,7 +325,8 @@ final class GroupConfiguration {
                     sourceId: key.sourceId,
                     scope: key.scope,
                     selectedLeafIds: submitted.selectedLeafIds,
-                    enabledTargets: submitted.enabledTargets
+                    enabledTargets: submitted.enabledTargets,
+                    expectedUpdatedAt: submitted.expectedUpdatedAt
                 )
                 self.finishSave(for: key, entry: entry, submitted: submitted, response: response)
             } catch {
@@ -343,6 +347,10 @@ final class GroupConfiguration {
         entry.inFlightConfiguration = nil
         entry.failureResponse = nil
         persistedConfigurations[key] = acknowledged
+        let hasPendingUserChanges =
+            entry.desired.selectedLeafIds != submitted.selectedLeafIds
+            || entry.desired.enabledTargets != submitted.enabledTargets
+        entry.desired.expectedUpdatedAt = acknowledged.expectedUpdatedAt
         onResponse?(response)
         onWarnings?(response.warnings)
 
@@ -350,7 +358,7 @@ final class GroupConfiguration {
             return
         }
 
-        if entry.desired != submitted {
+        if hasPendingUserChanges {
             entry.phase = .pending
             startSave(for: key, entry: entry)
             return
@@ -383,7 +391,11 @@ final class GroupConfiguration {
     private func resolve(_ intent: EditIntent, against entry: Entry) -> Configuration? {
         switch intent {
         case .replace(let configuration):
-            return configuration
+            return Configuration(
+                selectedLeafIds: configuration.selectedLeafIds,
+                enabledTargets: configuration.enabledTargets,
+                expectedUpdatedAt: configuration.expectedUpdatedAt ?? entry.desired.expectedUpdatedAt
+            )
         case .setSkill(let identifier, let enabled):
             guard let leafId = resolveLeafId(identifier, in: entry.snapshot) else { return nil }
             var selected = Set(entry.desired.selectedLeafIds)
@@ -392,7 +404,11 @@ final class GroupConfiguration {
             } else {
                 selected.remove(leafId)
             }
-            return Configuration(selectedLeafIds: Array(selected), enabledTargets: entry.desired.enabledTargets)
+            return Configuration(
+                selectedLeafIds: Array(selected),
+                enabledTargets: entry.desired.enabledTargets,
+                expectedUpdatedAt: entry.desired.expectedUpdatedAt
+            )
         case .setTarget(let identifier, let enabled):
             let availableTargetIds = entry.snapshot.targetLeafIdsByTarget.isEmpty
                 ? Set(entry.desired.enabledTargets).union([identifier])
@@ -404,7 +420,11 @@ final class GroupConfiguration {
             } else {
                 targets.remove(identifier)
             }
-            return Configuration(selectedLeafIds: entry.desired.selectedLeafIds, enabledTargets: Array(targets))
+            return Configuration(
+                selectedLeafIds: entry.desired.selectedLeafIds,
+                enabledTargets: Array(targets),
+                expectedUpdatedAt: entry.desired.expectedUpdatedAt
+            )
         }
     }
 
@@ -450,16 +470,21 @@ final class GroupConfiguration {
     private func configuration(from response: BridgeResponse, fallback: Configuration) -> Configuration {
         guard let data = response.data?.value as? [String: Any] else { return fallback }
         let summary = data["summary"] as? [String: Any] ?? data
+        let responseDraft = data["draft"] as? [String: Any]
         return normalize(Configuration(
             selectedLeafIds: summary["selectedLeafIds"] as? [String] ?? fallback.selectedLeafIds,
-            enabledTargets: summary["enabledTargets"] as? [String] ?? fallback.enabledTargets
+            enabledTargets: summary["enabledTargets"] as? [String] ?? fallback.enabledTargets,
+            expectedUpdatedAt: summary["expectedUpdatedAt"] as? String
+                ?? responseDraft?["expectedUpdatedAt"] as? String
+                ?? fallback.expectedUpdatedAt
         ))
     }
 
     private func normalize(_ configuration: Configuration) -> Configuration {
         Configuration(
             selectedLeafIds: Array(Set(configuration.selectedLeafIds)).sorted(),
-            enabledTargets: Array(Set(configuration.enabledTargets)).sorted()
+            enabledTargets: Array(Set(configuration.enabledTargets)).sorted(),
+            expectedUpdatedAt: configuration.expectedUpdatedAt
         )
     }
 }

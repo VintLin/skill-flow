@@ -2314,7 +2314,11 @@ struct MainView: View {
     }
 
     private func homeProjectScopeList(groupCards: [GroupCardModel]) -> some View {
-        let projects = homeContainer.recentProjectScopes()
+        let partitions = homeContainer.partitionedRecentProjectScopes()
+        let isUnavailableExpanded = homeContainer.isUnavailableProjectsExpanded()
+        let hasSelectedUnavailableProject = partitions.unavailable.contains {
+            viewModel.selectedProjectScope == .project($0.projectId)
+        }
 
         return VStack(alignment: .leading, spacing: 6) {
             homeProjectScopeRow(
@@ -2329,7 +2333,7 @@ struct MainView: View {
                 }
             }
 
-            ForEach(projects, id: \.projectId) { item in
+            ForEach(partitions.available, id: \.projectId) { item in
                 homeProjectScopeRow(
                     title: item.title,
                     projectId: item.projectId,
@@ -2338,16 +2342,101 @@ struct MainView: View {
                     count: nil,
                     isSelected: viewModel.selectedProjectScope == .project(item.projectId),
                     action: {
-                    Task {
-                        await homeContainer.selectProjectScope(.project(item.projectId))
-                    }
+                        Task {
+                            await homeContainer.selectProjectScope(.project(item.projectId))
+                        }
                     },
                     onForget: {
                         projectToForget = item.projectId
                     }
                 )
             }
+
+            if !partitions.unavailable.isEmpty {
+                homeUnavailableProjectsToggleRow(
+                    count: partitions.unavailable.count,
+                    isExpanded: isUnavailableExpanded,
+                    hasSelectedProject: hasSelectedUnavailableProject
+                ) {
+                    withAnimation(.easeInOut(duration: 0.16)) {
+                        homeContainer.toggleUnavailableProjectsExpanded()
+                    }
+                }
+
+                if isUnavailableExpanded {
+                    ForEach(partitions.unavailable, id: \.projectId) { item in
+                        homeProjectScopeRow(
+                            title: item.title,
+                            projectId: item.projectId,
+                            projectPath: item.projectPath,
+                            pathStatus: item.pathStatus,
+                            count: nil,
+                            isSelected: viewModel.selectedProjectScope == .project(item.projectId),
+                            action: {
+                                Task {
+                                    await homeContainer.selectProjectScope(.project(item.projectId))
+                                }
+                            },
+                            onForget: {
+                                projectToForget = item.projectId
+                            }
+                        )
+                    }
+                }
+            }
         }
+    }
+
+    private func homeUnavailableProjectsToggleRow(
+        count: Int,
+        isExpanded: Bool,
+        hasSelectedProject: Bool,
+        action: @escaping () -> Void
+    ) -> some View {
+        let showsSelectedAccent = !isExpanded && hasSelectedProject
+        return Button(action: action) {
+            HStack(spacing: 6) {
+                Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(AppTheme.textMuted(for: theme))
+                    .frame(width: 12, alignment: .center)
+
+                Text(t("project_scope.unavailable_section"))
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(AppTheme.textMuted(for: theme))
+                    .lineLimit(1)
+
+                Spacer(minLength: 0)
+
+                Text("\(count)")
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(AppTheme.textMuted(for: theme))
+                    .lineLimit(1)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                Self.projectScopePillBackground(
+                    isSelected: showsSelectedAccent,
+                    accent: accent,
+                    theme: theme
+                )
+            )
+            .clipShape(RoundedRectangle(cornerRadius: 7))
+            .overlay {
+                RoundedRectangle(cornerRadius: 7)
+                    .stroke(
+                        showsSelectedAccent ? AppTheme.brand(for: accent, in: theme).opacity(0.35) : Color.clear,
+                        lineWidth: 0.5
+                    )
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(
+            "\(isExpanded ? t("home.sidebar.collapse") : t("home.sidebar.expand")): \(t("project_scope.unavailable_section")) (\(count))"
+        )
     }
 
     private var homeProjectScopeRefreshButton: some View {
@@ -2458,12 +2547,18 @@ struct MainView: View {
             isEnabled: true,
             isSelected: isSelected
         )
-        .background(AppTheme.scopePillBackground(isSelected: isSelected, for: theme))
+        .background(
+            Self.projectScopePillBackground(
+                isSelected: isSelected,
+                accent: accent,
+                theme: theme
+            )
+        )
         .clipShape(RoundedRectangle(cornerRadius: 7))
         .overlay {
             RoundedRectangle(cornerRadius: 7)
                 .stroke(
-                    isSelected ? AppTheme.brand(for: accent, in: theme).opacity(0.28) : Color.clear,
+                    isSelected ? AppTheme.brand(for: accent, in: theme).opacity(0.35) : Color.clear,
                     lineWidth: 0.5
                 )
         }

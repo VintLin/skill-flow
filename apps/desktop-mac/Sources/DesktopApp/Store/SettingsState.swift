@@ -22,6 +22,13 @@ struct RecentProjectScopeItem: Codable, Equatable {
     var projectPath: String? = nil
     var tools: [String]
     var pathStatus: String? = nil
+
+    var isAvailable: Bool {
+        guard let pathStatus else {
+            return true
+        }
+        return pathStatus == "usable"
+    }
 }
 
 struct SettingsState: Equatable {

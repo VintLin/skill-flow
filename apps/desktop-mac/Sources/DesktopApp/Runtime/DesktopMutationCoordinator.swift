@@ -64,13 +64,15 @@ final class DesktopMutationCoordinator: DesktopSourceApplying {
         sourceId: String,
         scope: ProjectScopeSelection,
         selectedLeafIds: [String],
-        enabledTargets: [String]
+        enabledTargets: [String],
+        expectedUpdatedAt: String?
     ) async throws -> BridgeResponse {
         let response = try await commandFacade.apply(
             sourceId: sourceId,
             scope: scope,
             selectedLeafIds: selectedLeafIds,
-            enabledTargets: enabledTargets
+            enabledTargets: enabledTargets,
+            expectedUpdatedAt: expectedUpdatedAt
         )
         guard response.ok else {
             throw BridgeClientError.commandFailed(commandFailedMessage(from: response), response: response)
