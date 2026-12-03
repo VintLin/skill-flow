@@ -4,6 +4,19 @@ All notable changes to `skill-flow` will be documented in this file.
 
 ## Unreleased
 
+## v1.6.26 - 2026-12-04
+
+### Added
+
+- Added project-scope projection isolation with revision-guarded `expectedUpdatedAt` writes and unavailable-project folding.
+- Added a translucent accent highlight for the active project scope.
+- Added the unified macOS application updater with resumable streaming downloads, mandatory SHA-256, `TeamIdentifier`, and Rosetta `arm64` validation.
+
+### Changed
+
+- Reworked application update staging and installation around `.app`-less staging, `osascript` administrator elevation, `setsid` relaunch, and quit-time swapping with `waitingForIdle` coordination.
+- Shared `AppUpdateIndicatorButton` across desktop surfaces, with 72-hour dismissal and Settings freshness and preference controls.
+
 ## v1.6.25 - 2026-12-03
 
 ### Fixed
