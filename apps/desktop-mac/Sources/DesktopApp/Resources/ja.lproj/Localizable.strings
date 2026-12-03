@@ -277,6 +277,7 @@
 "toast.project_scope.refresh.loading" = "プロジェクト一覧を更新中...";
 "toast.project_scope.refresh.success" = "プロジェクト一覧を更新しました: %@ 件。";
 "toast.project_scope.refresh.failed" = "プロジェクト一覧の更新に失敗しました: %@";
+"toast.project_scope.forget.cleanup_failed" = "プロジェクト設定は削除しましたが、ローカル配置のクリーンアップを完了できませんでした。";
 "toast.pin.failed" = "ピン留め失敗: %@";
 "toast.details.load_failed" = "%@ の詳細を読み込めませんでした。";
 "toast.update.none" = "更新できるグループがありません。";

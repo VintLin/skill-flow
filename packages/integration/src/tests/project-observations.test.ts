@@ -127,6 +127,32 @@ describe("project observations", () => {
     expect(observations[0]?.projectId).toBe("acme/skill-flow");
   });
 
+  test("keeps GitLab namespaces and hosts in repository identities", () => {
+    const observations = collectProjectObservationsFromCodexSessions([
+      {
+        session_meta: {
+          payload: {
+            cwd: "/work/repo-a",
+            git: { repository_url: "https://gitlab.com/org/team/repo-a.git" },
+          },
+        },
+      },
+      {
+        session_meta: {
+          payload: {
+            cwd: "/work/repo-b",
+            git: { repository_url: "https://github.com/org/repo-a.git" },
+          },
+        },
+      },
+    ]);
+
+    expect(observations.map((observation) => observation.projectId)).toEqual([
+      "gitlab.com/org/team/repo-a",
+      "org/repo-a",
+    ]);
+  });
+
   test("collectProjectObservations keeps cwd fallback project ids unique per project root", () => {
     const observations = collectProjectObservationsFromCodexSessions([
       { session_meta: { payload: { cwd: "/work/client-a/app" } } },

@@ -4430,7 +4430,11 @@ export class SkillFlowApp {
     if (!project?.projectPath) {
       return {
         lockFile: state.lockFile,
-        result: { status: "none", removedProjectionCount: 0 },
+        result: {
+          status: "unavailable",
+          removedProjectionCount: 0,
+          message: "The project path is unavailable, so project-local deployment files could not be inspected.",
+        },
       };
     }
 
@@ -4444,15 +4448,10 @@ export class SkillFlowApp {
     const usableProjectPath = await resolveUsableProjectPath(project.projectPath);
     if (!usableProjectPath) {
       return {
-        lockFile: {
-          ...state.lockFile,
-          projections: state.lockFile.projections.filter((projection) =>
-            !persistedProjectProjections.includes(projection),
-          ),
-        },
+        lockFile: state.lockFile,
         result: {
           status: "unavailable",
-          removedProjectionCount: persistedProjectProjections.length,
+          removedProjectionCount: 0,
           message: `Project path '${project.projectPath}' is unavailable, so project-local deployment files could not be inspected.`,
         },
       };
@@ -4511,21 +4510,31 @@ export class SkillFlowApp {
     }
 
     let cleanupFailed = false;
+    const removablePersistedProjections = new Set<ProjectionRecord>();
+    const removedTargetPaths = new Set<string>();
     for (const deployment of uniqueProjectDeployments) {
+      const matchingPersistedProjections = persistedProjectProjections.filter((projection) =>
+        projection.targetPath === deployment.targetPath
+        && projection.sourceId === deployment.sourceId
+        && projection.leafId === deployment.leafId
+        && projection.target === deployment.target,
+      );
       const hasPersistentOwner = state.lockFile.projections.some((candidate) =>
         candidate.targetPath === deployment.targetPath
-        && !persistedProjectProjections.some((projection) =>
-          projection.targetPath === candidate.targetPath
-          && projection.sourceId === candidate.sourceId
-          && projection.leafId === candidate.leafId
-          && projection.target === candidate.target,
-        ),
+        && !matchingPersistedProjections.includes(candidate),
       );
       if (hasPersistentOwner) {
+        for (const projection of matchingPersistedProjections) {
+          removablePersistedProjections.add(projection);
+        }
         continue;
       }
       try {
         await removePath(deployment.targetPath);
+        removedTargetPaths.add(deployment.targetPath);
+        for (const projection of matchingPersistedProjections) {
+          removablePersistedProjections.add(projection);
+        }
       } catch {
         cleanupFailed = true;
       }
@@ -4535,12 +4544,12 @@ export class SkillFlowApp {
       lockFile: {
         ...state.lockFile,
         projections: state.lockFile.projections.filter((projection) =>
-          !persistedProjectProjections.includes(projection),
+          !removablePersistedProjections.has(projection),
         ),
       },
       result: {
         status: cleanupFailed ? "unavailable" : "complete",
-        removedProjectionCount: uniqueProjectDeployments.length,
+        removedProjectionCount: removedTargetPaths.size,
         ...(cleanupFailed
           ? { message: `Some project-local deployment files under '${usableProjectPath}' could not be removed.` }
           : {}),

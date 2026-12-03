@@ -277,6 +277,7 @@
 "toast.project_scope.refresh.loading" = "正在刷新项目列表...";
 "toast.project_scope.refresh.success" = "已刷新项目列表：找到 %@ 个。";
 "toast.project_scope.refresh.failed" = "刷新项目列表失败：%@";
+"toast.project_scope.forget.cleanup_failed" = "项目配置已清除，但项目本地部署清理未完成。";
 "toast.pin.failed" = "置顶失败：%@";
 "toast.details.load_failed" = "加载 %@ 详情失败。";
 "toast.update.none" = "没有可更新的分组。";

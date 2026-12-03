@@ -651,6 +651,26 @@ describe.sequential("project scoped drafts", () => {
     expect(await pathExists(path.join(repoPath, ".agents", "skills", "review"))).toBe(false);
   });
 
+  test("forgetProject reports unavailable cleanup when the project path is missing", async () => {
+    const app = new SkillFlowApp();
+    await updatePreferences(app, (preferences) => ({
+      ...preferences,
+      recentProjects: [{
+        projectId: "repo-a",
+        title: "Repo A",
+        lastActivityAt: "2026-03-30T00:00:00.000Z",
+        tools: ["codex"],
+      }],
+    }));
+
+    const forgotten = await app.forgetProject("repo-a");
+
+    expect(forgotten.ok).toBe(true);
+    if (!forgotten.ok) return;
+    expect(forgotten.data.projectCleanup.status).toBe("unavailable");
+    expect(forgotten.data.projectCleanup.message).toContain("project path");
+  });
+
   test("applyDraft(project) preserves project scope data when the project path disappears", async () => {
     const repoPath = await createRepo(sandbox.sandboxRoot, {
       "skills/review/SKILL.md": skillDoc("review", "Review code."),

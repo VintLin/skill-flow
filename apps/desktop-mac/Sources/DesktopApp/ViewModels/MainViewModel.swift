@@ -1713,6 +1713,13 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
             groupConfiguration.forgetProject(projectId)
             if let data = response.data?.value as? [String: Any] {
                 applyProjectScopeState(data)
+                if let cleanup = data["projectCleanup"] as? [String: Any],
+                   let status = cleanup["status"] as? String,
+                   status != "complete" {
+                    let message = (cleanup["message"] as? String)?.nonEmpty
+                        ?? localizedText("toast.project_scope.forget.cleanup_failed").resolve(locale: Self.presentationLocale)
+                    showToast(style: .error, text: .plain(message))
+                }
             }
             await refreshList(showProjectScopeToast: false)
         } catch {

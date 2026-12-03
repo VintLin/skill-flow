@@ -1,4 +1,5 @@
 import fs from "node:fs/promises";
+import type { Dirent, Stats } from "node:fs";
 import { execFile } from "node:child_process";
 import os from "node:os";
 import path from "node:path";
@@ -6,6 +7,13 @@ import { promisify } from "node:util";
 import { getStateRoot } from "./utils/constants.js";
 
 const execFileAsync = promisify(execFile);
+
+function isMissingFilesystemError(error: unknown): boolean {
+  return typeof error === "object"
+    && error !== null
+    && "code" in error
+    && (error.code === "ENOENT" || error.code === "ENOTDIR");
+}
 
 export type ProjectObservation = {
   tool: string;
@@ -205,12 +213,15 @@ function toIsoString(value: unknown): string | null {
 }
 
 function repositoryUrlToProjectId(repositoryUrl: string): string | null {
-  // Accept common Git URL forms and extract the first 2 path segments.
+  // Keep GitHub's established owner/repository identity while retaining the
+  // host and full namespace for GitLab and self-hosted Git servers.
   let rawPath: string | null = null;
+  let host: string | null = null;
 
   if (/^https?:\/\//i.test(repositoryUrl)) {
     try {
       const url = new URL(repositoryUrl);
+      host = url.hostname.toLowerCase();
       rawPath = url.pathname;
     } catch {
       rawPath = null;
@@ -218,6 +229,7 @@ function repositoryUrlToProjectId(repositoryUrl: string): string | null {
   } else {
     const scpLike = repositoryUrl.match(/^[^@]+@[^:]+:(.+)$/);
     if (scpLike) {
+      host = repositoryUrl.slice(repositoryUrl.indexOf("@") + 1, repositoryUrl.indexOf(":"));
       rawPath = `/${scpLike[1]}`;
     }
   }
@@ -231,7 +243,9 @@ function repositoryUrlToProjectId(repositoryUrl: string): string | null {
   if (parts.length < 2) {
     return null;
   }
-  return `${parts[0]}/${parts[1]}`;
+  return host === "github.com"
+    ? `${parts[0]}/${parts[1]}`
+    : `${host ?? "unknown-host"}/${parts.join("/")}`;
 }
 
 function deriveProjectIdentity(args: {
@@ -305,7 +319,10 @@ function collectProjectObservationsFromSessionPayloads(
 async function readDirSafe(dirPath: string): Promise<string[]> {
   try {
     return await fs.readdir(dirPath);
-  } catch {
+  } catch (error) {
+    if (!isMissingFilesystemError(error)) {
+      throw error;
+    }
     return [];
   }
 }
@@ -313,7 +330,10 @@ async function readDirSafe(dirPath: string): Promise<string[]> {
 async function readFileSafe(filePath: string): Promise<string | null> {
   try {
     return await fs.readFile(filePath, "utf8");
-  } catch {
+  } catch (error) {
+    if (!isMissingFilesystemError(error)) {
+      throw error;
+    }
     return null;
   }
 }
@@ -322,7 +342,10 @@ async function statMtimeIso(filePath: string): Promise<string | null> {
   try {
     const stat = await fs.stat(filePath);
     return stat.mtime.toISOString();
-  } catch {
+  } catch (error) {
+    if (!isMissingFilesystemError(error)) {
+      throw error;
+    }
     return null;
   }
 }
@@ -332,7 +355,15 @@ async function collectFilesMatching(
   matcher: (filePath: string) => boolean,
   maxDepth = 4,
 ): Promise<string[]> {
-  const rootStat = await fs.stat(rootDir).catch(() => null);
+  let rootStat: Stats | null;
+  try {
+    rootStat = await fs.stat(rootDir);
+  } catch (error) {
+    if (!isMissingFilesystemError(error)) {
+      throw error;
+    }
+    rootStat = null;
+  }
   if (rootStat?.isFile()) {
     return matcher(rootDir) ? [rootDir] : [];
   }
@@ -342,7 +373,15 @@ async function collectFilesMatching(
       return [];
     }
 
-    const entries = await fs.readdir(currentDir, { withFileTypes: true }).catch(() => []);
+    let entries: Dirent[];
+    try {
+      entries = await fs.readdir(currentDir, { withFileTypes: true });
+    } catch (error) {
+      if (!isMissingFilesystemError(error)) {
+        throw error;
+      }
+      entries = [];
+    }
     const matches: string[] = [];
 
     for (const entry of entries) {
@@ -924,7 +963,10 @@ export async function collectProjectObservationScan(
   const cached = cachePath ? await readProjectObservationCache(cachePath) : null;
   const signatures = cachePath ? await projectObservationSourceSignatures(homeDir) : null;
   const hasCurrentSessionFiles = signatures
-    ? Object.values(signatures).some((signature) => signature.includes("|/"))
+    ? Object.values(signatures).some((signature) => {
+      const separatorIndex = signature.indexOf("|");
+      return separatorIndex >= 0 && signature.length > separatorIndex + 1;
+    })
     : false;
   if (cached && signatures && cacheMatches(cached, signatures)) {
     return {
