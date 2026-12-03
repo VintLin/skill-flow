@@ -22,6 +22,7 @@ BUILD_VERSION=""
 DEV_SUFFIX=""
 VOLNAME="$APP_DISPLAY_NAME"
 SKIP_JS_BUILD=0
+CLEAN_SWIFT_SCRATCH=""
 
 usage() {
   cat <<'EOF'
@@ -31,7 +32,8 @@ Options:
   --arch <arm64|x86_64|universal>  Build architecture. Default: universal
   --output <dir>                   Output root. Default: dist/desktop-mac
   --skip-js-build                  Reuse existing CLI/package dist output
-  --dev                            Mark artifacts as dev packages
+  --dev                            Mark artifacts as dev packages (reuses SwiftPM scratch cache)
+  --clean                          Force a clean SwiftPM scratch directory before building
   --help                           Show this help
 EOF
 }
@@ -54,6 +56,10 @@ while [[ $# -gt 0 ]]; do
       BUILD_MODE="dev"
       DEV_SUFFIX="-dev"
       VOLNAME="$APP_DISPLAY_NAME Dev"
+      shift
+      ;;
+    --clean)
+      CLEAN_SWIFT_SCRATCH=1
       shift
       ;;
     --help|-h)
@@ -131,28 +137,41 @@ fi
 build_swift_binary() {
   local target_arch="$1"
   local scratch_dir="$DESKTOP_DIR/.build/package-$target_arch"
+  local shared_cache_dir="$DESKTOP_DIR/.build/spm-cache"
   local triple="$target_arch-apple-macosx$DEFAULT_MIN_MACOS"
+  local should_clean="${CLEAN_SWIFT_SCRATCH:-}"
   local binary_path
   local bin_dir
 
-  rm -rf "$scratch_dir"
-  mkdir -p "$scratch_dir"
-  swift build \
-    --package-path "$DESKTOP_DIR" \
-    --scratch-path "$scratch_dir" \
-    --sdk "$SDK_PATH" \
-    --triple "$triple" \
-    -c release \
-    --product "$EXECUTABLE_NAME" >/dev/null
+  if [[ -z "$should_clean" ]]; then
+    if [[ "$BUILD_MODE" == "dev" ]]; then
+      should_clean=0
+    else
+      should_clean=1
+    fi
+  fi
+
+  if [[ "$should_clean" -eq 1 ]]; then
+    rm -rf "$scratch_dir"
+  fi
+  mkdir -p "$scratch_dir" "$shared_cache_dir"
+
+  local swift_args=(
+    --package-path "$DESKTOP_DIR"
+    --scratch-path "$scratch_dir"
+    --cache-path "$shared_cache_dir"
+    --sdk "$SDK_PATH"
+    --triple "$triple"
+    -c release
+  )
+  if [[ "$BUILD_MODE" == "dev" && -d "$scratch_dir/checkouts" ]]; then
+    swift_args+=(--disable-automatic-resolution)
+  fi
+
+  swift build "${swift_args[@]}" --product "$EXECUTABLE_NAME" >/dev/null
 
   bin_dir="$(
-    swift build \
-      --package-path "$DESKTOP_DIR" \
-      --scratch-path "$scratch_dir" \
-      --sdk "$SDK_PATH" \
-      --triple "$triple" \
-      -c release \
-      --show-bin-path
+    swift build "${swift_args[@]}" --show-bin-path
   )"
 
   binary_path="$bin_dir/$EXECUTABLE_NAME"

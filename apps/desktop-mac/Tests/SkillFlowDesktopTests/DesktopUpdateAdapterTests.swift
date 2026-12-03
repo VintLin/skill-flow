@@ -127,6 +127,13 @@ final class DesktopUpdateAdapterTests: XCTestCase {
         XCTAssertFalse(script.contains("echo \"relaunch pid="))
         XCTAssertTrue(script.contains("printf 'relaunch pid=%s app=%s\\n' 42 '/Applications/Skill $(touch /tmp/pwn) '\\''Flow'\\''.app' >> \"$log\""))
         XCTAssertTrue(script.contains("log='/tmp/my '\\''log'\\''/relaunch.log'"))
+
+        let syntaxCheck = Process()
+        syntaxCheck.executableURL = URL(fileURLWithPath: "/bin/sh")
+        syntaxCheck.arguments = ["-n", "-c", script]
+        try? syntaxCheck.run()
+        syntaxCheck.waitUntilExit()
+        XCTAssertEqual(syntaxCheck.terminationStatus, 0)
     }
 
     func testGitHubReleaseFeedPrefersArm64UnderRosetta() {
