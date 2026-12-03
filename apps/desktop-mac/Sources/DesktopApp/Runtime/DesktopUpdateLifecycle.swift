@@ -317,11 +317,13 @@ struct DesktopUpdateInstaller {
         process.standardOutput = outputPipe
         process.standardError = outputPipe
         try process.run()
+        // Drain combined output before waitUntilExit to avoid 64KB pipe buffer deadlocks.
+        let data = outputPipe.fileHandleForReading.readDataToEndOfFile()
         process.waitUntilExit()
         guard process.terminationStatus == 0 else {
             throw DesktopUpdateLifecycleError.invalidArchive
         }
-        return String(data: outputPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+        return String(data: data, encoding: .utf8) ?? ""
     }
 
     static func supportsArchitecture(_ lipoOutput: String, expected: String) -> Bool {

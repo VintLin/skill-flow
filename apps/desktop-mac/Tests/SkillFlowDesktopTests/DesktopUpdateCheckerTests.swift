@@ -153,6 +153,15 @@ final class DesktopUpdateCheckerTests: XCTestCase {
         XCTAssertEqual(releases.first?.notes, "# Summary\n\n- Release note item")
     }
 
+    func testRunCLIProcessDrainsOutputsLargerThanPipeBufferWithoutDeadlock() throws {
+        let data = try DesktopGitHubUpdateChecker.runCLIProcess(
+            executable: "/usr/bin/python3",
+            arguments: ["-c", "import sys; sys.stdout.write('x' * 262144); sys.stderr.write('e' * 131072)"]
+        )
+
+        XCTAssertEqual(data.count, 262_144)
+    }
+
     func testFetchLatestReleaseFallsBackToURLSessionWhenGitHubCLIFails() async throws {
         let releaseURL = URL(string: "https://github.com/VintLin/skill-flow/releases/tag/v1.3.6")!
         let installerURL = URL(string: "https://github.com/VintLin/skill-flow/releases/download/v1.3.6/Skill-Flow-universal.dmg")!

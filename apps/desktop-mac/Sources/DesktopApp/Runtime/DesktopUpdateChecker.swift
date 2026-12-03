@@ -170,22 +170,27 @@ struct DesktopGitHubUpdateChecker: DesktopUpdateChecking {
             throw DesktopUpdateCheckError.invalidResponse
         }
         return try await Task.detached(priority: .utility) {
-            let process = Process()
-            let outputPipe = Pipe()
-            process.executableURL = URL(fileURLWithPath: executable)
-            process.arguments = ["api", apiPath]
-            process.standardOutput = outputPipe
-            process.standardError = Pipe()
-
-            try process.run()
-            process.waitUntilExit()
-
-            let data = outputPipe.fileHandleForReading.readDataToEndOfFile()
-            guard process.terminationStatus == 0, !data.isEmpty else {
-                throw DesktopUpdateCheckError.invalidResponse
-            }
-            return data
+            try runCLIProcess(executable: executable, arguments: ["api", apiPath])
         }.value
+    }
+
+    static func runCLIProcess(executable: String, arguments: [String]) throws -> Data {
+        let process = Process()
+        let outputPipe = Pipe()
+        process.executableURL = URL(fileURLWithPath: executable)
+        process.arguments = arguments
+        process.standardOutput = outputPipe
+        process.standardError = FileHandle.nullDevice
+
+        try process.run()
+        // Drain stdout before waitUntilExit so responses larger than the 64KB pipe buffer cannot deadlock.
+        let data = outputPipe.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+
+        guard process.terminationStatus == 0, !data.isEmpty else {
+            throw DesktopUpdateCheckError.invalidResponse
+        }
+        return data
     }
 
     private static func resolveGitHubCLIExecutable(
