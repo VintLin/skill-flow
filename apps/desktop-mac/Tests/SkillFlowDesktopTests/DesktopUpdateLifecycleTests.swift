@@ -51,4 +51,23 @@ final class DesktopUpdateLifecycleTests: XCTestCase {
         XCTAssertFalse(DesktopUpdateInstaller.supportsArchitecture("x86_64\n", expected: "arm64"))
     }
 
+    func testRelaunchHelperArgumentsWaitForCurrentPIDAndLaunchNewInstance() {
+        let appURL = URL(fileURLWithPath: "/Applications/Skill Flow.app")
+        let backupURL = URL(fileURLWithPath: "/Applications/.Skill Flow.app.update-backup")
+
+        let arguments = DesktopUpdateInstaller.relaunchHelperArguments(
+            pid: 4242,
+            appURL: appURL,
+            backupURL: backupURL
+        )
+
+        XCTAssertEqual(arguments.count, 6)
+        XCTAssertEqual(arguments[0], "-c")
+        XCTAssertEqual(arguments[3], "4242")
+        XCTAssertEqual(arguments[4], appURL.path)
+        XCTAssertEqual(arguments[5], backupURL.path)
+        XCTAssertTrue(arguments[1].contains("kill -0"))
+        XCTAssertTrue(arguments[1].contains("/usr/bin/open -n"))
+    }
+
 }

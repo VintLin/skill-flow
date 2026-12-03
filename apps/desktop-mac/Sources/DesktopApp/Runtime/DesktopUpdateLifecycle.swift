@@ -129,21 +129,62 @@ struct DesktopUpdateInstaller {
             if let relaunch {
                 relaunch(currentAppURL)
             } else {
-                Task { @MainActor in
-                    NSWorkspace.shared.openApplication(at: currentAppURL, configuration: NSWorkspace.OpenConfiguration()) { _, error in
-                        if error != nil {
-                            Self.restoreBackupIfPresent(for: currentAppURL)
-                        }
-                        Task { @MainActor in
-                            NSApp.terminate(nil)
+                try launchRelaunchHelper(for: currentAppURL, backupURL: backupURL)
+                DispatchQueue.main.async {
+                    for window in NSApp.windows {
+                        if let sheet = window.attachedSheet {
+                            window.endSheet(sheet)
                         }
                     }
+                    NSApp.terminate(nil)
                 }
             }
         } catch {
             restoreBackupIfPresent(for: currentAppURL, fileManager: fileManager)
             throw DesktopUpdateLifecycleError.replacementFailed
         }
+    }
+
+    static func relaunchHelperArguments(
+        pid: Int32,
+        appURL: URL,
+        backupURL: URL
+    ) -> [String] {
+        let script = """
+        pid="$1"
+        app_path="$2"
+        backup_path="$3"
+        i=0
+        while kill -0 "$pid" 2>/dev/null && [ "$i" -lt 300 ]; do
+          i=$((i + 1))
+          sleep 0.1
+        done
+        if kill -0 "$pid" 2>/dev/null; then
+          exit 0
+        fi
+        if ! /usr/bin/open -n "$app_path"; then
+          if [ -d "$backup_path" ]; then
+            rm -rf "$app_path"
+            mv "$backup_path" "$app_path"
+            /usr/bin/open -n "$app_path" >/dev/null 2>&1 || true
+          fi
+        fi
+        """
+        return ["-c", script, "skillflow-relaunch", "\(pid)", appURL.path, backupURL.path]
+    }
+
+    private static func launchRelaunchHelper(for currentAppURL: URL, backupURL: URL) throws {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/sh")
+        process.arguments = relaunchHelperArguments(
+            pid: ProcessInfo.processInfo.processIdentifier,
+            appURL: currentAppURL,
+            backupURL: backupURL
+        )
+        process.standardInput = FileHandle.nullDevice
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        try process.run()
     }
 
     static func canReplaceApp(at appURL: URL, fileManager: FileManager = .default) -> Bool {

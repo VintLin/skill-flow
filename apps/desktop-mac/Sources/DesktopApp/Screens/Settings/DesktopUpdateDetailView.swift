@@ -115,7 +115,12 @@ struct DesktopUpdateDetailView: View {
         ) {
             Button(t("settings.update.confirm.later"), role: .cancel) {}
             Button(t("settings.update.confirm.restart")) {
-                Task { await viewModel.installUpdate() }
+                Task { @MainActor in
+                    await viewModel.installUpdate()
+                    if viewModel.updateStatus == .restarting {
+                        onClose()
+                    }
+                }
             }
         } message: {
             Text(t("settings.update.confirm.message", viewModel.latestVersion ?? "-"))
