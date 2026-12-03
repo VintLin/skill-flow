@@ -1,6 +1,6 @@
 import Foundation
 
-struct DesktopReleaseInfo: Equatable {
+struct DesktopReleaseInfo: Equatable, Sendable {
     let version: String
     let releaseURL: URL
     let installerURL: URL?
@@ -8,6 +8,7 @@ struct DesktopReleaseInfo: Equatable {
     let checksumURL: URL?
     let publishedAt: Date?
     let notes: String
+    let assetSize: Int64?
 
     init(
         version: String,
@@ -16,7 +17,8 @@ struct DesktopReleaseInfo: Equatable {
         archiveURL: URL? = nil,
         checksumURL: URL? = nil,
         publishedAt: Date? = nil,
-        notes: String = ""
+        notes: String = "",
+        assetSize: Int64? = nil
     ) {
         self.version = version
         self.releaseURL = releaseURL
@@ -25,6 +27,7 @@ struct DesktopReleaseInfo: Equatable {
         self.checksumURL = checksumURL
         self.publishedAt = publishedAt
         self.notes = notes
+        self.assetSize = assetSize
     }
 }
 
@@ -161,7 +164,8 @@ struct DesktopGitHubUpdateChecker: DesktopUpdateChecking {
             archiveURL: preferredArchiveURL(from: payload.assets),
             checksumURL: checksumURL(from: payload.assets),
             publishedAt: payload.publishedAt.flatMap { ISO8601DateFormatter().date(from: $0) },
-            notes: payload.body ?? ""
+            notes: payload.body ?? "",
+            assetSize: payload.assets.first(where: { $0.browserDownloadURL == Self.preferredArchiveURL(from: payload.assets)?.absoluteString })?.size
         )
     }
 
@@ -224,6 +228,13 @@ struct DesktopGitHubUpdateChecker: DesktopUpdateChecking {
     }
 
     private static func currentArchitectureAssetToken() -> String {
+        #if arch(x86_64)
+        var translated: Int32 = 0
+        var size = MemoryLayout<Int32>.size
+        if sysctlbyname("sysctl.proc_translated", &translated, &size, nil, 0) == 0, translated == 1 {
+            return "arm64"
+        }
+        #endif
         #if arch(arm64)
         return "arm64"
         #elseif arch(x86_64)
@@ -257,10 +268,18 @@ struct GitHubReleasePayload: Decodable {
 struct GitHubReleaseAsset: Decodable, Equatable {
     let name: String
     let browserDownloadURL: String
+    let size: Int64?
+
+    init(name: String, browserDownloadURL: String, size: Int64? = nil) {
+        self.name = name
+        self.browserDownloadURL = browserDownloadURL
+        self.size = size
+    }
 
     enum CodingKeys: String, CodingKey {
         case name
         case browserDownloadURL = "browser_download_url"
+        case size
     }
 }
 
