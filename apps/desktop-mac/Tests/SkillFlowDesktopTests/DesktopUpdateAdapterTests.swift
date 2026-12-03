@@ -107,11 +107,173 @@ final class DesktopUpdateAdapterTests: XCTestCase {
         )
 
         XCTAssertTrue(script.contains("POSIX_SPAWN_SETSID"))
+        XCTAssertTrue(script.contains("log='/tmp/relaunch.log'"))
         XCTAssertTrue(script.contains("for delay in 0.5 1 1 2 2 3 4"))
-        XCTAssertTrue(script.contains("/usr/bin/open -n"))
+        XCTAssertTrue(script.contains("/usr/bin/open -n '/Applications/Skill Flow.app'"))
         XCTAssertTrue(script.contains("falling back to executable"))
+        XCTAssertTrue(script.contains("exec '/Applications/Skill Flow.app/Contents/MacOS/SkillFlowDesktop'"))
         XCTAssertTrue(script.contains("65536"))
     }
+
+    func testRelaunchScriptSafelyQuotesShellMetacharactersInAppPath() {
+        let hostilePath = "/Applications/Skill $(touch /tmp/pwn) 'Flow'.app"
+        let script = MacOSBundlePlatformAdapter.relaunchScript(
+            pid: 42,
+            appURL: URL(fileURLWithPath: hostilePath),
+            executableURL: URL(fileURLWithPath: hostilePath + "/Contents/MacOS/SkillFlowDesktop"),
+            logURL: URL(fileURLWithPath: "/tmp/my 'log'/relaunch.log")
+        )
+
+        XCTAssertFalse(script.contains("echo \"relaunch pid="))
+        XCTAssertTrue(script.contains("printf 'relaunch pid=%s app=%s\\n' 42 '/Applications/Skill $(touch /tmp/pwn) '\\''Flow'\\''.app' >> \"$log\""))
+        XCTAssertTrue(script.contains("log='/tmp/my '\\''log'\\''/relaunch.log'"))
+    }
+
+    func testGitHubReleaseFeedPrefersArm64UnderRosetta() {
+        let token = GitHubReleaseFeedAdapter.currentArchitectureAssetToken(isRosettaTranslated: true)
+        XCTAssertEqual(token, "arm64")
+
+        let archiveURL = GitHubReleaseFeedAdapter.preferredArchiveURL(
+            from: [
+                GitHubReleaseAsset(name: "Skill-Flow-x86_64.zip", browserDownloadURL: "https://github.com/VintLin/skill-flow/releases/download/v2.0.0/Skill-Flow-x86_64.zip"),
+                GitHubReleaseAsset(name: "Skill-Flow-arm64.zip", browserDownloadURL: "https://github.com/VintLin/skill-flow/releases/download/v2.0.0/Skill-Flow-arm64.zip")
+            ],
+            preferredArch: token
+        )
+        XCTAssertEqual(archiveURL?.lastPathComponent, "Skill-Flow-arm64.zip")
+    }
+
+    func testResumableDownloadAbortsOnStallTimeout() async {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let destination = root.appendingPathComponent("stalled.zip")
+
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [StallingMockURLProtocol.self]
+        let adapter = ResumableURLSessionDownloadAdapter(
+            sessionConfiguration: configuration,
+            stallTimeout: 0.15,
+            backoff: [0],
+            maxRetries: 0
+        )
+
+        do {
+            try await adapter.download(
+                from: URL(string: "https://example.com/stalled.zip")!,
+                to: destination,
+                expectedSize: 100,
+                progress: { _ in }
+            )
+            XCTFail("Expected download stall timeout error")
+        } catch let error as ResumableDownloadError {
+            XCTAssertEqual(error, .stalled)
+        } catch {
+            XCTFail("Unexpected error: \(error)")
+        }
+    }
+
+    func testBundleAdapterDetectsReadOnlyVolume() {
+        let appURL = URL(fileURLWithPath: "/Volumes/SkillFlow/Skill Flow.app")
+        let adapter = MacOSBundlePlatformAdapter(
+            currentBundleURL: appURL,
+            isReadOnlyVolume: { _ in true }
+        )
+
+        XCTAssertEqual(adapter.assessInstallability(for: appURL), .manualOnly(.readOnlyVolume))
+    }
+
+    func testBundleAdapterVerifiesTeamIdentifierMatchAndRejectsMismatch() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let current = root.appendingPathComponent("Skill Flow.app", isDirectory: true)
+        let staging = root.appendingPathComponent(".skillflow-update", isDirectory: true)
+        let payload = staging.appendingPathComponent("payload", isDirectory: true)
+        try FileManager.default.createDirectory(at: current, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: payload.appendingPathComponent("Contents/MacOS"), withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let plist: [String: Any] = [
+            "CFBundleShortVersionString": "2.0.0",
+            "CFBundleIdentifier": "com.skillflow.desktop",
+            "CFBundleExecutable": "SkillFlowDesktop"
+        ]
+        let plistData = try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
+        try plistData.write(to: payload.appendingPathComponent("Contents/Info.plist"))
+
+        let release = DesktopReleaseSummary(
+            version: "2.0.0",
+            releaseURL: URL(string: "https://github.com/VintLin/skill-flow/releases/tag/v2.0.0")!
+        )
+
+        let matchingAdapter = MacOSBundlePlatformAdapter(
+            currentBundleURL: current,
+            expectedBundleIdentifier: "com.skillflow.desktop",
+            expectedTeamIdentifier: "TEAM123456",
+            targetArchitecture: "arm64",
+            commandRunner: { executable, arguments in
+                if executable == "/usr/bin/lipo" { return "arm64" }
+                if arguments.contains("-dr") { return "designated => identifier \"com.skillflow.desktop\"" }
+                if arguments.contains("-dv") { return "Authority=Developer ID\nTeamIdentifier=TEAM123456\n" }
+                return ""
+            }
+        )
+        XCTAssertNoThrow(try matchingAdapter.validateStagedBundle(payload, for: current, release: release))
+
+        let mismatchedAdapter = MacOSBundlePlatformAdapter(
+            currentBundleURL: current,
+            expectedBundleIdentifier: "com.skillflow.desktop",
+            expectedTeamIdentifier: "TEAM123456",
+            targetArchitecture: "arm64",
+            commandRunner: { executable, arguments in
+                if executable == "/usr/bin/lipo" { return "arm64" }
+                if arguments.contains("-dr") { return "designated => identifier \"com.skillflow.desktop\"" }
+                if arguments.contains("-dv") { return "Authority=Other\nTeamIdentifier=OTHER99999\n" }
+                return ""
+            }
+        )
+        XCTAssertThrowsError(try mismatchedAdapter.validateStagedBundle(payload, for: current, release: release)) { error in
+            XCTAssertEqual(error as? BundlePlatformError, .teamIdentifierMismatch)
+        }
+    }
+
+    func testBundleAdapterMapsOsascriptCancelStderrToUserCanceled() {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let current = root.appendingPathComponent("Skill Flow.app", isDirectory: true)
+        let payload = root.appendingPathComponent("payload", isDirectory: true)
+        let adapter = MacOSBundlePlatformAdapter(
+            currentBundleURL: current,
+            commandRunner: { executable, _ in
+                XCTAssertEqual(executable, "/usr/bin/osascript")
+                throw NSError(
+                    domain: "MacOSBundlePlatformAdapter",
+                    code: 1,
+                    userInfo: [NSLocalizedDescriptionKey: "execution error: User canceled. (-128)"]
+                )
+            }
+        )
+
+        XCTAssertThrowsError(try adapter.install(stagedBundleURL: payload, currentBundleURL: current, installability: .requiresAdmin)) { error in
+            XCTAssertEqual(error as? BundlePlatformError, .userCanceled)
+        }
+    }
+}
+
+private final class StallingMockURLProtocol: URLProtocol {
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        let response = HTTPURLResponse(
+            url: request.url!,
+            statusCode: 200,
+            httpVersion: "HTTP/1.1",
+            headerFields: ["Content-Length": "100"]
+        )!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        // Intentionally never emit bytes or finish so the stall watchdog fires.
+    }
+
+    override func stopLoading() {}
 }
 
 private final class AdapterMockURLProtocol: URLProtocol {

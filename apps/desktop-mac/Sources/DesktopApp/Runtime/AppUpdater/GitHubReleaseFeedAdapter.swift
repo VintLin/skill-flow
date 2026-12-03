@@ -1,42 +1,278 @@
 import Foundation
 
+#if canImport(Darwin)
+import Darwin
+#endif
+
 struct GitHubReleaseFeedAdapter: ReleaseFeedAdapter {
-    private let checker: DesktopGitHubUpdateChecker
+    private let latestReleaseAPIURL = URL(string: "https://api.github.com/repos/VintLin/skill-flow/releases/latest")!
+    private let releasesAPIURL = URL(string: "https://api.github.com/repos/VintLin/skill-flow/releases?per_page=100")!
+    private let session: URLSession
+    private let gitHubCLIAPIFetcher: (@Sendable (String) async throws -> Data)?
+    private let preferredArchToken: String
 
     init(
         session: URLSession = .shared,
-        gitHubCLIAPIFetcher: (@Sendable (String) async throws -> Data)? = nil
+        gitHubCLIAPIFetcher: (@Sendable (String) async throws -> Data)? = Self.fetchWithGitHubCLI,
+        preferredArchToken: String? = nil
     ) {
-        self.checker = DesktopGitHubUpdateChecker(
-            session: session,
-            gitHubCLIAPIFetcher: gitHubCLIAPIFetcher ?? Self.fetchWithGitHubCLI
-        )
+        self.session = session
+        self.gitHubCLIAPIFetcher = gitHubCLIAPIFetcher
+        self.preferredArchToken = preferredArchToken ?? Self.currentArchitectureAssetToken()
     }
 
     init(
         session: URLSession = .shared,
-        gitHubCLIReleaseFetcher: (@Sendable () async throws -> Data)?
+        gitHubCLIReleaseFetcher: (@Sendable () async throws -> Data)?,
+        preferredArchToken: String? = nil
     ) {
-        self.checker = DesktopGitHubUpdateChecker(session: session, gitHubCLIReleaseFetcher: gitHubCLIReleaseFetcher)
+        self.session = session
+        if let gitHubCLIReleaseFetcher {
+            self.gitHubCLIAPIFetcher = { _ in try await gitHubCLIReleaseFetcher() }
+        } else {
+            self.gitHubCLIAPIFetcher = nil
+        }
+        self.preferredArchToken = preferredArchToken ?? Self.currentArchitectureAssetToken()
     }
 
     func fetchLatestRelease() async throws -> DesktopReleaseSummary {
-        DesktopReleaseSummary(try await checker.fetchLatestRelease())
+        if let gitHubCLIAPIFetcher,
+           let data = try? await gitHubCLIAPIFetcher("repos/VintLin/skill-flow/releases/latest"),
+           let release = try? Self.releaseSummary(from: data, preferredArch: preferredArchToken) {
+            return release
+        }
+
+        var request = URLRequest(url: latestReleaseAPIURL)
+        request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+        let (data, response) = try await session.data(for: request)
+        guard let httpResponse = response as? HTTPURLResponse, (200..<300).contains(httpResponse.statusCode) else {
+            throw DesktopUpdateCheckError.invalidResponse
+        }
+
+        return try Self.releaseSummary(from: data, preferredArch: preferredArchToken)
     }
 
     func fetchReleaseHistory() async throws -> [DesktopReleaseSummary] {
-        try await checker.fetchReleaseHistory().map(DesktopReleaseSummary.init)
+        if let gitHubCLIAPIFetcher,
+           let data = try? await gitHubCLIAPIFetcher("repos/VintLin/skill-flow/releases?per_page=100"),
+           let releases = try? Self.releaseHistory(from: data, preferredArch: preferredArchToken) {
+            return releases
+        }
+
+        var request = URLRequest(url: releasesAPIURL)
+        request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+        let (data, response) = try await session.data(for: request)
+        guard let httpResponse = response as? HTTPURLResponse, (200..<300).contains(httpResponse.statusCode) else {
+            throw DesktopUpdateCheckError.invalidResponse
+        }
+
+        return try Self.releaseHistory(from: data, preferredArch: preferredArchToken)
+    }
+
+    static func normalizedVersion(_ rawValue: String) -> String {
+        let trimmed = rawValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.hasPrefix("v") || trimmed.hasPrefix("V") {
+            return String(trimmed.dropFirst())
+        }
+        return trimmed
+    }
+
+    static func preferredInstallerURL(
+        from assets: [GitHubReleaseAsset],
+        preferredArch: String? = nil
+    ) -> URL? {
+        preferredAsset(from: assets, suffix: ".dmg", preferredArch: preferredArch ?? currentArchitectureAssetToken())?.url
+    }
+
+    static func preferredArchiveURL(
+        from assets: [GitHubReleaseAsset],
+        preferredArch: String? = nil
+    ) -> URL? {
+        preferredAsset(from: assets, suffix: ".zip", preferredArch: preferredArch ?? currentArchitectureAssetToken())?.url
+    }
+
+    static func checksumURL(from assets: [GitHubReleaseAsset]) -> URL? {
+        guard let asset = assets.first(where: { $0.name.lowercased() == "sha256.txt" }),
+              let url = URL(string: asset.browserDownloadURL),
+              isAllowedAssetURL(url, assetName: asset.name) else {
+            return nil
+        }
+        return url
+    }
+
+    static func currentArchitectureAssetToken(isRosettaTranslated: Bool? = nil) -> String {
+        if isRosettaTranslated == true {
+            return "arm64"
+        }
+        #if arch(x86_64)
+        if isRosettaTranslated == nil {
+            var translated: Int32 = 0
+            var size = MemoryLayout<Int32>.size
+            if sysctlbyname("sysctl.proc_translated", &translated, &size, nil, 0) == 0, translated == 1 {
+                return "arm64"
+            }
+        }
+        return "x86_64"
+        #elseif arch(arm64)
+        return "arm64"
+        #else
+        return "universal"
+        #endif
+    }
+
+    static func runCLIProcess(executable: String, arguments: [String]) throws -> Data {
+        let process = Process()
+        let outputPipe = Pipe()
+        process.executableURL = URL(fileURLWithPath: executable)
+        process.arguments = arguments
+        process.standardOutput = outputPipe
+        process.standardError = FileHandle.nullDevice
+
+        try process.run()
+        // Drain stdout before waitUntilExit so responses larger than the 64KB pipe buffer cannot deadlock.
+        let data = outputPipe.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+
+        guard process.terminationStatus == 0, !data.isEmpty else {
+            throw DesktopUpdateCheckError.invalidResponse
+        }
+        return data
+    }
+
+    private static func preferredAsset(
+        from assets: [GitHubReleaseAsset],
+        suffix: String,
+        preferredArch: String
+    ) -> (asset: GitHubReleaseAsset, url: URL)? {
+        let matchingAssets = assets.filter { $0.name.lowercased().hasSuffix(suffix) }
+        let preferredAsset = matchingAssets.first { $0.name.localizedCaseInsensitiveContains(preferredArch) }
+            ?? matchingAssets.first { $0.name.localizedCaseInsensitiveContains("universal") }
+            ?? matchingAssets.first
+        guard let preferredAsset,
+              let url = URL(string: preferredAsset.browserDownloadURL),
+              isAllowedAssetURL(url, assetName: preferredAsset.name) else {
+            return nil
+        }
+        return (preferredAsset, url)
+    }
+
+    private static func releaseHistory(from data: Data, preferredArch: String) throws -> [DesktopReleaseSummary] {
+        try JSONDecoder().decode([GitHubReleasePayload].self, from: data)
+            .filter { !($0.draft ?? false) && !($0.prerelease ?? false) }
+            .map { try releaseSummary(from: $0, preferredArch: preferredArch) }
+    }
+
+    private static func releaseSummary(from data: Data, preferredArch: String) throws -> DesktopReleaseSummary {
+        try releaseSummary(from: JSONDecoder().decode(GitHubReleasePayload.self, from: data), preferredArch: preferredArch)
+    }
+
+    private static func releaseSummary(from payload: GitHubReleasePayload, preferredArch: String) throws -> DesktopReleaseSummary {
+        guard let releaseURL = URL(string: payload.htmlURL),
+              isAllowedReleaseURL(releaseURL) else {
+            throw DesktopUpdateCheckError.invalidReleaseURL
+        }
+
+        let archive = preferredAsset(from: payload.assets, suffix: ".zip", preferredArch: preferredArch)
+        return DesktopReleaseSummary(
+            version: normalizedVersion(payload.tagName),
+            releaseURL: releaseURL,
+            archiveURL: archive?.url,
+            installerURL: preferredInstallerURL(from: payload.assets, preferredArch: preferredArch),
+            checksumURL: checksumURL(from: payload.assets),
+            publishedAt: payload.publishedAt.flatMap { ISO8601DateFormatter().date(from: $0) },
+            notes: payload.body ?? "",
+            assetSize: archive?.asset.size
+        )
+    }
+
+    private static func fetchWithGitHubCLI(apiPath: String) async throws -> Data {
+        guard let executable = resolveGitHubCLIExecutable() else {
+            throw DesktopUpdateCheckError.invalidResponse
+        }
+        return try await Task.detached(priority: .utility) {
+            try runCLIProcess(executable: executable, arguments: ["api", apiPath])
+        }.value
+    }
+
+    private static func resolveGitHubCLIExecutable(
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        isExecutable: (String) -> Bool = FileManager.default.isExecutableFile(atPath:)
+    ) -> String? {
+        var candidates = ["/opt/homebrew/bin/gh", "/usr/local/bin/gh"]
+        if let path = environment["PATH"] {
+            candidates.append(contentsOf: path.split(separator: ":").map { "\($0)/gh" })
+        }
+        return candidates.first { isExecutable($0) }
+    }
+
+    private static func isAllowedReleaseURL(_ url: URL) -> Bool {
+        guard url.scheme?.lowercased() == "https",
+              url.host?.lowercased() == "github.com" else {
+            return false
+        }
+        return url.path.hasPrefix("/VintLin/skill-flow/releases")
+    }
+
+    private static func isAllowedAssetURL(_ url: URL, assetName: String) -> Bool {
+        guard url.scheme?.lowercased() == "https",
+              url.host?.lowercased() == "github.com",
+              url.path.hasPrefix("/VintLin/skill-flow/releases/download/"),
+              !assetName.isEmpty,
+              url.lastPathComponent == assetName else {
+            return false
+        }
+        return true
     }
 }
 
-private extension GitHubReleaseFeedAdapter {
-    static func fetchWithGitHubCLI(_ path: String) async throws -> Data {
-        try await Task.detached(priority: .utility) {
-            guard let executable = ["/opt/homebrew/bin/gh", "/usr/local/bin/gh"]
-                .first(where: FileManager.default.isExecutableFile(atPath:)) else {
-                throw DesktopUpdateCheckError.invalidResponse
-            }
-            return try DesktopGitHubUpdateChecker.runCLIProcess(executable: executable, arguments: ["api", path])
-        }.value
+struct GitHubReleasePayload: Decodable {
+    let tagName: String
+    let htmlURL: String
+    let assets: [GitHubReleaseAsset]
+    let publishedAt: String?
+    let body: String?
+    let draft: Bool?
+    let prerelease: Bool?
+
+    enum CodingKeys: String, CodingKey {
+        case tagName = "tag_name"
+        case htmlURL = "html_url"
+        case assets
+        case publishedAt = "published_at"
+        case body
+        case draft
+        case prerelease
+    }
+}
+
+struct GitHubReleaseAsset: Decodable, Equatable {
+    let name: String
+    let browserDownloadURL: String
+    let size: Int64?
+
+    init(name: String, browserDownloadURL: String, size: Int64? = nil) {
+        self.name = name
+        self.browserDownloadURL = browserDownloadURL
+        self.size = size
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case name
+        case browserDownloadURL = "browser_download_url"
+        case size
+    }
+}
+
+enum DesktopUpdateCheckError: LocalizedError, Equatable {
+    case invalidResponse
+    case invalidReleaseURL
+
+    var errorDescription: String? {
+        switch self {
+        case .invalidResponse:
+            return "Invalid latest release response."
+        case .invalidReleaseURL:
+            return "Latest release URL is invalid."
+        }
     }
 }

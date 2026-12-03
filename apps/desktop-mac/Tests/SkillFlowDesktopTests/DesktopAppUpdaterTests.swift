@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import XCTest
 
@@ -214,6 +215,85 @@ final class DesktopAppUpdaterTests: XCTestCase {
         XCTAssertEqual(platform.installCalls, 2)
     }
 
+    func testDownloadRejectsArchiveReleaseWithoutChecksumURL() async {
+        let release = makeRelease(version: "2.0.0", includeChecksum: false)
+        let updater = makeUpdater(feed: TestReleaseFeed(latest: .success(release), history: .success([release])))
+
+        await updater.check(trigger: .manual)
+        await updater.download()
+
+        guard case let .failed(failure) = updater.snapshot.phase else {
+            return XCTFail("Expected checksum failure")
+        }
+        XCTAssertEqual(failure.stage, .download)
+        XCTAssertEqual(failure.detailMessage, AppUpdatePreparationError.checksumUnavailable.localizedDescription)
+    }
+
+    func testDownloadChecksumMismatchDeletesCorruptedArchive() async throws {
+        let stagingDir = FileManager.default.temporaryDirectory.appendingPathComponent("skillflow-checksum-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: stagingDir) }
+        let release = makeRelease(version: "2.0.0")
+        let platform = TestBundlePlatform(stagingDirectoryURL: stagingDir)
+        let updater = makeUpdater(
+            feed: TestReleaseFeed(latest: .success(release), history: .success([release])),
+            platform: platform,
+            checksumLoader: { _ in Data("0000000000000000000000000000000000000000000000000000000000000000  Skill-Flow-arm64.zip\n".utf8) }
+        )
+
+        await updater.check(trigger: .manual)
+        await updater.download()
+
+        guard case let .failed(failure) = updater.snapshot.phase else {
+            return XCTFail("Expected checksum mismatch failure")
+        }
+        XCTAssertEqual(failure.stage, .download)
+        XCTAssertEqual(failure.detailMessage, AppUpdatePreparationError.checksumMismatch.localizedDescription)
+        let archivePath = stagingDir.appendingPathComponent("Skill-Flow-arm64.zip").path
+        XCTAssertFalse(FileManager.default.fileExists(atPath: archivePath))
+    }
+
+    func testDownloadPublishesVerifyingChecksumStageBeforeVerificationCompletes() async {
+        let release = makeRelease(version: "2.0.0")
+        let observed = PhaseBox()
+        let updaterBox = UpdaterBox()
+        let updater = makeUpdater(
+            feed: TestReleaseFeed(latest: .success(release), history: .success([release])),
+            checksumLoader: { _ in
+                let step = await MainActor.run { updaterBox.updater?.snapshot.preparationStep }
+                observed.step = step
+                return Data("\(Self.archiveSHA256)  Skill-Flow-arm64.zip\n".utf8)
+            }
+        )
+        updaterBox.updater = updater
+
+        await updater.check(trigger: .manual)
+        await updater.download()
+
+        XCTAssertEqual(observed.step, .verifyingChecksum)
+        XCTAssertEqual(updater.snapshot.phase, .readyToInstall(release: release, installability: .automatic, gate: .ready))
+    }
+
+    func testInstallNowDoesNotInterruptNewlyActiveProtectedOperation() async {
+        let release = makeRelease(version: "2.0.0")
+        let platform = TestBundlePlatform()
+        let activity = ActivityBox(value: false)
+        let updater = makeUpdater(platform: platform, isProtectedOperationActive: { activity.value })
+
+        await updater.check(trigger: .manual)
+        await updater.download()
+        XCTAssertEqual(updater.snapshot.phase, .readyToInstall(release: release, installability: .automatic, gate: .ready))
+
+        activity.value = true
+        await updater.install(mode: .now)
+
+        XCTAssertEqual(platform.installCalls, 0)
+        XCTAssertEqual(updater.snapshot.phase, .readyToInstall(release: release, installability: .automatic, gate: .blockedByOperation))
+    }
+
+    private nonisolated static let archiveSHA256 = SHA256.hash(data: Data("archive".utf8))
+        .map { String(format: "%02x", $0) }
+        .joined()
+
     private func makeUpdater(
         version: String = "1.0.0",
         feed: TestReleaseFeed? = nil,
@@ -221,7 +301,8 @@ final class DesktopAppUpdaterTests: XCTestCase {
         platform: (any BundlePlatformAdapter)? = nil,
         store: TestUpdateStore? = nil,
         now: Date = Date(timeIntervalSince1970: 10_000),
-        isProtectedOperationActive: @escaping @Sendable () -> Bool = { false }
+        isProtectedOperationActive: @escaping @Sendable () -> Bool = { false },
+        checksumLoader: (@Sendable (URL) async throws -> Data)? = nil
     ) -> DesktopAppUpdater {
         let feed = feed ?? TestReleaseFeed(latest: .success(makeRelease(version: "2.0.0")), history: .success([makeRelease(version: "2.0.0")]))
         return DesktopAppUpdater(
@@ -232,16 +313,20 @@ final class DesktopAppUpdaterTests: XCTestCase {
             store: store ?? TestUpdateStore(),
             currentBundleURL: URL(fileURLWithPath: "/Applications/Skill Flow.app"),
             now: { now },
-            isProtectedOperationActive: isProtectedOperationActive
+            isProtectedOperationActive: isProtectedOperationActive,
+            checksumLoader: checksumLoader ?? { _ in
+                Data("\(Self.archiveSHA256)  Skill-Flow-arm64.zip\n".utf8)
+            }
         )
     }
 
-    private func makeRelease(version: String, notes: String = "") -> DesktopReleaseSummary {
+    private func makeRelease(version: String, notes: String = "", includeChecksum: Bool = true) -> DesktopReleaseSummary {
         DesktopReleaseSummary(
             version: version,
             releaseURL: URL(string: "https://github.com/VintLin/skill-flow/releases/tag/v\(version)")!,
             archiveURL: URL(string: "https://github.com/VintLin/skill-flow/releases/download/v\(version)/Skill-Flow-arm64.zip"),
             installerURL: URL(string: "https://github.com/VintLin/skill-flow/releases/download/v\(version)/Skill-Flow-arm64.dmg"),
+            checksumURL: includeChecksum ? URL(string: "https://github.com/VintLin/skill-flow/releases/download/v\(version)/sha256.txt") : nil,
             notes: notes,
             assetSize: 10
         )
@@ -284,23 +369,29 @@ private final class TestArchiveDownloader: ArchiveDownloadAdapter, @unchecked Se
     }
 }
 
-private final class TestBundlePlatform: BundlePlatformAdapter, PreparedBundleVerifying, @unchecked Sendable {
+private final class TestBundlePlatform: BundlePlatformAdapter, @unchecked Sendable {
     let installability: Installability
+    let stagingDirectoryURL: URL?
     var installError: BundlePlatformError?
     private(set) var steps: [PrepareStep] = []
     private(set) var installCalls = 0
     private(set) var quitInstallCalls = 0
     private(set) var stagedURL: URL?
 
-    init(installError: BundlePlatformError? = nil, installability: Installability = .automatic) {
+    init(
+        installError: BundlePlatformError? = nil,
+        installability: Installability = .automatic,
+        stagingDirectoryURL: URL? = nil
+    ) {
         self.installError = installError
         self.installability = installability
+        self.stagingDirectoryURL = stagingDirectoryURL
     }
 
     func assessInstallability(for bundleURL: URL) -> Installability { installability }
 
     func stagingDirectory(for bundleURL: URL) throws -> URL {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("skillflow-test-update", isDirectory: true)
+        let directory = stagingDirectoryURL ?? FileManager.default.temporaryDirectory.appendingPathComponent("skillflow-test-update", isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         return directory
     }
@@ -314,6 +405,8 @@ private final class TestBundlePlatform: BundlePlatformAdapter, PreparedBundleVer
         return staged
     }
 
+    func validateStagedBundle(_ bundleURL: URL, for currentBundleURL: URL, release: DesktopReleaseSummary) throws {}
+
     func install(stagedBundleURL: URL, currentBundleURL: URL, installability: Installability) throws {
         installCalls += 1
         if let installError { throw installError }
@@ -325,8 +418,6 @@ private final class TestBundlePlatform: BundlePlatformAdapter, PreparedBundleVer
         quitInstallCalls += 1
         return true
     }
-
-    func verifyPreparedBundle(bundleURL: URL, release: DesktopReleaseSummary) throws {}
 
     func cleanupStaleStaging() throws {}
 }
@@ -367,4 +458,12 @@ private final class ActivityBox: @unchecked Sendable {
     init(value: Bool) {
         self.value = value
     }
+}
+
+private final class PhaseBox: @unchecked Sendable {
+    var step: PrepareStep?
+}
+
+private final class UpdaterBox: @unchecked Sendable {
+    weak var updater: DesktopAppUpdater?
 }

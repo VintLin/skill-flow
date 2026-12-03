@@ -30,19 +30,6 @@ struct DesktopReleaseSummary: Equatable, Sendable, Codable {
         self.assetSize = assetSize
     }
 
-    init(_ release: DesktopReleaseInfo) {
-        self.init(
-            version: release.version,
-            releaseURL: release.releaseURL,
-            archiveURL: release.archiveURL,
-            installerURL: release.installerURL,
-            checksumURL: release.checksumURL,
-            publishedAt: release.publishedAt,
-            notes: release.notes,
-            assetSize: release.assetSize
-        )
-    }
-
     var releaseNotes: String { notes }
 }
 
@@ -220,14 +207,6 @@ struct AppUpdateSnapshot: Equatable, Sendable {
 }
 
 extension AppUpdateSnapshot {
-    typealias Phase = UpdatePhase
-    typealias Failure = UpdateFailure
-    typealias Installability = AppUpdateInstallability
-    typealias PrepareStep = AppUpdatePrepareStep
-    typealias RestartGate = AppUpdateRestartGate
-}
-
-extension AppUpdateSnapshot {
     var isActive: Bool {
         switch phase {
         case .available, .preparing, .readyToInstall, .installing, .restarting, .failed:
@@ -278,14 +257,6 @@ extension AppUpdateSnapshot {
     }
 }
 
-typealias Phase = UpdatePhase
-typealias Failure = UpdateFailure
-typealias FailureStage = UpdateFailureStage
-typealias FailureRecovery = UpdateFailureRecovery
-typealias AppUpdateInstallability = Installability
-typealias AppUpdatePrepareStep = PrepareStep
-typealias AppUpdateRestartGate = RestartGate
-
 struct PendingUpdate: Equatable, Sendable, Codable {
     let release: DesktopReleaseSummary
     let archiveURL: URL?
@@ -334,14 +305,11 @@ protocol BundlePlatformAdapter: Sendable {
         release: DesktopReleaseSummary,
         progress: @Sendable @escaping (PrepareStep) -> Void
     ) async throws -> URL
+    func validateStagedBundle(_ bundleURL: URL, for currentBundleURL: URL, release: DesktopReleaseSummary) throws
     func install(stagedBundleURL: URL, currentBundleURL: URL, installability: Installability) throws
     func relaunch(updatedBundleURL: URL) throws
     func installOnQuit(stagedBundleURL: URL, currentBundleURL: URL) throws -> Bool
     func cleanupStaleStaging() throws
-}
-
-protocol PreparedBundleVerifying: Sendable {
-    func verifyPreparedBundle(bundleURL: URL, release: DesktopReleaseSummary) throws
 }
 
 protocol UpdateStoreAdapter: Sendable {

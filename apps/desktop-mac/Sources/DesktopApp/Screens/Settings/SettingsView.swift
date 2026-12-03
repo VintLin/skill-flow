@@ -402,7 +402,7 @@ struct SettingsView: View {
         viewModel.updater.updatePreferences(preferences)
     }
 
-    private func updateProgressTitle(for step: AppUpdatePrepareStep) -> String {
+    private func updateProgressTitle(for step: PrepareStep) -> String {
         switch step {
         case let .downloading(receivedBytes, totalBytes, _):
             let percent = step.progressFraction * 100
@@ -446,7 +446,7 @@ struct SettingsView: View {
         }
     }
 
-    private func installabilityDescription(_ installability: AppUpdateInstallability, version: String) -> String {
+    private func installabilityDescription(_ installability: Installability, version: String) -> String {
         switch installability {
         case .automatic:
             return t("settings.row.check_updates.description.available", version)
@@ -457,7 +457,7 @@ struct SettingsView: View {
         }
     }
 
-    private func gateDescription(_ gate: AppUpdateRestartGate, installability: AppUpdateInstallability, fallback: String) -> String {
+    private func gateDescription(_ gate: RestartGate, installability: Installability, fallback: String) -> String {
         switch gate {
         case .ready:
             return fallback

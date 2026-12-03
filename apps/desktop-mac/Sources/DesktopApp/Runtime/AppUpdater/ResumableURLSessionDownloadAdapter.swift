@@ -136,18 +136,20 @@ private final class DownloadAttempt: NSObject, URLSessionDataDelegate, @unchecke
 
     func run() async throws -> DownloadResult {
         try await withCheckedThrowingContinuation { continuation in
-            lock.lock()
-            self.continuation = continuation
-            lock.unlock()
-
             var request = URLRequest(url: sourceURL)
             if existingBytes > 0 {
                 request.setValue("bytes=\(existingBytes)-", forHTTPHeaderField: "Range")
             }
             let session = URLSession(configuration: configuration, delegate: self, delegateQueue: nil)
+            let task = session.dataTask(with: request)
+            lock.lock()
+            self.continuation = continuation
             self.session = session
-            self.task = session.dataTask(with: request)
-            self.task?.resume()
+            self.task = task
+            self.lastDataAt = Date()
+            lock.unlock()
+
+            task.resume()
             Task { [weak self] in
                 await self?.watchForStall()
             }
@@ -184,7 +186,8 @@ private final class DownloadAttempt: NSObject, URLSessionDataDelegate, @unchecke
             try prepareFile(for: response)
             completionHandler(.allow)
             if response.statusCode == 416 {
-                finish(.success(DownloadResult(receivedBytes: receivedBytes)), cancelTask: false)
+                let bytes = lock.withLock { receivedBytes }
+                finish(.success(DownloadResult(receivedBytes: bytes)), cancelTask: false)
             }
         } catch {
             completionHandler(.cancel)
@@ -193,30 +196,36 @@ private final class DownloadAttempt: NSObject, URLSessionDataDelegate, @unchecke
     }
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        let update: ArchiveDownloadProgress?
         do {
-            try fileHandle?.write(contentsOf: data)
-            lock.lock()
-            receivedBytes += Int64(data.count)
-            let now = Date()
-            lastDataAt = now
-            samples.append((now, receivedBytes))
-            samples.removeAll { now.timeIntervalSince($0.date) > 5 }
-            let currentBytes = receivedBytes
-            let total = totalBytes
-            let speed: Double
-            if let first = samples.first, now.timeIntervalSince(first.date) > 0 {
-                speed = Double(currentBytes - first.bytes) / now.timeIntervalSince(first.date)
-            } else {
-                speed = 0
+            update = try lock.withLock {
+                guard !finished, let handle = fileHandle else { return nil }
+                try handle.write(contentsOf: data)
+                receivedBytes += Int64(data.count)
+                let now = Date()
+                lastDataAt = now
+                samples.append((now, receivedBytes))
+                samples.removeAll { now.timeIntervalSince($0.date) > 5 }
+                let currentBytes = receivedBytes
+                let total = totalBytes
+                let speed: Double
+                if let first = samples.first, now.timeIntervalSince(first.date) > 0 {
+                    speed = Double(currentBytes - first.bytes) / now.timeIntervalSince(first.date)
+                } else {
+                    speed = 0
+                }
+                return ArchiveDownloadProgress(
+                    receivedBytes: currentBytes,
+                    totalBytes: total ?? expectedSize,
+                    speedBytesPerSecond: speed
+                )
             }
-            lock.unlock()
-            progress(ArchiveDownloadProgress(
-                receivedBytes: currentBytes,
-                totalBytes: total ?? expectedSize,
-                speedBytesPerSecond: speed
-            ))
         } catch {
             finish(.failure(error), cancelTask: true)
+            return
+        }
+        if let update {
+            progress(update)
         }
     }
 
@@ -224,36 +233,41 @@ private final class DownloadAttempt: NSObject, URLSessionDataDelegate, @unchecke
         if let error {
             finish(.failure(error), cancelTask: false)
         } else {
-            finish(.success(DownloadResult(receivedBytes: receivedBytes)), cancelTask: false)
+            let bytes = lock.withLock { receivedBytes }
+            finish(.success(DownloadResult(receivedBytes: bytes)), cancelTask: false)
         }
     }
 
     private func prepareFile(for response: HTTPURLResponse) throws {
-        switch response.statusCode {
-        case 200:
-            receivedBytes = 0
-            try openFile(reset: true)
-            totalBytes = response.expectedContentLength > 0 ? response.expectedContentLength : expectedSize
-        case 206:
-            guard let value = response.value(forHTTPHeaderField: "Content-Range"),
-                  let range = parseContentRange(value),
-                  range.start == existingBytes else {
-                throw ResumableDownloadError.invalidContentRange
+        try lock.withLock {
+            guard !finished else { throw CancellationError() }
+            switch response.statusCode {
+            case 200:
+                receivedBytes = 0
+                try openFileLocked(reset: true)
+                totalBytes = response.expectedContentLength > 0 ? response.expectedContentLength : expectedSize
+            case 206:
+                guard let value = response.value(forHTTPHeaderField: "Content-Range"),
+                      let range = parseContentRange(value),
+                      range.start == existingBytes else {
+                    throw ResumableDownloadError.invalidContentRange
+                }
+                receivedBytes = existingBytes
+                totalBytes = range.total ?? expectedSize
+                try openFileLocked(reset: false)
+            case 416:
+                guard existingBytes > 0,
+                      let value = response.value(forHTTPHeaderField: "Content-Range"),
+                      let range = parseContentRange(value),
+                      range.total == existingBytes else {
+                    throw ResumableDownloadError.invalidContentRange
+                }
+                receivedBytes = existingBytes
+                totalBytes = existingBytes
+                try openFileLocked(reset: false)
+            default:
+                throw ResumableDownloadError.invalidResponse
             }
-            receivedBytes = existingBytes
-            totalBytes = range.total ?? expectedSize
-            try openFile(reset: false)
-        case 416:
-            guard existingBytes > 0,
-                  let value = response.value(forHTTPHeaderField: "Content-Range"),
-                  let range = parseContentRange(value),
-                  range.total == existingBytes else {
-                throw ResumableDownloadError.invalidContentRange
-            }
-            totalBytes = existingBytes
-            try openFile(reset: false)
-        default:
-            throw ResumableDownloadError.invalidResponse
         }
     }
 
@@ -270,7 +284,7 @@ private final class DownloadAttempt: NSObject, URLSessionDataDelegate, @unchecke
         return (start, end, total)
     }
 
-    private func openFile(reset: Bool) throws {
+    private func openFileLocked(reset: Bool) throws {
         if !FileManager.default.fileExists(atPath: destinationURL.path) {
             FileManager.default.createFile(atPath: destinationURL.path, contents: nil)
         }
@@ -284,19 +298,29 @@ private final class DownloadAttempt: NSObject, URLSessionDataDelegate, @unchecke
     }
 
     private func finish(_ result: Swift.Result<DownloadResult, Error>, cancelTask: Bool) {
-        lock.lock()
-        guard !finished else {
-            lock.unlock()
-            return
+        let stolen: (
+            continuation: CheckedContinuation<DownloadResult, Error>?,
+            handle: FileHandle?,
+            task: URLSessionDataTask?,
+            session: URLSession?
+        )? = lock.withLock {
+            guard !finished else { return nil }
+            finished = true
+            let continuation = self.continuation
+            let handle = self.fileHandle
+            let task = self.task
+            let session = self.session
+            self.continuation = nil
+            self.fileHandle = nil
+            self.task = nil
+            self.session = nil
+            return (continuation, handle, task, session)
         }
-        finished = true
-        let continuation = self.continuation
-        self.continuation = nil
-        lock.unlock()
-        try? fileHandle?.close()
-        if cancelTask { task?.cancel() }
-        session?.invalidateAndCancel()
-        guard let continuation else { return }
+        guard let stolen else { return }
+        try? stolen.handle?.close()
+        if cancelTask { stolen.task?.cancel() }
+        stolen.session?.invalidateAndCancel()
+        guard let continuation = stolen.continuation else { return }
         switch result {
         case let .success(value): continuation.resume(returning: value)
         case let .failure(error): continuation.resume(throwing: error)

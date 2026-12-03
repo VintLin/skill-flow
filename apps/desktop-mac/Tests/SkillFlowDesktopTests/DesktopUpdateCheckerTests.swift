@@ -36,7 +36,7 @@ final class DesktopUpdateCheckerTests: XCTestCase {
             return (response, Data(body.utf8))
         }
 
-        let checker = DesktopGitHubUpdateChecker(session: Self.mockSession(), gitHubCLIReleaseFetcher: nil)
+        let checker = GitHubReleaseFeedAdapter(session: Self.mockSession(), gitHubCLIReleaseFetcher: nil)
         let release = try await checker.fetchLatestRelease()
 
         XCTAssertEqual(release.version, "1.3.6")
@@ -66,7 +66,7 @@ final class DesktopUpdateCheckerTests: XCTestCase {
             return (response, Data(body.utf8))
         }
 
-        let checker = DesktopGitHubUpdateChecker(session: Self.mockSession(), gitHubCLIReleaseFetcher: nil)
+        let checker = GitHubReleaseFeedAdapter(session: Self.mockSession(), gitHubCLIReleaseFetcher: nil)
         let releases = try await checker.fetchReleaseHistory()
 
         XCTAssertEqual(releases.first?.notes, "Bug fixes")
@@ -88,7 +88,7 @@ final class DesktopUpdateCheckerTests: XCTestCase {
             return (response, Data(body.utf8))
         }
 
-        let checker = DesktopGitHubUpdateChecker(session: Self.mockSession(), gitHubCLIReleaseFetcher: nil)
+        let checker = GitHubReleaseFeedAdapter(session: Self.mockSession(), gitHubCLIReleaseFetcher: nil)
         let releases = try await checker.fetchReleaseHistory()
 
         XCTAssertEqual(releases.map(\.version), ["1.6.24"])
@@ -114,7 +114,7 @@ final class DesktopUpdateCheckerTests: XCTestCase {
         }
         """
 
-        let checker = DesktopGitHubUpdateChecker(
+        let checker = GitHubReleaseFeedAdapter(
             session: Self.mockSession(),
             gitHubCLIReleaseFetcher: { Data(body.utf8) }
         )
@@ -140,7 +140,7 @@ final class DesktopUpdateCheckerTests: XCTestCase {
         }]
         """
 
-        let checker = DesktopGitHubUpdateChecker(
+        let checker = GitHubReleaseFeedAdapter(
             session: Self.mockSession(),
             gitHubCLIAPIFetcher: { apiPath in
                 XCTAssertEqual(apiPath, "repos/VintLin/skill-flow/releases?per_page=100")
@@ -154,7 +154,7 @@ final class DesktopUpdateCheckerTests: XCTestCase {
     }
 
     func testRunCLIProcessDrainsOutputsLargerThanPipeBufferWithoutDeadlock() throws {
-        let data = try DesktopGitHubUpdateChecker.runCLIProcess(
+        let data = try GitHubReleaseFeedAdapter.runCLIProcess(
             executable: "/usr/bin/python3",
             arguments: ["-c", "import sys; sys.stdout.write('x' * 262144); sys.stderr.write('e' * 131072)"]
         )
@@ -188,7 +188,7 @@ final class DesktopUpdateCheckerTests: XCTestCase {
             return (response, Data(body.utf8))
         }
 
-        let checker = DesktopGitHubUpdateChecker(
+        let checker = GitHubReleaseFeedAdapter(
             session: Self.mockSession(),
             gitHubCLIReleaseFetcher: { throw DesktopUpdateCheckError.invalidResponse }
         )
@@ -217,7 +217,7 @@ final class DesktopUpdateCheckerTests: XCTestCase {
             return (response, Data(body.utf8))
         }
 
-        let checker = DesktopGitHubUpdateChecker(session: Self.mockSession(), gitHubCLIReleaseFetcher: nil)
+        let checker = GitHubReleaseFeedAdapter(session: Self.mockSession(), gitHubCLIReleaseFetcher: nil)
 
         do {
             _ = try await checker.fetchLatestRelease()
@@ -230,7 +230,7 @@ final class DesktopUpdateCheckerTests: XCTestCase {
     }
 
     func testPreferredInstallerURLRejectsUnexpectedHost() {
-        let installerURL = DesktopGitHubUpdateChecker.preferredInstallerURL(from: [
+        let installerURL = GitHubReleaseFeedAdapter.preferredInstallerURL(from: [
             GitHubReleaseAsset(
                 name: "Skill-Flow-universal.dmg",
                 browserDownloadURL: "https://example.com/VintLin/skill-flow/releases/download/v1.3.6/Skill-Flow-universal.dmg"
@@ -241,7 +241,7 @@ final class DesktopUpdateCheckerTests: XCTestCase {
     }
 
     func testPreferredInstallerURLRejectsWrongGitHubRepo() {
-        let installerURL = DesktopGitHubUpdateChecker.preferredInstallerURL(from: [
+        let installerURL = GitHubReleaseFeedAdapter.preferredInstallerURL(from: [
             GitHubReleaseAsset(
                 name: "Skill-Flow-universal.dmg",
                 browserDownloadURL: "https://github.com/attacker/repo/releases/download/v1.3.6/Skill-Flow-universal.dmg"
@@ -252,7 +252,7 @@ final class DesktopUpdateCheckerTests: XCTestCase {
     }
 
     func testPreferredInstallerURLRejectsNonReleaseGitHubPath() {
-        let installerURL = DesktopGitHubUpdateChecker.preferredInstallerURL(from: [
+        let installerURL = GitHubReleaseFeedAdapter.preferredInstallerURL(from: [
             GitHubReleaseAsset(
                 name: "Skill-Flow-universal.dmg",
                 browserDownloadURL: "https://github.com/VintLin/skill-flow/raw/main/Skill-Flow-universal.dmg"
@@ -264,7 +264,7 @@ final class DesktopUpdateCheckerTests: XCTestCase {
 
     func testPreferredInstallerURLFallsBackToUniversalDMG() {
         let universalURL = "https://github.com/VintLin/skill-flow/releases/download/v1.3.6/Skill-Flow-universal.dmg"
-        let installerURL = DesktopGitHubUpdateChecker.preferredInstallerURL(from: [
+        let installerURL = GitHubReleaseFeedAdapter.preferredInstallerURL(from: [
             GitHubReleaseAsset(
                 name: "Skill-Flow-universal.dmg",
                 browserDownloadURL: universalURL
@@ -279,7 +279,7 @@ final class DesktopUpdateCheckerTests: XCTestCase {
     }
 
     func testPreferredInstallerURLRejectsNonHTTPURL() {
-        let installerURL = DesktopGitHubUpdateChecker.preferredInstallerURL(from: [
+        let installerURL = GitHubReleaseFeedAdapter.preferredInstallerURL(from: [
             GitHubReleaseAsset(
                 name: "Skill-Flow-universal.dmg",
                 browserDownloadURL: "file:///tmp/Skill-Flow-universal.dmg"

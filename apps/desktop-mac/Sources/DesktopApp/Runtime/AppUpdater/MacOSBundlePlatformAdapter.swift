@@ -4,7 +4,7 @@ import Foundation
 import Darwin
 #endif
 
-final class MacOSBundlePlatformAdapter: BundlePlatformAdapter, PreparedBundleVerifying, @unchecked Sendable {
+final class MacOSBundlePlatformAdapter: BundlePlatformAdapter, @unchecked Sendable {
     typealias CommandRunner = @Sendable (String, [String]) throws -> String
     typealias AdministratorInstaller = @Sendable (URL, URL) throws -> Void
 
@@ -16,6 +16,7 @@ final class MacOSBundlePlatformAdapter: BundlePlatformAdapter, PreparedBundleVer
     private let expectedTeamIdentifier: String?
     private let targetArchitecture: String
     private let cacheDirectory: URL
+    private let readOnlyVolumeChecker: @Sendable (URL) -> Bool
 
     init(
         currentBundleURL: URL = Bundle.main.bundleURL,
@@ -25,7 +26,8 @@ final class MacOSBundlePlatformAdapter: BundlePlatformAdapter, PreparedBundleVer
         expectedTeamIdentifier: String? = nil,
         targetArchitecture: String? = nil,
         commandRunner: @escaping CommandRunner = MacOSBundlePlatformAdapter.runCommand,
-        administratorInstaller: AdministratorInstaller? = nil
+        administratorInstaller: AdministratorInstaller? = nil,
+        isReadOnlyVolume: (@Sendable (URL) -> Bool)? = nil
     ) {
         self.currentBundleURL = currentBundleURL
         self.fileManager = fileManager
@@ -36,11 +38,12 @@ final class MacOSBundlePlatformAdapter: BundlePlatformAdapter, PreparedBundleVer
         self.targetArchitecture = targetArchitecture ?? Self.currentArchitecture()
         self.commandRunner = commandRunner
         self.administratorInstaller = administratorInstaller
+        self.readOnlyVolumeChecker = isReadOnlyVolume ?? Self.statfsIsReadOnlyVolume
     }
 
     func assessInstallability(for bundleURL: URL) -> Installability {
         if bundleURL.path.contains("/AppTranslocation/") { return .manualOnly(.translocated) }
-        if volumeIsReadOnly(at: bundleURL) { return .manualOnly(.readOnlyVolume) }
+        if readOnlyVolumeChecker(bundleURL) { return .manualOnly(.readOnlyVolume) }
         let parent = bundleURL.deletingLastPathComponent()
         guard fileManager.isWritableFile(atPath: parent.path) else { return .requiresAdmin }
         if fileManager.fileExists(atPath: bundleURL.path), !fileManager.isWritableFile(atPath: bundleURL.path) {
@@ -86,7 +89,13 @@ final class MacOSBundlePlatformAdapter: BundlePlatformAdapter, PreparedBundleVer
         return payloadURL
     }
 
-    func verifyPreparedBundle(bundleURL: URL, release: DesktopReleaseSummary) throws {
+    func validateStagedBundle(_ bundleURL: URL, for currentBundleURL: URL, release: DesktopReleaseSummary) throws {
+        if assessInstallability(for: currentBundleURL) == .automatic {
+            let expectedStaging = try stagingDirectory(for: currentBundleURL)
+            guard bundleURL.deletingLastPathComponent().standardizedFileURL == expectedStaging.standardizedFileURL else {
+                throw BundlePlatformError.invalidArchive
+            }
+        }
         try verify(bundleURL: bundleURL, expectedVersion: release.version)
     }
 
@@ -101,7 +110,7 @@ final class MacOSBundlePlatformAdapter: BundlePlatformAdapter, PreparedBundleVer
                 } catch let error as BundlePlatformError {
                     throw error
                 } catch {
-                    if (error as NSError).code == -128 { throw BundlePlatformError.userCanceled }
+                    if Self.isUserCanceledError(error) { throw BundlePlatformError.userCanceled }
                     throw BundlePlatformError.replacementFailed
                 }
             } else {
@@ -113,9 +122,8 @@ final class MacOSBundlePlatformAdapter: BundlePlatformAdapter, PreparedBundleVer
                 let script = "do shell script \"\(appleScriptCommand)\" with administrator privileges"
                 do {
                     _ = try commandRunner("/usr/bin/osascript", ["-e", script])
-                } catch let error as NSError where error.code == -128 {
-                    throw BundlePlatformError.userCanceled
                 } catch {
+                    if Self.isUserCanceledError(error) { throw BundlePlatformError.userCanceled }
                     throw BundlePlatformError.replacementFailed
                 }
             }
@@ -158,16 +166,16 @@ final class MacOSBundlePlatformAdapter: BundlePlatformAdapter, PreparedBundleVer
     static func relaunchScript(pid: Int32, appURL: URL, executableURL: URL, logURL: URL) -> String {
         """
         # This helper is spawned with POSIX_SPAWN_SETSID so it survives app exit.
-        log=\"\(shellQuote(logURL.path))\"
-        mkdir -p \"$(dirname \"$log\")\"
-        if [ -f \"$log\" ] && [ \"$(wc -c < \"$log\")\" -gt 65536 ]; then mv \"$log\" \"$log.1\"; fi
-        echo \"relaunch pid=\(pid) app=\(appURL.path)\" >> \"$log\"
-        while kill -0 \"\(pid)\" 2>/dev/null; do sleep 0.1; done
+        log=\(shellQuote(logURL.path))
+        mkdir -p "$(dirname "$log")"
+        if [ -f "$log" ] && [ "$(wc -c < "$log")" -gt 65536 ]; then mv "$log" "$log.1"; fi
+        printf 'relaunch pid=%s app=%s\\n' \(pid) \(shellQuote(appURL.path)) >> "$log"
+        while kill -0 "\(pid)" 2>/dev/null; do sleep 0.1; done
         for delay in 0.5 1 1 2 2 3 4; do
-            if /usr/bin/open -n \(shellQuote(appURL.path)) >> \"$log\" 2>&1; then exit 0; fi
-          sleep \"$delay\"
+            if /usr/bin/open -n \(shellQuote(appURL.path)) >> "$log" 2>&1; then exit 0; fi
+          sleep "$delay"
         done
-        echo \"open failed, falling back to executable\" >> \"$log\"
+        echo "open failed, falling back to executable" >> "$log"
         exec \(shellQuote(executableURL.path))
         """
     }
@@ -243,7 +251,7 @@ final class MacOSBundlePlatformAdapter: BundlePlatformAdapter, PreparedBundleVer
             .map { String($0.dropFirst("TeamIdentifier=".count)) }
     }
 
-    private func volumeIsReadOnly(at url: URL) -> Bool {
+    private static func statfsIsReadOnlyVolume(at url: URL) -> Bool {
         #if canImport(Darwin)
         var stats = statfs()
         guard statfs(url.path, &stats) == 0 else { return false }
@@ -251,6 +259,13 @@ final class MacOSBundlePlatformAdapter: BundlePlatformAdapter, PreparedBundleVer
         #else
         return false
         #endif
+    }
+
+    static func isUserCanceledError(_ error: Error) -> Bool {
+        let nsError = error as NSError
+        if nsError.code == -128 { return true }
+        let message = nsError.localizedDescription.lowercased()
+        return message.contains("-128") || message.contains("user canceled")
     }
 
     private func rotateLog(at url: URL) {
@@ -289,7 +304,9 @@ final class MacOSBundlePlatformAdapter: BundlePlatformAdapter, PreparedBundleVer
         let output = pipe.fileHandleForReading.readDataToEndOfFile()
         process.waitUntilExit()
         guard process.terminationStatus == 0 else {
-            throw NSError(domain: "MacOSBundlePlatformAdapter", code: Int(process.terminationStatus))
+            let message = String(decoding: output, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+            let userInfo: [String: Any]? = message.isEmpty ? nil : [NSLocalizedDescriptionKey: message]
+            throw NSError(domain: "MacOSBundlePlatformAdapter", code: Int(process.terminationStatus), userInfo: userInfo)
         }
         return String(decoding: output, as: UTF8.self)
     }

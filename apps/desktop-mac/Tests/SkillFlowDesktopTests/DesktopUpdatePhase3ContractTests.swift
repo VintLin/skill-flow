@@ -3,6 +3,7 @@ import XCTest
 
 @testable import SkillFlowDesktop
 
+@MainActor
 final class DesktopUpdatePhase3ContractTests: XCTestCase {
     func testBackgroundCheckFailureStaysHiddenWhileManualFailureUsesIndicator() {
         let release = release(version: "2.0.0")

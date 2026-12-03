@@ -8,11 +8,6 @@ import AppKit
 @MainActor
 @Observable
 final class DesktopAppUpdater {
-    typealias Phase = UpdatePhase
-    typealias Failure = UpdateFailure
-    typealias Installability = AppUpdateInstallability
-    typealias PrepareStep = AppUpdatePrepareStep
-    typealias RestartGate = AppUpdateRestartGate
     private(set) var snapshot: AppUpdateSnapshot
 
     @ObservationIgnored private let releaseFeed: any ReleaseFeedAdapter
@@ -84,23 +79,15 @@ final class DesktopAppUpdater {
             return
         }
 
-        if bundlePlatform is MacOSBundlePlatformAdapter,
-           let stagingDirectory = try? bundlePlatform.stagingDirectory(for: currentBundleURL),
-           bundlePlatform.assessInstallability(for: currentBundleURL) == .automatic,
-           stagedURL.deletingLastPathComponent().standardizedFileURL != stagingDirectory.standardizedFileURL {
+        let platform = bundlePlatform
+        let bundleURL = currentBundleURL
+        do {
+            try await Task.detached(priority: .utility) {
+                try platform.validateStagedBundle(stagedURL, for: bundleURL, release: pending.release)
+            }.value
+        } catch {
             store.pendingUpdate = nil
             return
-        }
-
-        if let verifier = bundlePlatform as? any PreparedBundleVerifying {
-            do {
-                try await Task.detached(priority: .utility) {
-                    try verifier.verifyPreparedBundle(bundleURL: stagedURL, release: pending.release)
-                }.value
-            } catch {
-                store.pendingUpdate = nil
-                return
-            }
         }
 
         currentRelease = pending.release
@@ -172,15 +159,25 @@ final class DesktopAppUpdater {
                     }
                 }
             }
-            try await verifyChecksumIfPresent(archiveURL: destinationURL, release: release)
             setSnapshot(phase: .preparing(release: release, step: .verifyingChecksum))
-            setSnapshot(phase: .preparing(release: release, step: .unpacking))
-            let stagedURL = try await bundlePlatform.prepare(archiveURL: destinationURL, release: release) { [weak self] step in
-                Task { @MainActor [weak self] in
-                    self?.setSnapshot(phase: .preparing(release: release, step: step))
-                }
+            do {
+                try await verifyChecksum(archiveURL: destinationURL, release: release)
+            } catch {
+                try? FileManager.default.removeItem(at: destinationURL)
+                throw error
             }
-            setSnapshot(phase: .preparing(release: release, step: .verifyingSignature))
+            setSnapshot(phase: .preparing(release: release, step: .unpacking))
+            let stagedURL: URL
+            do {
+                stagedURL = try await bundlePlatform.prepare(archiveURL: destinationURL, release: release) { [weak self] step in
+                    Task { @MainActor [weak self] in
+                        self?.setSnapshot(phase: .preparing(release: release, step: step))
+                    }
+                }
+            } catch {
+                try? FileManager.default.removeItem(at: destinationURL)
+                throw error
+            }
             currentStagedBundleURL = stagedURL
             store.pendingUpdate = PendingUpdate(release: release, archiveURL: destinationURL, stagedBundleURL: stagedURL)
             let installability = bundlePlatform.assessInstallability(for: currentBundleURL)
@@ -220,13 +217,23 @@ final class DesktopAppUpdater {
             return
         }
         guard let stagedURL = currentStagedBundleURL ?? store.pendingUpdate?.stagedBundleURL else { return }
-        if mode == .whenIdle, isProtectedOperationActive() {
-            queuedInstall = true
-            setSnapshot(phase: .readyToInstall(release: release, installability: installability, gate: .waitingForIdle))
+        if isProtectedOperationActive() {
+            if mode == .whenIdle {
+                queuedInstall = true
+                setSnapshot(phase: .readyToInstall(release: release, installability: installability, gate: .waitingForIdle))
+            } else {
+                let currentGate: RestartGate = {
+                    if case let .readyToInstall(_, _, gate) = snapshot.phase, gate == .waitingForIdle {
+                        return .waitingForIdle
+                    }
+                    return .blockedByOperation
+                }()
+                setSnapshot(phase: .readyToInstall(release: release, installability: installability, gate: currentGate))
+            }
             return
         }
 
-        if mode == .now, isManualOnly(installability) {
+        if isManualOnly(installability) {
             openReleasePage()
             return
         }
@@ -237,7 +244,11 @@ final class DesktopAppUpdater {
             setSnapshot(phase: .restarting(version: release.version))
             try bundlePlatform.relaunch(updatedBundleURL: currentBundleURL)
         } catch BundlePlatformError.userCanceled {
-            setSnapshot(phase: .readyToInstall(release: release, installability: installability, gate: .ready))
+            setSnapshot(phase: .readyToInstall(
+                release: release,
+                installability: installability,
+                gate: isProtectedOperationActive() ? .blockedByOperation : .ready
+            ))
         } catch {
             setSnapshot(phase: .failed(UpdateFailure(
                 stage: .install,
@@ -253,7 +264,7 @@ final class DesktopAppUpdater {
         let active = isProtectedOperationActive()
         if gate == .waitingForIdle, !active, queuedInstall {
             queuedInstall = false
-            Task { await self.install(mode: .now) }
+            Task { await self.install(mode: .whenIdle) }
         } else {
             let nextGate: RestartGate = active ? .blockedByOperation : .ready
             if gate != .waitingForIdle {
@@ -461,8 +472,10 @@ final class DesktopAppUpdater {
         return false
     }
 
-    private func verifyChecksumIfPresent(archiveURL: URL, release: DesktopReleaseSummary) async throws {
-        guard let checksumURL = release.checksumURL else { return }
+    private func verifyChecksum(archiveURL: URL, release: DesktopReleaseSummary) async throws {
+        guard let checksumURL = release.checksumURL else {
+            throw AppUpdatePreparationError.checksumUnavailable
+        }
         let data = try await checksumLoader(checksumURL)
         guard let text = String(data: data, encoding: .utf8) else {
             throw AppUpdatePreparationError.checksumUnavailable

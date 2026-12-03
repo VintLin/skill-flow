@@ -105,7 +105,7 @@ struct DesktopUpdateDetailView: View {
                 if case .manualOnly = installability {
                     primaryButton(t("settings.action.open_releases")) { viewModel.updater.openReleasePage() }
                 } else {
-                    primaryButton(t("settings.action.restart_update")) { Task { await viewModel.updater.install(mode: .now) } }
+                    primaryButton(t("settings.action.restart_update")) { Task { await viewModel.updater.install(mode: .whenIdle) } }
                 }
             }
         case let .failed(failure):
@@ -115,7 +115,7 @@ struct DesktopUpdateDetailView: View {
                     switch failure.stage {
                     case .check: await viewModel.updater.check(trigger: .manual)
                     case .download: await viewModel.updater.download()
-                    case .install: await viewModel.updater.install(mode: .now)
+                    case .install: await viewModel.updater.install(mode: .whenIdle)
                     }
                 }
             }
