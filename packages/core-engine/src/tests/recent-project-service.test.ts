@@ -24,6 +24,14 @@ describe("recent project service", () => {
       observations,
       status: "complete" as const,
       sources: [],
+      cacheStats: {
+        fullCacheHit: false,
+        reusedFiles: 0,
+        incrementallyParsedFiles: 0,
+        fullyParsedFiles: 0,
+        removedFiles: 0,
+        bytesRead: 0,
+      },
     };
   }
 
@@ -319,6 +327,39 @@ describe("recent project service", () => {
       expect.objectContaining({ projectPath: resolvedProjectPath }),
     ]));
     expect(second).toEqual([]);
+  });
+
+  test("listRecentProjects preserves OpenCode projects across SQLite session refreshes", async () => {
+    const homeDir = path.join(tempRoot, "home");
+    const cacheRoot = path.join(tempRoot, "cache");
+    const projectA = path.join(tempRoot, "opencode-project-a");
+    const projectB = path.join(tempRoot, "opencode-project-b");
+    const databasePath = path.join(homeDir, ".local", "share", "opencode", "opencode.db");
+    await fs.mkdir(projectA, { recursive: true });
+    await fs.mkdir(projectB, { recursive: true });
+    await fs.mkdir(path.dirname(databasePath), { recursive: true });
+    execFileSync("sqlite3", [
+      databasePath,
+      `CREATE TABLE session (id TEXT, directory TEXT); INSERT INTO session VALUES ('session-a', '${projectA}');`,
+    ]);
+
+    const service = new RecentProjectService(homeDir, cacheRoot);
+    const first = await service.listRecentProjects();
+    execFileSync("sqlite3", [
+      databasePath,
+      `INSERT INTO session VALUES ('session-b', '${projectB}');`,
+    ]);
+    const second = await service.listRecentProjects();
+    const third = await service.listRecentProjects();
+
+    expect(first.map((project) => project.projectPath)).toEqual([await fs.realpath(projectA)]);
+    expect(second.map((project) => project.projectPath).sort()).toEqual([
+      await fs.realpath(projectA),
+      await fs.realpath(projectB),
+    ].sort());
+    expect(third.map((project) => project.projectPath).sort()).toEqual(
+      second.map((project) => project.projectPath).sort(),
+    );
   });
 
   test("listRecentProjects aggregates every registered Agent source into one project", async () => {
