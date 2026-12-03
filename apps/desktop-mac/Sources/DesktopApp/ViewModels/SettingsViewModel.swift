@@ -439,10 +439,14 @@ final class SettingsViewModel {
             latestVersion = release.version
             releaseURL = release.releaseURL
             let history = try? await updateChecker.fetchReleaseHistory()
-            releaseNotesUnavailable = history == nil
-            releaseNotes = history?.filter {
+            let filteredHistory = history?.filter {
                 Self.isVersion($0.version, newerThan: currentVersion)
-            } ?? [release]
+            }
+            let resolvedNotes = (filteredHistory?.isEmpty == false) ? (filteredHistory ?? [release]) : [release]
+            releaseNotes = resolvedNotes
+            releaseNotesUnavailable = history == nil && resolvedNotes.allSatisfy {
+                $0.notes.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            }
             if Self.isVersion(release.version, newerThan: currentVersion) {
                 if release.archiveURL != nil, release.checksumURL != nil {
                     updateStatus = .available

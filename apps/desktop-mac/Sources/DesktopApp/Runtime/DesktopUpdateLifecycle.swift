@@ -294,7 +294,7 @@ struct DesktopUpdateInstaller {
                 throw DesktopUpdateLifecycleError.invalidCodeSignature
             }
             let architectures = try runOutput("/usr/bin/lipo", arguments: ["-archs", stagedAppURL.appendingPathComponent("Contents/MacOS/SkillFlowDesktop").path])
-            guard architectures.split(separator: " ").contains(Substring(expectedArchitecture)) else {
+            guard supportsArchitecture(architectures, expected: expectedArchitecture) else {
                 throw DesktopUpdateLifecycleError.invalidCodeSignature
             }
         } catch {
@@ -322,6 +322,12 @@ struct DesktopUpdateInstaller {
             throw DesktopUpdateLifecycleError.invalidArchive
         }
         return String(data: outputPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+    }
+
+    static func supportsArchitecture(_ lipoOutput: String, expected: String) -> Bool {
+        lipoOutput
+            .split(whereSeparator: \.isWhitespace)
+            .contains(Substring(expected))
     }
 
     private static func currentArchitectureAssetToken() -> String {

@@ -73,7 +73,7 @@ struct SettingsView: View {
         case pageBackground
     }
 
-    private let controlColumnWidth: CGFloat = 168
+    private let controlColumnWidth: CGFloat = SettingsView.actionControlWidth
     private let dropdownControlWidth: CGFloat = 148
 
     private var colorScheme: ColorScheme {
@@ -238,38 +238,19 @@ struct SettingsView: View {
                         }
 
                         settingsRow(title: t("settings.row.check_updates.title"), description: updateStatusDescription) {
-                            if viewModel.updateStatus == .downloading {
-                                Button {
+                            if let progressFraction = Self.updateButtonProgressFraction(
+                                for: viewModel.updateStatus,
+                                progress: viewModel.updateProgress
+                            ) {
+                                settingsActionProgressButton(
+                                    Self.updateButtonProgressTitle(
+                                        for: viewModel.updateStatus,
+                                        progress: viewModel.updateProgress
+                                    ),
+                                    progress: progressFraction
+                                ) {
                                     isUpdateDetailPresented = true
-                                } label: {
-                                    VStack(alignment: .trailing, spacing: 4) {
-                                        ProgressView(value: viewModel.updateProgress)
-                                            .frame(width: controlColumnWidth)
-                                        Text(
-                                            t(
-                                                "settings.update.progress",
-                                                "\(Int(viewModel.updateProgress * 100))%",
-                                                formatBytes(viewModel.updateDownloadedBytes),
-                                                formatBytes(viewModel.updateTotalBytes),
-                                                formatBytes(Int64(viewModel.updateDownloadSpeed))
-                                            )
-                                        )
-                                            .font(.system(size: 10, design: .monospaced))
-                                            .foregroundStyle(AppTheme.textMuted(for: theme))
-                                            .multilineTextAlignment(.trailing)
-                                            .fixedSize(horizontal: false, vertical: true)
-                                            .frame(width: controlColumnWidth, alignment: .trailing)
-                                    }
-                                    .contentShape(Rectangle())
                                 }
-                                .buttonStyle(.plain)
-                            } else if [.downloaded, .verifying].contains(viewModel.updateStatus) {
-                                Button {
-                                    isUpdateDetailPresented = true
-                                } label: {
-                                    settingsActionLoadingIndicator()
-                                }
-                                .buttonStyle(.plain)
                             } else if [.checking, .installing, .restarting].contains(viewModel.updateStatus) {
                                 settingsActionLoadingIndicator()
                             } else {
@@ -396,11 +377,6 @@ struct SettingsView: View {
         [.available, .updateAvailable, .readyToInstall, .failed].contains(viewModel.updateStatus)
             ? t("settings.action.view_update_details")
             : t("settings.action.check_updates")
-    }
-
-    private func formatBytes(_ bytes: Int64) -> String {
-        guard bytes > 0 else { return "-" }
-        return ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
     }
 
     @ViewBuilder
@@ -699,6 +675,35 @@ struct SettingsView: View {
         .desktopMotionButton(kind: .primary, theme: theme, accent: currentAccent, isEnabled: true)
     }
 
+    private func settingsActionProgressButton(
+        _ title: String,
+        progress: Double,
+        action: @escaping () -> Void
+    ) -> some View {
+        let clampedProgress = min(max(progress, 0), 1)
+        return Button(action: action) {
+            ZStack(alignment: .leading) {
+                Self.controlBackground(for: .pageBackground, theme: theme)
+                Rectangle()
+                    .fill(AppTheme.brand(for: currentAccent, in: theme).opacity(theme == .dark ? 0.28 : 0.18))
+                    .frame(width: controlColumnWidth * clampedProgress)
+                Text(title)
+                    .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(AppTheme.brand(for: currentAccent, in: theme))
+                    .frame(width: controlColumnWidth, height: Self.actionControlHeight)
+            }
+            .frame(width: controlColumnWidth, height: Self.actionControlHeight)
+            .clipShape(RoundedRectangle(cornerRadius: 8))
+            .overlay {
+                RoundedRectangle(cornerRadius: 8)
+                    .stroke(AppTheme.cardBorder(for: theme), lineWidth: 0.5)
+            }
+            .contentShape(RoundedRectangle(cornerRadius: 8))
+        }
+        .buttonStyle(.plain)
+        .desktopMotionButton(kind: .primary, theme: theme, accent: currentAccent, isEnabled: true)
+    }
+
     private func settingsActionLoadingIndicator() -> some View {
         HStack {
             Spacer(minLength: 0)
@@ -823,7 +828,30 @@ struct SettingsView: View {
         isElevated ? 30 : 0
     }
 
+    static let actionControlWidth: CGFloat = 168
     static let actionControlHeight: CGFloat = 32
+
+    static func updateButtonProgressFraction(
+        for status: SettingsViewModel.UpdateStatus,
+        progress: Double
+    ) -> Double? {
+        switch status {
+        case .downloading:
+            return min(max(progress, 0), 1)
+        case .downloaded, .verifying:
+            return 1
+        default:
+            return nil
+        }
+    }
+
+    static func updateButtonProgressTitle(
+        for status: SettingsViewModel.UpdateStatus,
+        progress: Double
+    ) -> String {
+        let fraction = updateButtonProgressFraction(for: status, progress: progress) ?? 0
+        return "\(Int(fraction * 100))%"
+    }
 
     static func controlBackground(for token: ControlSurfaceToken, theme: DesktopThemeMode) -> Color {
         switch token {

@@ -593,6 +593,34 @@ final class SettingsViewModelTests: XCTestCase {
     }
 
     @MainActor
+    func testReleaseHistoryFailurePreservesLatestReleaseNotesWhenLatestHasBody() async {
+        let defaults = UserDefaults(suiteName: suiteName)!
+        let releaseURL = URL(string: "https://github.com/VintLin/skill-flow/releases/tag/v1.3.1")!
+        let release = DesktopReleaseInfo(
+            version: "1.3.1",
+            releaseURL: releaseURL,
+            archiveURL: URL(string: "https://github.com/VintLin/skill-flow/releases/download/v1.3.1/Skill-Flow-universal.zip")!,
+            checksumURL: URL(string: "https://github.com/VintLin/skill-flow/releases/download/v1.3.1/sha256.txt")!,
+            notes: "# v1.3.1\n\n- Fixed update verification"
+        )
+        let viewModel = SettingsViewModel(
+            state: DesktopAppState(),
+            store: DesktopSettingsStore(userDefaults: defaults),
+            updateChecker: FakeUpdateChecker(
+                result: .success(release),
+                historyResult: .failure(FakeUpdateError.requestFailed)
+            ),
+            currentVersionProvider: { "1.1.0" }
+        )
+
+        await viewModel.checkForUpdates()
+
+        XCTAssertEqual(viewModel.updateStatus, .available)
+        XCTAssertFalse(viewModel.releaseNotesUnavailable)
+        XCTAssertEqual(viewModel.releaseNotes.map(\.notes), [release.notes])
+    }
+
+    @MainActor
     func testDownloadUpdatePreparesDiscoveredReleaseOnlyAfterExplicitAction() async throws {
         let defaults = UserDefaults(suiteName: suiteName)!
         let release = DesktopReleaseInfo(

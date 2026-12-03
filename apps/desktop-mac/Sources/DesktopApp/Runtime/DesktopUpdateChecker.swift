@@ -43,19 +43,31 @@ struct DesktopGitHubUpdateChecker: DesktopUpdateChecking {
     private let latestReleaseAPIURL = URL(string: "https://api.github.com/repos/VintLin/skill-flow/releases/latest")!
     private let releasesAPIURL = URL(string: "https://api.github.com/repos/VintLin/skill-flow/releases?per_page=100")!
     private let session: URLSession
-    private let gitHubCLIReleaseFetcher: (@Sendable () async throws -> Data)?
+    private let gitHubCLIAPIFetcher: (@Sendable (String) async throws -> Data)?
 
     init(
         session: URLSession = .shared,
-        gitHubCLIReleaseFetcher: (@Sendable () async throws -> Data)? = Self.fetchLatestReleaseWithGitHubCLI
+        gitHubCLIAPIFetcher: (@Sendable (String) async throws -> Data)? = Self.fetchWithGitHubCLI
     ) {
         self.session = session
-        self.gitHubCLIReleaseFetcher = gitHubCLIReleaseFetcher
+        self.gitHubCLIAPIFetcher = gitHubCLIAPIFetcher
+    }
+
+    init(
+        session: URLSession = .shared,
+        gitHubCLIReleaseFetcher: (@Sendable () async throws -> Data)?
+    ) {
+        self.session = session
+        if let gitHubCLIReleaseFetcher {
+            self.gitHubCLIAPIFetcher = { _ in try await gitHubCLIReleaseFetcher() }
+        } else {
+            self.gitHubCLIAPIFetcher = nil
+        }
     }
 
     func fetchLatestRelease() async throws -> DesktopReleaseInfo {
-        if let gitHubCLIReleaseFetcher,
-           let data = try? await gitHubCLIReleaseFetcher(),
+        if let gitHubCLIAPIFetcher,
+           let data = try? await gitHubCLIAPIFetcher("repos/VintLin/skill-flow/releases/latest"),
            let release = try? Self.releaseInfo(from: data) {
             return release
         }
@@ -71,6 +83,12 @@ struct DesktopGitHubUpdateChecker: DesktopUpdateChecking {
     }
 
     func fetchReleaseHistory() async throws -> [DesktopReleaseInfo] {
+        if let gitHubCLIAPIFetcher,
+           let data = try? await gitHubCLIAPIFetcher("repos/VintLin/skill-flow/releases?per_page=100"),
+           let releases = try? Self.releaseHistory(from: data) {
+            return releases
+        }
+
         var request = URLRequest(url: releasesAPIURL)
         request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
         let (data, response) = try await session.data(for: request)
@@ -78,9 +96,7 @@ struct DesktopGitHubUpdateChecker: DesktopUpdateChecking {
             throw DesktopUpdateCheckError.invalidResponse
         }
 
-        return try JSONDecoder().decode([GitHubReleasePayload].self, from: data)
-            .filter { !($0.draft ?? false) && !($0.prerelease ?? false) }
-            .map(Self.releaseInfo(from:))
+        return try Self.releaseHistory(from: data)
     }
 
     static func normalizedVersion(_ rawValue: String) -> String {
@@ -122,6 +138,12 @@ struct DesktopGitHubUpdateChecker: DesktopUpdateChecking {
         return url
     }
 
+    private static func releaseHistory(from data: Data) throws -> [DesktopReleaseInfo] {
+        try JSONDecoder().decode([GitHubReleasePayload].self, from: data)
+            .filter { !($0.draft ?? false) && !($0.prerelease ?? false) }
+            .map(Self.releaseInfo(from:))
+    }
+
     private static func releaseInfo(from data: Data) throws -> DesktopReleaseInfo {
         try releaseInfo(from: JSONDecoder().decode(GitHubReleasePayload.self, from: data))
     }
@@ -143,7 +165,7 @@ struct DesktopGitHubUpdateChecker: DesktopUpdateChecking {
         )
     }
 
-    private static func fetchLatestReleaseWithGitHubCLI() async throws -> Data {
+    private static func fetchWithGitHubCLI(apiPath: String) async throws -> Data {
         guard let executable = resolveGitHubCLIExecutable() else {
             throw DesktopUpdateCheckError.invalidResponse
         }
@@ -151,7 +173,7 @@ struct DesktopGitHubUpdateChecker: DesktopUpdateChecking {
             let process = Process()
             let outputPipe = Pipe()
             process.executableURL = URL(fileURLWithPath: executable)
-            process.arguments = ["api", "repos/VintLin/skill-flow/releases/latest"]
+            process.arguments = ["api", apiPath]
             process.standardOutput = outputPipe
             process.standardError = Pipe()
 

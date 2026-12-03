@@ -65,7 +65,7 @@ struct DesktopUpdateDetailView: View {
                                             .foregroundStyle(AppTheme.textMuted(for: theme))
                                     }
                                 }
-                                if release.notes.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || viewModel.releaseNotesUnavailable {
+                                if release.notes.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                                     Text(t("settings.row.release_notes.unavailable"))
                                         .font(.system(size: 12))
                                         .foregroundStyle(AppTheme.textMuted(for: theme))

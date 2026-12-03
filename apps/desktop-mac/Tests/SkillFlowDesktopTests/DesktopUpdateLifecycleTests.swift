@@ -43,4 +43,12 @@ final class DesktopUpdateLifecycleTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: backupURL.path))
     }
 
+    func testSupportsArchitectureIgnoresTrailingNewlinesAndMatchesUniversalSlices() {
+        XCTAssertTrue(DesktopUpdateInstaller.supportsArchitecture("arm64\n", expected: "arm64"))
+        XCTAssertTrue(DesktopUpdateInstaller.supportsArchitecture("x86_64\n", expected: "x86_64"))
+        XCTAssertTrue(DesktopUpdateInstaller.supportsArchitecture("x86_64 arm64\n", expected: "arm64"))
+        XCTAssertTrue(DesktopUpdateInstaller.supportsArchitecture("x86_64 arm64\n", expected: "x86_64"))
+        XCTAssertFalse(DesktopUpdateInstaller.supportsArchitecture("x86_64\n", expected: "arm64"))
+    }
+
 }

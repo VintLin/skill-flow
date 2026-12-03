@@ -125,6 +125,34 @@ final class DesktopUpdateCheckerTests: XCTestCase {
         XCTAssertEqual(release.installerURL, installerURL)
     }
 
+    func testFetchReleaseHistoryPrefersGitHubCLIWhenAvailable() async throws {
+        let releaseURL = URL(string: "https://github.com/VintLin/skill-flow/releases/tag/v1.6.23")!
+        MockURLProtocol.requestHandler = { _ in
+            XCTFail("Expected GitHub CLI response to avoid URLSession fallback.")
+            throw DesktopUpdateCheckError.invalidResponse
+        }
+        let body = """
+        [{
+          "tag_name": "v1.6.23",
+          "html_url": "\(releaseURL.absoluteString)",
+          "body": "# Summary\\n\\n- Release note item",
+          "assets": []
+        }]
+        """
+
+        let checker = DesktopGitHubUpdateChecker(
+            session: Self.mockSession(),
+            gitHubCLIAPIFetcher: { apiPath in
+                XCTAssertEqual(apiPath, "repos/VintLin/skill-flow/releases?per_page=100")
+                return Data(body.utf8)
+            }
+        )
+        let releases = try await checker.fetchReleaseHistory()
+
+        XCTAssertEqual(releases.map(\.version), ["1.6.23"])
+        XCTAssertEqual(releases.first?.notes, "# Summary\n\n- Release note item")
+    }
+
     func testFetchLatestReleaseFallsBackToURLSessionWhenGitHubCLIFails() async throws {
         let releaseURL = URL(string: "https://github.com/VintLin/skill-flow/releases/tag/v1.3.6")!
         let installerURL = URL(string: "https://github.com/VintLin/skill-flow/releases/download/v1.3.6/Skill-Flow-universal.dmg")!

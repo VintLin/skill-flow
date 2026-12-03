@@ -23,7 +23,24 @@ final class SettingsViewTests: XCTestCase {
     }
 
     func testSettingsActionLoadingIndicatorReusesActionButtonChrome() throws {
+        XCTAssertEqual(SettingsView.actionControlWidth, 168)
         XCTAssertEqual(SettingsView.actionControlHeight, 32)
+    }
+
+    func testSettingsUpdateButtonProgressFractionAndTitleContract() {
+        XCTAssertNil(SettingsView.updateButtonProgressFraction(for: .idle, progress: 0.5))
+        XCTAssertNil(SettingsView.updateButtonProgressFraction(for: .available, progress: 0.5))
+        XCTAssertNil(SettingsView.updateButtonProgressFraction(for: .readyToInstall, progress: 1.0))
+
+        XCTAssertEqual(SettingsView.updateButtonProgressFraction(for: .downloading, progress: 0.42) ?? -1, 0.42, accuracy: 0.001)
+        XCTAssertEqual(SettingsView.updateButtonProgressFraction(for: .downloading, progress: -0.1) ?? -1, 0, accuracy: 0.001)
+        XCTAssertEqual(SettingsView.updateButtonProgressFraction(for: .downloading, progress: 1.4) ?? -1, 1, accuracy: 0.001)
+        XCTAssertEqual(SettingsView.updateButtonProgressFraction(for: .downloaded, progress: 0.2) ?? -1, 1, accuracy: 0.001)
+        XCTAssertEqual(SettingsView.updateButtonProgressFraction(for: .verifying, progress: 0.2) ?? -1, 1, accuracy: 0.001)
+
+        XCTAssertEqual(SettingsView.updateButtonProgressTitle(for: .downloading, progress: 0.42), "42%")
+        XCTAssertEqual(SettingsView.updateButtonProgressTitle(for: .downloaded, progress: 0.42), "100%")
+        XCTAssertEqual(SettingsView.updateButtonProgressTitle(for: .verifying, progress: 0.42), "100%")
     }
 
     func testSettingsScrollViewFillsWindowWidth() throws {
