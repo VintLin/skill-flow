@@ -18,6 +18,7 @@ struct SkillFlowDesktopApp: App {
             .background(WindowTitlebarConfigurator())
             .onAppear {
                 appDelegate.terminationCoordinator = container.terminationCoordinator
+                appDelegate.updater = container.updater
             }
         }
         .windowStyle(.hiddenTitleBar)
@@ -48,9 +49,13 @@ struct SkillFlowDesktopApp: App {
                     Image(systemName: menuIcon)
                 }
 
-                if hasApplicationUpdate {
+                if container.updater.snapshot.showsHeaderIndicator {
                     Circle()
-                        .fill(container.settingsViewModel.updateStatus == .failed ? .orange : .green)
+                        .fill(
+                            container.updater.snapshot.failure == nil
+                                ? AppTheme.brand(for: container.settingsViewModel.currentAccent, in: container.settingsViewModel.currentThemeMode)
+                                : .orange
+                        )
                         .frame(width: 5, height: 5)
                         .offset(x: 2, y: -1)
                 }
@@ -67,24 +72,14 @@ struct SkillFlowDesktopApp: App {
         container.mainViewModel.healthStatus.menuIconSystemName
     }
 
-    private var hasApplicationUpdate: Bool {
-        switch container.settingsViewModel.updateStatus {
-        case .available, .updateAvailable, .readyToInstall, .failed:
-            return true
-        default:
-            return false
-        }
-    }
 }
 
 @MainActor
 final class SkillFlowApplicationDelegate: NSObject, NSApplicationDelegate {
     weak var terminationCoordinator: ApplicationTerminationCoordinator?
+    weak var updater: DesktopAppUpdater?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        DispatchQueue.main.asyncAfter(deadline: .now() + 30) {
-            DesktopUpdateInstaller.cleanupBackupIfPresent()
-        }
         DispatchQueue.main.async {
             self.activateMainWindow()
         }
@@ -107,6 +102,10 @@ final class SkillFlowApplicationDelegate: NSObject, NSApplicationDelegate {
         if disposition == .terminateLater {
             sender.activate(ignoringOtherApps: true)
             sender.windows.first(where: { $0.canBecomeKey })?.makeKeyAndOrderFront(nil)
+        }
+        if disposition == .terminateNow,
+           terminationCoordinator.phase == .idle {
+            _ = updater?.installOnQuitIfReady()
         }
         return disposition == .terminateNow ? .terminateNow : .terminateLater
     }

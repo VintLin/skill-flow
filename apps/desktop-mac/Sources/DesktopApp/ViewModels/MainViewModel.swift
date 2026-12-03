@@ -86,6 +86,7 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
     private var cachedRecentProjectScopes: [RecentProjectScopeItem] = []
 
     private let groupOperations = GroupOperationCoordinator()
+    var onProtectedOperationStateChanged: (() -> Void)?
     /// Published mirrors of the coordinator (single writer: GroupOperationCoordinator).
     private(set) var updateOperationPhases: [String: GroupOperationQueue.Phase] = [:]
     private(set) var importOperationPhases: [String: GroupOperationQueue.Phase] = [:]
@@ -219,10 +220,12 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
             self?.applyWarningsFromApplyResponse(warnings)
         }
         groupConfiguration.onResponse = { [weak self] response in
+            self?.onProtectedOperationStateChanged?()
             guard let data = response.data?.value as? [String: Any] else { return }
             self?.applyProjectScopeState(data)
         }
         groupConfiguration.onFailure = { [weak self] error in
+            self?.onProtectedOperationStateChanged?()
             guard let self else { return }
             if case BridgeClientError.commandFailed(_, let response) = error,
                let response {
@@ -236,7 +239,11 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
             }
         }
         groupConfiguration.onSaved = { [weak self] _, _, _ in
+            self?.onProtectedOperationStateChanged?()
             self?.showToast(style: .neutral, text: .plain("Configuration saved"))
+        }
+        groupConfiguration.onStateChanged = { [weak self] in
+            self?.onProtectedOperationStateChanged?()
         }
         sourceManagement.setDelegate(self)
         importLogic.setDelegate(self)
@@ -290,6 +297,7 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
                     self.updateOperationPhases = updatePhases
                     self.importOperationPhases = importPhases
                     self.stateManager.setUpdatingSourceIds(Set(updatePhases.keys))
+                    self.onProtectedOperationStateChanged?()
                 }
             )
         )

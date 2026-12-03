@@ -57,7 +57,7 @@ enum Installability: Equatable, Sendable, Codable {
     case requiresAdmin
     case manualOnly(ManualReason)
 
-    enum ManualReason: Equatable, Sendable, Codable {
+    enum ManualReason: String, Equatable, Sendable, Codable {
         case translocated
         case readOnlyVolume
         case missingArchive
@@ -90,7 +90,7 @@ enum RestartGate: Equatable, Sendable, Codable {
     case waitingForIdle
 }
 
-enum UpdateFailureStage: Equatable, Sendable, Codable {
+enum UpdateFailureStage: String, Equatable, Sendable, Codable {
     case check
     case download
     case install
@@ -165,6 +165,20 @@ enum UpdateInstallMode: Equatable, Sendable {
     case now
 }
 
+enum AppUpdatePreparationError: LocalizedError, Equatable {
+    case checksumUnavailable
+    case checksumMismatch
+
+    var errorDescription: String? {
+        switch self {
+        case .checksumUnavailable:
+            return "The release checksum is unavailable."
+        case .checksumMismatch:
+            return "The downloaded update failed checksum verification."
+        }
+    }
+}
+
 struct AppUpdateSnapshot: Equatable, Sendable {
     let currentVersion: String
     let phase: UpdatePhase
@@ -211,6 +225,57 @@ extension AppUpdateSnapshot {
     typealias Installability = AppUpdateInstallability
     typealias PrepareStep = AppUpdatePrepareStep
     typealias RestartGate = AppUpdateRestartGate
+}
+
+extension AppUpdateSnapshot {
+    var isActive: Bool {
+        switch phase {
+        case .available, .preparing, .readyToInstall, .installing, .restarting, .failed:
+            return true
+        default:
+            return false
+        }
+    }
+
+    var latestVersion: String? {
+        switch phase {
+        case let .available(release, _), let .preparing(release, _), let .readyToInstall(release, _, _):
+            return release.version
+        case let .newerLocalBuild(latestVersion, _):
+            return latestVersion
+        case let .failed(failure):
+            return failure.release?.version
+        default:
+            return nil
+        }
+    }
+
+    var releaseURL: URL? {
+        switch phase {
+        case let .newerLocalBuild(_, releaseURL):
+            return releaseURL
+        case let .available(release, _), let .preparing(release, _), let .readyToInstall(release, _, _):
+            return release.releaseURL
+        case let .failed(failure):
+            return failure.release?.releaseURL
+        default:
+            return nil
+        }
+    }
+
+    var failure: UpdateFailure? {
+        guard case let .failed(failure) = phase else { return nil }
+        return failure
+    }
+
+    var preparationStep: PrepareStep? {
+        guard case let .preparing(_, step) = phase else { return nil }
+        return step
+    }
+
+    var progressFraction: Double? {
+        preparationStep?.progressFraction
+    }
 }
 
 typealias Phase = UpdatePhase

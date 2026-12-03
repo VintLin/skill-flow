@@ -1157,138 +1157,17 @@ struct MainView: View {
 
     @ViewBuilder
     private var applicationUpdateIndicator: some View {
-        if Self.isApplicationUpdateIndicatorVisible(for: settingsViewModel.updateStatus) {
-            Button {
-                isUpdateDetailPresented = true
-            } label: {
-                ZStack(alignment: .bottom) {
-                    if let progressHeight = updateProgressHeight {
-                        Rectangle()
-                            .fill(updateIndicatorColor.opacity(0.18))
-                            .frame(height: progressHeight)
-                    }
-
-                    Image(systemName: updateIndicatorSymbol)
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(updateIndicatorColor)
-                        .frame(width: Self.toolbarButtonSize, height: Self.toolbarButtonSize)
-                        .contentShape(Rectangle())
-                }
-                .frame(width: Self.toolbarButtonSize, height: Self.toolbarButtonSize)
-                .clipShape(RoundedRectangle(cornerRadius: 8))
-            }
-            .buttonStyle(.plain)
-            .desktopMotionButton(kind: .icon, theme: theme, accent: accent, isEnabled: true)
-            .frame(width: Self.toolbarButtonSize, height: Self.toolbarButtonSize)
-            .clipShape(RoundedRectangle(cornerRadius: 8))
-            .contentShape(Rectangle())
-            .overlay {
-                RoundedRectangle(cornerRadius: 8)
-                    .stroke(updateIndicatorColor, lineWidth: 1.25)
-            }
-            .accessibilityLabel(t("settings.row.check_updates.title"))
-            .help(applicationUpdateTooltip)
-        }
-    }
-
-    private var updateIndicatorSymbol: String {
-        Self.applicationUpdateIndicatorSymbol(for: settingsViewModel.updateStatus)
-    }
-
-    private var updateIndicatorColor: Color {
-        settingsViewModel.updateStatus == .failed
-            ? .orange
-            : AppTheme.brand(for: accent, in: theme)
-    }
-
-    private var updateProgressHeight: CGFloat? {
-        Self.applicationUpdateIndicatorProgressHeight(
-            status: settingsViewModel.updateStatus,
-            progress: settingsViewModel.updateProgress
+        AppUpdateIndicatorButton(
+            snapshot: settingsViewModel.updateSnapshot,
+            updater: settingsViewModel.updater,
+            theme: theme,
+            accent: accent,
+            size: Self.toolbarButtonSize,
+            locale: locale,
+            allowDismiss: true,
+            onOpen: { isUpdateDetailPresented = true }
         )
-    }
-
-    private var applicationUpdateTooltip: String {
-        if settingsViewModel.isInstallBlocked {
-            return t("settings.row.check_updates.description.blocked")
-        }
-        switch settingsViewModel.updateStatus {
-        case .downloading:
-            let percent = Int(min(max(settingsViewModel.updateProgress, 0), 1) * 100)
-            return t(
-                "settings.update.progress",
-                "\(percent)%",
-                formatUpdateBytes(settingsViewModel.updateDownloadedBytes),
-                formatUpdateBytes(settingsViewModel.updateTotalBytes),
-                formatUpdateBytes(Int64(settingsViewModel.updateDownloadSpeed))
-            )
-        case .downloaded:
-            return t("settings.row.check_updates.description.downloaded")
-        case .verifying:
-            return t("settings.row.check_updates.description.verifying")
-        case .available, .updateAvailable:
-            return t("settings.row.check_updates.description.available", settingsViewModel.latestVersion ?? "-")
-        case .readyToInstall:
-            return t("settings.row.check_updates.description.ready", settingsViewModel.latestVersion ?? "-")
-        case .installing:
-            return t("settings.row.check_updates.description.installing")
-        case .restarting:
-            return t("settings.row.check_updates.description.restarting")
-        case .failed:
-            switch settingsViewModel.updateFailureKind {
-            case .download:
-                return t("settings.row.check_updates.description.download_failed")
-            case .install:
-                return t("settings.row.check_updates.description.install_failed")
-            case .check, nil:
-                return t("settings.row.check_updates.description.failed")
-            }
-        default:
-            return t("settings.row.check_updates.title")
-        }
-    }
-
-    private func formatUpdateBytes(_ bytes: Int64) -> String {
-        guard bytes > 0 else { return "-" }
-        return ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
-    }
-
-    nonisolated static func isApplicationUpdateIndicatorVisible(for status: SettingsViewModel.UpdateStatus) -> Bool {
-        switch status {
-        case .available, .updateAvailable, .readyToInstall, .failed,
-             .downloading, .downloaded, .verifying, .installing, .restarting:
-            return true
-        case .idle, .checking, .installerOpened, .upToDate, .runningNewerBuild:
-            return false
-        }
-    }
-
-    nonisolated static func applicationUpdateIndicatorSymbol(for status: SettingsViewModel.UpdateStatus) -> String {
-        switch status {
-        case .failed:
-            return "exclamationmark.triangle.fill"
-        case .checking:
-            return "arrow.triangle.2.circlepath"
-        case .available, .updateAvailable, .readyToInstall,
-             .downloading, .downloaded, .verifying, .installing, .restarting,
-             .idle, .upToDate, .runningNewerBuild, .installerOpened:
-            return "arrow.up"
-        }
-    }
-
-    nonisolated static func applicationUpdateIndicatorProgressHeight(
-        status: SettingsViewModel.UpdateStatus,
-        progress: Double,
-        buttonSize: CGFloat = toolbarButtonSize
-    ) -> CGFloat? {
-        switch status {
-        case .downloading:
-            return buttonSize * min(max(progress, 0), 1)
-        case .downloaded, .verifying:
-            return buttonSize
-        default:
-            return nil
-        }
+        .frame(width: Self.toolbarButtonSize, height: Self.toolbarButtonSize)
     }
 
     private var usageRefreshButton: some View {
@@ -1583,7 +1462,7 @@ struct MainView: View {
             forMainColumnWidth: mainColumnWidth,
             reservedHorizontalPadding: reservedPadding,
             includesSidebarToggle: !isSidebarVisible,
-            includesUpdateIndicator: Self.isApplicationUpdateIndicatorVisible(for: settingsViewModel.updateStatus)
+            includesUpdateIndicator: settingsViewModel.updateSnapshot.showsHeaderIndicator
         )
 
         return HStack(spacing: Self.homeMainHeaderItemSpacing(includesSidebarToggle: !isSidebarVisible)) {

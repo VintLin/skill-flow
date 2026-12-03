@@ -21,7 +21,7 @@ final class DesktopAppUpdater {
     @ObservationIgnored private var store: any UpdateStoreAdapter
     @ObservationIgnored private let currentBundleURL: URL
     @ObservationIgnored private let now: @Sendable () -> Date
-    @ObservationIgnored private let isProtectedOperationActive: @Sendable () -> Bool
+    @ObservationIgnored private let isProtectedOperationActive: @MainActor @Sendable () -> Bool
     @ObservationIgnored private let releasePageOpener: @Sendable (URL) -> Void
     @ObservationIgnored private let externalInstaller: @Sendable (URL) async throws -> Void
     @ObservationIgnored private let checksumLoader: @Sendable (URL) async throws -> Data
@@ -31,6 +31,8 @@ final class DesktopAppUpdater {
     @ObservationIgnored private var currentRelease: DesktopReleaseSummary?
     @ObservationIgnored private var currentStagedBundleURL: URL?
 
+    static let latestReleasesURL = URL(string: "https://github.com/VintLin/skill-flow/releases/latest")!
+
     init(
         currentVersion: String,
         releaseFeed: any ReleaseFeedAdapter,
@@ -39,7 +41,7 @@ final class DesktopAppUpdater {
         store: any UpdateStoreAdapter,
         currentBundleURL: URL = Bundle.main.bundleURL,
         now: @escaping @Sendable () -> Date = { Date() },
-        isProtectedOperationActive: @escaping @Sendable () -> Bool = { false },
+        isProtectedOperationActive: @escaping @MainActor @Sendable () -> Bool = { false },
         releasePageOpener: @escaping @Sendable (URL) -> Void = { url in
             #if canImport(AppKit)
             NSWorkspace.shared.open(url)
@@ -75,8 +77,17 @@ final class DesktopAppUpdater {
         try? bundlePlatform.cleanupStaleStaging()
         guard let pending = store.pendingUpdate else { return }
         guard isNewer(pending.release.version, than: snapshot.currentVersion),
+              pending.release.archiveURL != nil,
               let stagedURL = pending.stagedBundleURL,
               FileManager.default.fileExists(atPath: stagedURL.path) else {
+            store.pendingUpdate = nil
+            return
+        }
+
+        if bundlePlatform is MacOSBundlePlatformAdapter,
+           let stagingDirectory = try? bundlePlatform.stagingDirectory(for: currentBundleURL),
+           bundlePlatform.assessInstallability(for: currentBundleURL) == .automatic,
+           stagedURL.deletingLastPathComponent().standardizedFileURL != stagingDirectory.standardizedFileURL {
             store.pendingUpdate = nil
             return
         }
@@ -195,8 +206,20 @@ final class DesktopAppUpdater {
     }
 
     func install(mode: UpdateInstallMode) async {
-        guard case let .readyToInstall(release, installability, _) = snapshot.phase,
-              let stagedURL = currentStagedBundleURL ?? store.pendingUpdate?.stagedBundleURL else { return }
+        let release: DesktopReleaseSummary
+        let installability: Installability
+        switch snapshot.phase {
+        case let .readyToInstall(readyRelease, readyInstallability, _):
+            release = readyRelease
+            installability = readyInstallability
+        case let .failed(failure) where failure.stage == .install:
+            guard let failedRelease = failure.release ?? currentRelease else { return }
+            release = failedRelease
+            installability = bundlePlatform.assessInstallability(for: currentBundleURL)
+        default:
+            return
+        }
+        guard let stagedURL = currentStagedBundleURL ?? store.pendingUpdate?.stagedBundleURL else { return }
         if mode == .whenIdle, isProtectedOperationActive() {
             queuedInstall = true
             setSnapshot(phase: .readyToInstall(release: release, installability: installability, gate: .waitingForIdle))
@@ -276,6 +299,8 @@ final class DesktopAppUpdater {
     func openReleasePage() {
         if let release = currentRelease ?? releaseFromPhase {
             releasePageOpener(release.releaseURL)
+        } else {
+            releasePageOpener(Self.latestReleasesURL)
         }
     }
 
@@ -305,6 +330,13 @@ final class DesktopAppUpdater {
         do {
             let latest = try await releaseFeed.fetchLatestRelease()
             store.lastCheckedAt = now()
+            if let retainedRelease, retainedRelease.version == latest.version,
+               currentStagedBundleURL != nil {
+                let installability = bundlePlatform.assessInstallability(for: currentBundleURL)
+                let gate: RestartGate = isProtectedOperationActive() ? .blockedByOperation : .ready
+                setSnapshot(phase: .readyToInstall(release: retainedRelease, installability: installability, gate: gate))
+                return
+            }
             if versionComparison(latest.version, snapshot.currentVersion) == .orderedAscending {
                 store.pendingUpdate = nil
                 currentRelease = nil
@@ -321,14 +353,6 @@ final class DesktopAppUpdater {
                 currentRelease = nil
                 currentStagedBundleURL = nil
                 setSnapshot(phase: .upToDate(checkedAt: now()), releaseNotes: "", releaseNotesState: .unavailable)
-                return
-            }
-
-            if let retainedRelease, retainedRelease.version == latest.version,
-               currentStagedBundleURL != nil {
-                let installability = bundlePlatform.assessInstallability(for: currentBundleURL)
-                let gate: RestartGate = isProtectedOperationActive() ? .blockedByOperation : .ready
-                setSnapshot(phase: .readyToInstall(release: retainedRelease, installability: installability, gate: gate))
                 return
             }
 
@@ -356,7 +380,8 @@ final class DesktopAppUpdater {
         } catch {
             if let retainedRelease, currentStagedBundleURL != nil {
                 let installability = bundlePlatform.assessInstallability(for: currentBundleURL)
-                setSnapshot(phase: .readyToInstall(release: retainedRelease, installability: installability, gate: .ready))
+                let gate: RestartGate = isProtectedOperationActive() ? .blockedByOperation : .ready
+                setSnapshot(phase: .readyToInstall(release: retainedRelease, installability: installability, gate: gate))
             } else {
                 setSnapshot(phase: .failed(UpdateFailure(
                     stage: .check,
@@ -405,8 +430,14 @@ final class DesktopAppUpdater {
     }
 
     private var readyRelease: DesktopReleaseSummary? {
-        if case let .readyToInstall(release, _, _) = snapshot.phase { return release }
-        return currentRelease
+        switch snapshot.phase {
+        case let .readyToInstall(release, _, _):
+            return release
+        case let .failed(failure) where failure.stage == .install:
+            return failure.release
+        default:
+            return nil
+        }
     }
 
     private var availableRelease: DesktopReleaseSummary? {
@@ -434,14 +465,14 @@ final class DesktopAppUpdater {
         guard let checksumURL = release.checksumURL else { return }
         let data = try await checksumLoader(checksumURL)
         guard let text = String(data: data, encoding: .utf8) else {
-            throw DesktopUpdateLifecycleError.checksumUnavailable
+            throw AppUpdatePreparationError.checksumUnavailable
         }
         let expected = text.split(whereSeparator: \.isNewline).compactMap { line -> String? in
             let parts = line.split(whereSeparator: { $0 == " " || $0 == "\t" })
             guard parts.count >= 2, parts[1].trimmingCharacters(in: CharacterSet(charactersIn: "*")) == archiveURL.lastPathComponent else { return nil }
             return String(parts[0])
         }.first
-        guard let expected else { throw DesktopUpdateLifecycleError.checksumUnavailable }
+        guard let expected else { throw AppUpdatePreparationError.checksumUnavailable }
 
         let handle = try FileHandle(forReadingFrom: archiveURL)
         var hasher = SHA256()
@@ -453,7 +484,7 @@ final class DesktopAppUpdater {
         try handle.close()
         let actual = hasher.finalize().map { String(format: "%02x", $0) }.joined()
         guard actual.caseInsensitiveCompare(expected) == .orderedSame else {
-            throw DesktopUpdateLifecycleError.checksumMismatch
+            throw AppUpdatePreparationError.checksumMismatch
         }
     }
 

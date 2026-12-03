@@ -5,31 +5,6 @@ import Observation
 @MainActor
 @Observable
 final class SettingsViewModel {
-    nonisolated static let latestReleasesURL = URL(string: "https://github.com/VintLin/skill-flow/releases/latest")!
-
-    enum UpdateStatus: Equatable {
-        case idle
-        case checking
-        case available
-        case downloading
-        case downloaded
-        case verifying
-        case readyToInstall
-        case installing
-        case restarting
-        case installerOpened
-        case upToDate
-        case updateAvailable
-        case runningNewerBuild
-        case failed
-    }
-
-    enum UpdateFailureKind: Equatable {
-        case check
-        case download
-        case install
-    }
-
     struct AgentDisplayRow: Identifiable, Equatable {
         let targetId: String
         let title: String
@@ -60,42 +35,14 @@ final class SettingsViewModel {
     nonisolated static let recentProjectScopesKey = "desktop.recentProjectScopes"
     nonisolated static let agentDisplayPreferencesKey = DesktopWorkspaceMemoryStore.agentDisplayPreferencesKey
     nonisolated static let customAgentsKey = "desktop.customAgents"
-    nonisolated static let updateLastCheckedAtKey = "desktop.update.lastCheckedAt"
-    nonisolated static let pendingUpdateKey = "desktop.update.pending"
-
-    private struct PersistedUpdate: Codable {
-        let version: String
-        let archiveURL: URL
-        let stagedAppURL: URL
-    }
-
     private let state: DesktopAppState
     private let store: DesktopSettingsStore
     private let commandFacade: (any DesktopSettingsCommanding)?
     private let cacheMaintenance: DesktopCacheMaintenance
-    private let updateChecker: any DesktopUpdateChecking
-    private let currentVersionProvider: () -> String
-    private let releaseURLOpener: (URL) -> Void
-    private let externalInstaller: (URL) async throws -> Void
-    private let updatePreparer: (DesktopReleaseInfo, @Sendable @escaping (DesktopUpdateProgress) -> Void) async throws -> DesktopPreparedUpdate
-    private let preparedUpdateInstaller: (DesktopPreparedUpdate) throws -> Void
-    private let canInstallUpdate: () -> Bool
-    private var hasPerformedBackgroundUpdateCheck = false
-    private var discoveredRelease: DesktopReleaseInfo?
+    let updater: DesktopAppUpdater
 
-    private(set) var updateStatus: UpdateStatus = .idle
-    private(set) var updateFailureKind: UpdateFailureKind?
-    private(set) var updateFailureMessage: String?
-    private(set) var currentVersion: String
-    private(set) var latestVersion: String?
-    var releaseURL: URL?
-    private(set) var releaseNotes: [DesktopReleaseInfo] = []
-    private(set) var releaseNotesUnavailable = false
-    private(set) var updateProgress: Double = 0
-    private(set) var updateDownloadedBytes: Int64 = 0
-    private(set) var updateTotalBytes: Int64 = 0
-    private(set) var updateDownloadSpeed: Double = 0
-    private(set) var preparedUpdate: DesktopPreparedUpdate?
+    var updateSnapshot: AppUpdateSnapshot { updater.snapshot }
+    var currentVersion: String { updater.snapshot.currentVersion }
 
     var autoLaunch: Bool {
         get { state.settings.autoLaunch }
@@ -166,32 +113,26 @@ final class SettingsViewModel {
         store: DesktopSettingsStore = DesktopSettingsStore(),
         commandFacade: (any DesktopSettingsCommanding)? = nil,
         cacheMaintenance: DesktopCacheMaintenance = DesktopCacheMaintenance(),
-        updateChecker: any DesktopUpdateChecking = DesktopGitHubUpdateChecker(),
-        currentVersionProvider: @escaping () -> String = {
-            Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "dev"
-        },
-        releaseURLOpener: @escaping (URL) -> Void = { NSWorkspace.shared.open($0) },
-        externalInstaller: @escaping (URL) async throws -> Void = { try await DesktopUpdateInstaller.install(from: $0) },
-        updatePreparer: @escaping (DesktopReleaseInfo, @Sendable @escaping (DesktopUpdateProgress) -> Void) async throws -> DesktopPreparedUpdate = { release, progress in
-            try await DesktopUpdateInstaller.prepare(release: release, progress: progress)
-        },
-        preparedUpdateInstaller: @escaping (DesktopPreparedUpdate) throws -> Void = { try DesktopUpdateInstaller.install(preparedUpdate: $0) },
-        canInstallUpdate: @escaping () -> Bool = { true }
+        updater: DesktopAppUpdater? = nil
     ) {
         self.state = state
         self.store = store
         self.commandFacade = commandFacade
         self.cacheMaintenance = cacheMaintenance
-        self.updateChecker = updateChecker
-        self.currentVersionProvider = currentVersionProvider
-        self.releaseURLOpener = releaseURLOpener
-        self.externalInstaller = externalInstaller
-        self.updatePreparer = updatePreparer
-        self.preparedUpdateInstaller = preparedUpdateInstaller
-        self.canInstallUpdate = canInstallUpdate
-        self.currentVersion = currentVersionProvider()
         self.state.settings = store.load()
-        restorePendingUpdate()
+        self.updater = updater ?? Self.makeDefaultUpdater(store: store)
+    }
+
+    private static func makeDefaultUpdater(store: DesktopSettingsStore) -> DesktopAppUpdater {
+        let bundleURL = Bundle.main.bundleURL
+        return DesktopAppUpdater(
+            currentVersion: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "dev",
+            releaseFeed: GitHubReleaseFeedAdapter(),
+            archiveDownloader: ResumableURLSessionDownloadAdapter(),
+            bundlePlatform: MacOSBundlePlatformAdapter(currentBundleURL: bundleURL),
+            store: UserDefaultsUpdateStoreAdapter(defaults: store.userDefaults),
+            currentBundleURL: bundleURL
+        )
     }
 
     var currentAccent: DesktopAccentColor {
@@ -420,287 +361,28 @@ final class SettingsViewModel {
     }
 
     func checkForUpdates() async {
-        guard ![.checking, .downloading, .downloaded, .verifying, .installing, .restarting].contains(updateStatus) else {
-            return
-        }
-        let existingPrepared = preparedUpdate
-        updateStatus = .checking
-        updateFailureKind = nil
-        updateFailureMessage = nil
-        discoveredRelease = nil
-        currentVersion = currentVersionProvider()
-        updateProgress = 0
-        releaseNotesUnavailable = false
-        updateDownloadedBytes = 0
-        updateTotalBytes = 0
-        updateDownloadSpeed = 0
-
-        do {
-            let release = try await updateChecker.fetchLatestRelease()
-            store.userDefaults.set(Date().timeIntervalSince1970, forKey: Self.updateLastCheckedAtKey)
-            discoveredRelease = release
-            latestVersion = release.version
-            releaseURL = release.releaseURL
-            let isReleaseNewer = Self.isVersion(release.version, newerThan: currentVersion)
-            if isReleaseNewer {
-                let history = try? await updateChecker.fetchReleaseHistory()
-                let filteredHistory = history?.filter {
-                    Self.isVersion($0.version, newerThan: currentVersion)
-                }
-                let resolvedNotes = (filteredHistory?.isEmpty == false) ? (filteredHistory ?? [release]) : [release]
-                releaseNotes = resolvedNotes
-                releaseNotesUnavailable = history == nil && resolvedNotes.allSatisfy {
-                    $0.notes.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                }
-            } else {
-                releaseNotes = [release]
-                releaseNotesUnavailable = release.notes.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            }
-
-            if isReleaseNewer {
-                if let existingPrepared, existingPrepared.version == release.version {
-                    preparedUpdate = existingPrepared
-                    updateProgress = 1
-                    updateStatus = .readyToInstall
-                } else {
-                    if existingPrepared != nil {
-                        preparedUpdate = nil
-                        clearPendingUpdate()
-                    }
-                    if release.archiveURL != nil, release.checksumURL != nil {
-                        updateStatus = .available
-                    } else {
-                        updateStatus = .updateAvailable
-                    }
-                }
-            } else {
-                if existingPrepared != nil {
-                    preparedUpdate = nil
-                    clearPendingUpdate()
-                }
-                if Self.isVersion(currentVersion, newerThan: release.version) {
-                    updateStatus = .runningNewerBuild
-                } else {
-                    updateStatus = .upToDate
-                }
-            }
-        } catch {
-            if let existingPrepared, Self.isVersion(existingPrepared.version, newerThan: currentVersion) {
-                preparedUpdate = existingPrepared
-                latestVersion = existingPrepared.version
-                updateProgress = 1
-                updateStatus = .readyToInstall
-                return
-            }
-            latestVersion = nil
-            releaseURL = nil
-            releaseNotes = []
-            releaseNotesUnavailable = false
-            discoveredRelease = nil
-            preparedUpdate = nil
-            clearPendingUpdate()
-            updateFailureKind = .check
-            updateFailureMessage = nil
-            updateStatus = .failed
-        }
+        await updater.check(trigger: .manual)
     }
 
     func checkForUpdatesIfNeeded() async {
-        guard !hasPerformedBackgroundUpdateCheck else {
-            return
-        }
-        hasPerformedBackgroundUpdateCheck = true
-        let lastCheckedAt = store.userDefaults.double(forKey: Self.updateLastCheckedAtKey)
-        guard lastCheckedAt == 0 || Date().timeIntervalSince1970 - lastCheckedAt >= 24 * 60 * 60 else {
-            return
-        }
-        await checkForUpdates()
+        await updater.check(trigger: .startup)
     }
 
     func openReleasePage() {
-        releaseURLOpener(releaseURL ?? Self.latestReleasesURL)
+        updater.openReleasePage()
     }
 
     func downloadUpdate() async {
-        guard updateStatus == .available
-            || updateStatus == .updateAvailable
-            || (updateStatus == .failed && updateFailureKind == .download) else {
-            return
-        }
-
-        guard let release = discoveredRelease else {
-            openReleasePage()
-            return
-        }
-
-        if release.archiveURL != nil, release.checksumURL != nil {
-            await prepareUpdate(release)
-            return
-        }
-
-        guard let installerURL = release.installerURL else {
-            openReleasePage()
-            return
-        }
-
-        updateStatus = .installing
-        updateFailureMessage = nil
-        do {
-            try await externalInstaller(installerURL)
-            updateFailureKind = nil
-            updateFailureMessage = nil
-            updateStatus = .installerOpened
-        } catch {
-            updateFailureKind = .download
-            updateFailureMessage = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
-            updateStatus = .failed
-        }
+        await updater.download()
     }
 
     func installUpdate() async {
-        guard let preparedUpdate else {
-            openReleasePage()
-            return
-        }
-
-        guard canInstallUpdate() else {
-            return
-        }
-
-        updateStatus = .installing
-        updateFailureMessage = nil
-        do {
-            try preparedUpdateInstaller(preparedUpdate)
-            clearPendingUpdate()
-            updateFailureKind = nil
-            updateFailureMessage = nil
-            updateStatus = .restarting
-        } catch {
-            updateFailureKind = .install
-            updateFailureMessage = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
-            updateStatus = .failed
-        }
-    }
-
-    private func prepareUpdate(_ release: DesktopReleaseInfo) async {
-        updateStatus = .downloading
-        updateFailureMessage = nil
-        updateProgress = 0
-        updateDownloadedBytes = 0
-        updateTotalBytes = 0
-        updateDownloadSpeed = 0
-        do {
-            let prepared = try await updatePreparer(release) { [weak self] progress in
-                Task { @MainActor [weak self] in
-                    guard let self,
-                          [.downloading, .downloaded, .verifying].contains(self.updateStatus) else {
-                        return
-                    }
-                    switch progress.phase {
-                    case .downloading:
-                        self.updateStatus = .downloading
-                        self.updateProgress = progress.fraction
-                        self.updateDownloadedBytes = progress.receivedBytes
-                        self.updateTotalBytes = progress.totalBytes
-                        self.updateDownloadSpeed = progress.speedBytesPerSecond
-                    case .downloaded:
-                        self.updateStatus = .downloaded
-                        self.updateProgress = 1
-                        self.updateDownloadedBytes = progress.receivedBytes
-                        self.updateTotalBytes = progress.totalBytes
-                    case .verifying:
-                        self.updateStatus = .verifying
-                        self.updateProgress = 1
-                    }
-                }
-            }
-            preparedUpdate = prepared
-            persistPendingUpdate(prepared)
-            updateProgress = 1
-            updateFailureKind = nil
-            updateFailureMessage = nil
-            updateStatus = .readyToInstall
-        } catch {
-            preparedUpdate = nil
-            clearPendingUpdate()
-            updateFailureKind = .download
-            updateFailureMessage = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
-            updateStatus = .failed
-        }
-    }
-
-    private func persistPendingUpdate(_ update: DesktopPreparedUpdate) {
-        let persisted = PersistedUpdate(
-            version: update.version,
-            archiveURL: update.archiveURL,
-            stagedAppURL: update.stagedAppURL
-        )
-        guard let data = try? JSONEncoder().encode(persisted) else {
-            return
-        }
-        store.userDefaults.set(data, forKey: Self.pendingUpdateKey)
-    }
-
-    private func restorePendingUpdate() {
-        guard let data = store.userDefaults.data(forKey: Self.pendingUpdateKey),
-              let persisted = try? JSONDecoder().decode(PersistedUpdate.self, from: data),
-              Self.isVersion(persisted.version, newerThan: currentVersion),
-              FileManager.default.fileExists(atPath: persisted.archiveURL.path),
-              FileManager.default.fileExists(atPath: persisted.stagedAppURL.path) else {
-            clearPendingUpdate()
-            return
-        }
-        let restoredUpdate = DesktopPreparedUpdate(
-            version: persisted.version,
-            archiveURL: persisted.archiveURL,
-            stagedAppURL: persisted.stagedAppURL
-        )
-        guard (try? DesktopUpdateInstaller.verifyPreparedUpdate(restoredUpdate)) != nil else {
-            clearPendingUpdate()
-            return
-        }
-        preparedUpdate = restoredUpdate
-        latestVersion = persisted.version
-        updateProgress = 1
-        updateStatus = .readyToInstall
-    }
-
-    private func clearPendingUpdate() {
-        store.userDefaults.removeObject(forKey: Self.pendingUpdateKey)
+        await updater.install(mode: .now)
     }
 
     var isInstallBlocked: Bool {
-        let isInstallActionState = updateStatus == .readyToInstall
-            || (updateStatus == .failed && updateFailureKind == .install)
-        return isInstallActionState && preparedUpdate != nil && !canInstallUpdate()
-    }
-
-    private static func isVersion(_ lhs: String, newerThan rhs: String) -> Bool {
-        let lhsComponents = semanticVersionComponents(lhs)
-        let rhsComponents = semanticVersionComponents(rhs)
-        guard !lhsComponents.isEmpty, !rhsComponents.isEmpty else {
-            return lhs.compare(rhs, options: [.caseInsensitive, .numeric]) == .orderedDescending
-        }
-
-        let count = max(lhsComponents.count, rhsComponents.count)
-        for index in 0..<count {
-            let lhsValue = index < lhsComponents.count ? lhsComponents[index] : 0
-            let rhsValue = index < rhsComponents.count ? rhsComponents[index] : 0
-            if lhsValue != rhsValue {
-                return lhsValue > rhsValue
-            }
-        }
-        return false
-    }
-
-    private static func semanticVersionComponents(_ rawValue: String) -> [Int] {
-        let trimmed = rawValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        let withoutPrefix = trimmed.hasPrefix("v") || trimmed.hasPrefix("V")
-            ? String(trimmed.dropFirst())
-            : trimmed
-        let prefix = withoutPrefix.split(separator: "-", maxSplits: 1).first.map(String.init) ?? withoutPrefix
-        let components = prefix.split(separator: ".").compactMap { Int($0) }
-        return components.count == prefix.split(separator: ".").count ? components : []
+        guard case let .readyToInstall(_, _, gate) = updater.snapshot.phase else { return false }
+        return gate == .blockedByOperation
     }
 
     private func normalizedAgentDisplayPreferences() -> [AgentDisplayPreference] {

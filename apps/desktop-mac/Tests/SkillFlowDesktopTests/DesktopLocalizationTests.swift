@@ -540,6 +540,43 @@ final class DesktopLocalizationTests: XCTestCase {
         }
     }
 
+    func testUpdaterPhaseKeysExistInAllSupportedLocales() {
+        let requiredKeys = [
+            "settings.row.auto_check.title",
+            "settings.row.auto_check.description",
+            "settings.row.auto_download.title",
+            "settings.row.auto_download.description",
+            "settings.update.badge_hidden",
+            "settings.action.show_again",
+            "settings.action.hide_for_72_hours",
+            "settings.action.cancel_waiting",
+            "settings.action.restart_when_finished",
+            "settings.action.restart_now",
+            "settings.row.check_updates.description.source_build",
+            "settings.update.installability.requires_admin",
+            "settings.update.installability.manual_only.translocated",
+            "settings.update.installability.manual_only.readOnlyVolume",
+            "settings.update.installability.manual_only.missingArchive",
+            "settings.update.waiting_for_idle",
+            "settings.update.progress.short",
+            "settings.update.progress.reconnecting",
+            "settings.update.stage.checksum",
+            "settings.update.stage.unpacking",
+            "settings.update.stage.signature",
+            "settings.update.release_notes.loading",
+            "settings.update.release_notes.unavailable",
+            "settings.update.release_notes.title",
+        ]
+
+        for locale in supportedLocales {
+            for key in requiredKeys {
+                let value = L10n.string(key, locale: locale)
+                XCTAssertNotEqual(value, key, "Missing updater localization for (key) in (locale.identifier)")
+                XCTAssertFalse(value.isEmpty, "Empty updater localization for (key) in (locale.identifier)")
+            }
+        }
+    }
+
     private func catalogInternalCodes() -> [String] {
         [
             "IMPORT_SELECTOR_NOT_FOUND",

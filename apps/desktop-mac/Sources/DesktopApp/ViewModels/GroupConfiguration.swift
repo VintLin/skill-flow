@@ -112,6 +112,7 @@ final class GroupConfiguration {
     var onResponse: ((BridgeResponse) -> Void)?
     var onFailure: ((Error) -> Void)?
     var onSaved: ((String, ProjectScopeSelection, Configuration) -> Void)?
+    var onStateChanged: (() -> Void)?
 
     init(commandFacade: any DesktopSourceApplying) {
         self.commandFacade = commandFacade
@@ -333,6 +334,7 @@ final class GroupConfiguration {
                 self.finishFailure(for: key, entry: entry, error: error)
             }
         }
+        onStateChanged?()
     }
 
     private func finishSave(
@@ -342,6 +344,7 @@ final class GroupConfiguration {
         response: BridgeResponse
     ) {
         entry.task = nil
+        onStateChanged?()
         let acknowledged = configuration(from: response, fallback: submitted)
         entry.saved = acknowledged
         entry.inFlightConfiguration = nil
@@ -373,6 +376,7 @@ final class GroupConfiguration {
 
     private func finishFailure(for key: Key, entry: Entry, error: Error) {
         entry.task = nil
+        onStateChanged?()
         entry.phase = .failed
         entry.inFlightConfiguration = nil
         entry.detail = error.localizedDescription.split(separator: "\n").first.map(String.init) ?? error.localizedDescription

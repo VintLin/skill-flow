@@ -11,6 +11,7 @@ final class DesktopAppContainer {
 
     let runtime: DesktopRuntime
     let mainViewModel: MainViewModel
+    let updater: DesktopAppUpdater
     let settingsViewModel: SettingsViewModel
     let groupTagController: GroupTagController
     let menuBarScreenState: MenuBarScreenState
@@ -34,18 +35,33 @@ final class DesktopAppContainer {
         resolvedRuntime.state.groupTags.tagCollection = groupTagStore.loadTagCollection()
 
         self.runtime = resolvedRuntime
-        self.mainViewModel = MainViewModel(
+        let mainViewModel = MainViewModel(
             bridgeClient: bridgeClient,
             queryFacade: resolvedQueryFacade,
             commandFacade: resolvedCommandFacade,
             mutationCoordinator: mutationCoordinator
         )
+        self.mainViewModel = mainViewModel
+        let bundleURL = Bundle.main.bundleURL
+        let updater = DesktopAppUpdater(
+            currentVersion: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "dev",
+            releaseFeed: GitHubReleaseFeedAdapter(),
+            archiveDownloader: ResumableURLSessionDownloadAdapter(),
+            bundlePlatform: MacOSBundlePlatformAdapter(currentBundleURL: bundleURL),
+            store: UserDefaultsUpdateStoreAdapter(),
+            currentBundleURL: bundleURL,
+            isProtectedOperationActive: { [weak mainViewModel] in
+                mainViewModel?.hasActiveProtectedOperation ?? false
+            }
+        )
+        self.updater = updater
+        mainViewModel.onProtectedOperationStateChanged = { [weak updater] in
+            updater?.notifyProtectedOperationStateChanged()
+        }
         self.settingsViewModel = SettingsViewModel(
             state: resolvedRuntime.state,
             commandFacade: resolvedCommandFacade,
-            canInstallUpdate: { [weak mainViewModel] in
-                !(mainViewModel?.hasActiveProtectedOperation ?? false)
-            }
+            updater: updater
         )
         self.groupTagController = GroupTagController(
             state: resolvedRuntime.state,

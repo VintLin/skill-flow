@@ -138,6 +138,7 @@ struct SettingsView: View {
 
     var body: some View {
         customContent
+            .task { await viewModel.updater.check(trigger: .settingsOpened) }
             .sheet(isPresented: $isUpdateDetailPresented) {
                 DesktopUpdateDetailView(viewModel: viewModel, theme: theme, onClose: { isUpdateDetailPresented = false })
             }
@@ -238,35 +239,37 @@ struct SettingsView: View {
                         }
 
                         settingsRow(title: t("settings.row.check_updates.title"), description: updateStatusDescription) {
-                            if let progressFraction = Self.updateButtonProgressFraction(
-                                for: viewModel.updateStatus,
-                                progress: viewModel.updateProgress
-                            ) {
-                                settingsActionProgressButton(
-                                    Self.updateButtonProgressTitle(
-                                        for: viewModel.updateStatus,
-                                        progress: viewModel.updateProgress
-                                    ),
-                                    progress: progressFraction
-                                ) {
-                                    isUpdateDetailPresented = true
+                            updateActionControl
+                        }
+
+                        settingsRow(title: t("settings.row.auto_check.title"), description: t("settings.row.auto_check.description")) {
+                            Toggle("", isOn: Binding(
+                                get: { viewModel.updateSnapshot.preferences.autoCheck },
+                                set: { updatePreferences(autoCheck: $0) }
+                            ))
+                            .labelsHidden()
+                        }
+
+                        settingsRow(title: t("settings.row.auto_download.title"), description: t("settings.row.auto_download.description")) {
+                            Toggle("", isOn: Binding(
+                                get: { viewModel.updateSnapshot.preferences.autoDownload },
+                                set: { updatePreferences(autoDownload: $0) }
+                            ))
+                            .labelsHidden()
+                        }
+
+                        if viewModel.updateSnapshot.isBadgeDismissed && viewModel.updateSnapshot.isActive {
+                            HStack(spacing: 8) {
+                                Image(systemName: "eye.slash")
+                                Text(t("settings.update.badge_hidden"))
+                                Spacer()
+                                Button(t("settings.action.show_again")) {
+                                    viewModel.updater.setHeaderBadgeDismissed(false)
                                 }
-                            } else if [.checking, .installing, .restarting].contains(viewModel.updateStatus) {
-                                settingsActionLoadingIndicator()
-                            } else {
-                                let rowAction = Self.updateRowAction(
-                                    for: viewModel.updateStatus,
-                                    failureKind: viewModel.updateFailureKind
-                                )
-                                settingsActionButton(updateActionTitle) {
-                                    switch rowAction {
-                                    case .openDetails:
-                                        isUpdateDetailPresented = true
-                                    case .checkForUpdates, .retryCheck:
-                                        Task { await viewModel.checkForUpdates() }
-                                    }
-                                }
+                                .buttonStyle(.bordered)
                             }
+                            .font(.system(size: 11))
+                            .foregroundStyle(AppTheme.textMuted(for: theme))
                         }
 
                         settingsRow(title: t("settings.row.open_releases.title"), description: t("settings.row.open_releases.description")) {
@@ -339,61 +342,135 @@ struct SettingsView: View {
         L10n.string(key, locale: locale, arguments: arguments)
     }
 
-    private var updateStatusDescription: String {
-        if viewModel.isInstallBlocked {
-            return t("settings.row.check_updates.description.blocked")
-        }
-        switch viewModel.updateStatus {
-        case .idle:
-            return t("settings.row.check_updates.description.idle")
-        case .checking:
-            return t("settings.row.check_updates.description.checking")
-        case .available:
-            return t("settings.row.check_updates.description.available", viewModel.latestVersion ?? "-")
-        case .downloading:
-            return t("settings.row.check_updates.description.downloading")
-        case .downloaded:
-            return t("settings.row.check_updates.description.downloaded")
-        case .verifying:
-            return t("settings.row.check_updates.description.verifying")
-        case .readyToInstall:
-            return t("settings.row.check_updates.description.ready", viewModel.latestVersion ?? "-")
-        case .installing:
-            return t("settings.row.check_updates.description.installing")
-        case .restarting:
-            return t("settings.row.check_updates.description.restarting")
-        case .installerOpened:
-            return t("settings.row.check_updates.description.installer_opened")
-        case .upToDate:
-            return t("settings.row.check_updates.description.up_to_date", viewModel.latestVersion ?? viewModel.currentVersion)
-        case .updateAvailable:
-            return t("settings.row.check_updates.description.available", viewModel.latestVersion ?? "-")
-        case .runningNewerBuild:
-            return t("settings.row.check_updates.description.newer_local", viewModel.latestVersion ?? "-")
-        case .failed:
-            switch viewModel.updateFailureKind {
-            case .download:
-                return t("settings.row.check_updates.description.download_failed")
-            case .install:
-                return t("settings.row.check_updates.description.install_failed")
-            case .check, nil:
-                return t("settings.row.check_updates.description.failed")
+    private var updatePhase: UpdatePhase {
+        viewModel.updateSnapshot.phase
+    }
+
+    @ViewBuilder
+    private var updateActionControl: some View {
+        switch updatePhase {
+        case .checking, .installing, .restarting:
+            settingsActionLoadingIndicator()
+        case let .preparing(_, step):
+            settingsActionProgressButton(
+                updateProgressTitle(for: step),
+                progress: step.progressFraction
+            ) {
+                isUpdateDetailPresented = true
+            }
+        case let .available(_, installability):
+            if case .manualOnly = installability {
+                settingsActionButton(t("settings.action.open_releases")) {
+                    viewModel.updater.openReleasePage()
+                }
+            } else {
+                settingsActionButton(t("settings.action.download_update")) {
+                    Task { await viewModel.updater.download() }
+                }
+            }
+        case let .readyToInstall(_, _, gate):
+            settingsActionButton(
+                gate == .waitingForIdle ? t("settings.action.cancel_waiting") : t("settings.action.view_update_details")
+            ) {
+                if gate == .waitingForIdle {
+                    viewModel.updater.cancelPendingRestart()
+                } else {
+                    isUpdateDetailPresented = true
+                }
+            }
+        case let .failed(failure):
+            settingsActionButton(
+                failure.stage == .check ? t("settings.action.retry_check") : t("settings.action.view_update_details")
+            ) {
+                if failure.stage == .check {
+                    Task { await viewModel.updater.check(trigger: .manual) }
+                } else {
+                    isUpdateDetailPresented = true
+                }
+            }
+        default:
+            settingsActionButton(t("settings.action.check_updates")) {
+                Task { await viewModel.updater.check(trigger: .manual) }
             }
         }
     }
 
-    private var updateActionTitle: String {
-        switch Self.updateRowAction(
-            for: viewModel.updateStatus,
-            failureKind: viewModel.updateFailureKind
-        ) {
-        case .openDetails:
-            return t("settings.action.view_update_details")
-        case .retryCheck:
-            return t("settings.action.retry_check")
-        case .checkForUpdates:
-            return t("settings.action.check_updates")
+    private func updatePreferences(autoCheck: Bool? = nil, autoDownload: Bool? = nil) {
+        var preferences = viewModel.updateSnapshot.preferences
+        if let autoCheck { preferences.autoCheck = autoCheck }
+        if let autoDownload { preferences.autoDownload = autoDownload }
+        viewModel.updater.updatePreferences(preferences)
+    }
+
+    private func updateProgressTitle(for step: AppUpdatePrepareStep) -> String {
+        switch step {
+        case let .downloading(receivedBytes, totalBytes, _):
+            let percent = step.progressFraction * 100
+            return t("settings.update.progress.short", Int(percent), formatBytes(receivedBytes), formatBytes(totalBytes ?? 0))
+        case let .retrying(attempt, maxAttempts):
+            return t("settings.update.progress.reconnecting", attempt, maxAttempts)
+        case .verifyingChecksum:
+            return t("settings.update.stage.checksum")
+        case .unpacking:
+            return t("settings.update.stage.unpacking")
+        case .verifyingSignature:
+            return t("settings.update.stage.signature")
         }
+    }
+
+    private var updateStatusDescription: String {
+        switch updatePhase {
+        case .idle:
+            return t("settings.row.check_updates.description.idle")
+        case .sourceBuild:
+            return t("settings.row.check_updates.description.source_build")
+        case .checking:
+            return t("settings.row.check_updates.description.checking")
+        case let .upToDate(checkedAt):
+            return t("settings.row.check_updates.description.up_to_date", viewModel.currentVersion) + " · " + RelativeDateTimeFormatter().localizedString(for: checkedAt, relativeTo: Date())
+        case let .newerLocalBuild(version, _):
+            return t("settings.row.check_updates.description.newer_local", version)
+        case let .available(release, installability):
+            return installabilityDescription(installability, version: release.version)
+        case let .preparing(_, step):
+            return updateProgressTitle(for: step)
+        case let .readyToInstall(release, installability, gate):
+            let base = t("settings.row.check_updates.description.ready", release.version)
+            return gateDescription(gate, installability: installability, fallback: base)
+        case .installing:
+            return t("settings.row.check_updates.description.installing")
+        case .restarting:
+            return t("settings.row.check_updates.description.restarting")
+        case let .failed(failure):
+            return failure.detailMessage ?? t("settings.row.check_updates.description.\(failure.stage.rawValue)_failed")
+        }
+    }
+
+    private func installabilityDescription(_ installability: AppUpdateInstallability, version: String) -> String {
+        switch installability {
+        case .automatic:
+            return t("settings.row.check_updates.description.available", version)
+        case .requiresAdmin:
+            return t("settings.update.installability.requires_admin")
+        case let .manualOnly(reason):
+            return t("settings.update.installability.manual_only.\(reason.rawValue)")
+        }
+    }
+
+    private func gateDescription(_ gate: AppUpdateRestartGate, installability: AppUpdateInstallability, fallback: String) -> String {
+        switch gate {
+        case .ready:
+            return fallback
+        case .blockedByOperation:
+            return t("settings.row.check_updates.description.blocked")
+        case .waitingForIdle:
+            return t("settings.update.waiting_for_idle")
+        }
+    }
+
+    private func formatBytes(_ bytes: Int64) -> String {
+        guard bytes > 0 else { return "-" }
+        return ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
     }
 
     @ViewBuilder
@@ -847,53 +924,6 @@ struct SettingsView: View {
 
     static let actionControlWidth: CGFloat = 168
     static let actionControlHeight: CGFloat = 32
-
-    enum UpdateRowAction: Equatable {
-        case openDetails
-        case retryCheck
-        case checkForUpdates
-    }
-
-    nonisolated static func updateRowAction(
-        for status: SettingsViewModel.UpdateStatus,
-        failureKind: SettingsViewModel.UpdateFailureKind?
-    ) -> UpdateRowAction {
-        switch status {
-        case .available, .updateAvailable, .readyToInstall:
-            return .openDetails
-        case .failed:
-            switch failureKind {
-            case .download, .install:
-                return .openDetails
-            case .check, nil:
-                return .retryCheck
-            }
-        default:
-            return .checkForUpdates
-        }
-    }
-
-    static func updateButtonProgressFraction(
-        for status: SettingsViewModel.UpdateStatus,
-        progress: Double
-    ) -> Double? {
-        switch status {
-        case .downloading:
-            return min(max(progress, 0), 1)
-        case .downloaded, .verifying:
-            return 1
-        default:
-            return nil
-        }
-    }
-
-    static func updateButtonProgressTitle(
-        for status: SettingsViewModel.UpdateStatus,
-        progress: Double
-    ) -> String {
-        let fraction = updateButtonProgressFraction(for: status, progress: progress) ?? 0
-        return "\(Int(fraction * 100))%"
-    }
 
     static func controlBackground(for token: ControlSurfaceToken, theme: DesktopThemeMode) -> Color {
         switch token {

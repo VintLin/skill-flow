@@ -179,11 +179,46 @@ final class DesktopAppUpdaterTests: XCTestCase {
         XCTAssertTrue(notes.contains("[1.5.0] Fixed restore"))
     }
 
+    func testDownloadRetriesFromDownloadFailure() async {
+        let release = makeRelease(version: "2.0.0")
+        let downloader = FailingOnceArchiveDownloader()
+        let updater = makeUpdater(
+            feed: TestReleaseFeed(latest: .success(release), history: .success([release])),
+            downloader: downloader
+        )
+
+        await updater.check(trigger: .manual)
+        await updater.download()
+        XCTAssertEqual(updater.snapshot.failure?.stage, .download)
+
+        await updater.download()
+
+        XCTAssertEqual(updater.snapshot.phase, .readyToInstall(release: release, installability: .automatic, gate: .ready))
+        XCTAssertEqual(downloader.calls, 2)
+    }
+
+    func testInstallRetriesFromInstallFailureWithExistingStagedBundle() async {
+        let release = makeRelease(version: "2.0.0")
+        let platform = TestBundlePlatform(installError: .replacementFailed)
+        let updater = makeUpdater(platform: platform)
+
+        await updater.check(trigger: .manual)
+        await updater.download()
+        await updater.install(mode: .now)
+        XCTAssertEqual(updater.snapshot.failure?.stage, .install)
+
+        platform.installError = nil
+        await updater.install(mode: .now)
+
+        XCTAssertEqual(updater.snapshot.phase, .restarting(version: release.version))
+        XCTAssertEqual(platform.installCalls, 2)
+    }
+
     private func makeUpdater(
         version: String = "1.0.0",
         feed: TestReleaseFeed? = nil,
-        downloader: TestArchiveDownloader? = nil,
-        platform: TestBundlePlatform? = nil,
+        downloader: (any ArchiveDownloadAdapter)? = nil,
+        platform: (any BundlePlatformAdapter)? = nil,
         store: TestUpdateStore? = nil,
         now: Date = Date(timeIntervalSince1970: 10_000),
         isProtectedOperationActive: @escaping @Sendable () -> Bool = { false }
@@ -251,7 +286,7 @@ private final class TestArchiveDownloader: ArchiveDownloadAdapter, @unchecked Se
 
 private final class TestBundlePlatform: BundlePlatformAdapter, PreparedBundleVerifying, @unchecked Sendable {
     let installability: Installability
-    let installError: BundlePlatformError?
+    var installError: BundlePlatformError?
     private(set) var steps: [PrepareStep] = []
     private(set) var installCalls = 0
     private(set) var quitInstallCalls = 0
@@ -294,6 +329,24 @@ private final class TestBundlePlatform: BundlePlatformAdapter, PreparedBundleVer
     func verifyPreparedBundle(bundleURL: URL, release: DesktopReleaseSummary) throws {}
 
     func cleanupStaleStaging() throws {}
+}
+
+private final class FailingOnceArchiveDownloader: ArchiveDownloadAdapter, @unchecked Sendable {
+    private(set) var calls = 0
+
+    func download(
+        from _: URL,
+        to destinationURL: URL,
+        expectedSize: Int64?,
+        progress: @Sendable @escaping (ArchiveDownloadProgress) -> Void
+    ) async throws {
+        calls += 1
+        if calls == 1 {
+            throw TestError.failed
+        }
+        FileManager.default.createFile(atPath: destinationURL.path, contents: Data("archive".utf8))
+        progress(.init(receivedBytes: expectedSize ?? 7, totalBytes: expectedSize ?? 7, speedBytesPerSecond: 100))
+    }
 }
 
 private final class TestUpdateStore: UpdateStoreAdapter, @unchecked Sendable {

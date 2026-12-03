@@ -7,265 +7,173 @@ struct DesktopUpdateDetailView: View {
     let onClose: () -> Void
     var isCompact: Bool = false
 
-    @State private var isConfirmationPresented = false
-
-    private var accent: DesktopAccentColor {
-        viewModel.currentAccent
-    }
+    private var snapshot: AppUpdateSnapshot { viewModel.updateSnapshot }
+    private var accent: DesktopAccentColor { viewModel.currentAccent }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            HStack {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(alignment: .top) {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(t("settings.row.check_updates.title"))
                         .font(.system(size: 18, weight: .semibold))
-                    Text(statusText)
+                    Text(versionSummary)
                         .font(.system(size: 12))
                         .foregroundStyle(AppTheme.textMuted(for: theme))
                 }
                 Spacer()
-                Button(t("common.action.close")) {
-                    onClose()
-                }
-                .buttonStyle(.bordered)
+                Button(t("common.action.close"), action: onClose)
+                    .buttonStyle(.bordered)
             }
 
-            if Self.showsBackgroundDownloadAction(for: viewModel.updateStatus) {
-                VStack(alignment: .leading, spacing: 6) {
-                    ProgressView(value: viewModel.updateProgress)
-                    Text(
-                        t(
-                            "settings.update.progress",
-                            "\(Int(viewModel.updateProgress * 100))%",
-                            formatBytes(viewModel.updateDownloadedBytes),
-                            formatBytes(viewModel.updateTotalBytes),
-                            formatBytes(Int64(viewModel.updateDownloadSpeed))
-                        )
-                    )
-                        .font(.system(size: 11, design: .monospaced))
-                        .foregroundStyle(AppTheme.textMuted(for: theme))
-                }
-            }
+            statusContent
 
             ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    if viewModel.updateStatus == .checking {
-                        HStack(spacing: 8) {
-                            ProgressView()
-                                .controlSize(.small)
-                            Text(t("settings.row.check_updates.description.checking"))
-                                .font(.system(size: 12))
-                                .foregroundStyle(AppTheme.textMuted(for: theme))
-                        }
-                    }
-
-                    if viewModel.updateStatus == .failed,
-                       viewModel.updateFailureKind == .install,
-                       let failureMessage = viewModel.updateFailureMessage,
-                       !failureMessage.isEmpty {
-                        Text(failureMessage)
-                            .font(.system(size: 12))
-                            .foregroundStyle(.orange)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-
-                    if viewModel.releaseNotes.isEmpty && (viewModel.releaseNotesUnavailable || viewModel.latestVersion != nil) {
-                        Text(t("settings.row.release_notes.unavailable"))
-                            .font(.system(size: 12))
+                VStack(alignment: .leading, spacing: 12) {
+                    if snapshot.releaseNotesState == .loading {
+                        ProgressView(t("settings.update.release_notes.loading"))
+                    } else if snapshot.releaseNotes.isEmpty {
+                        Text(t("settings.update.release_notes.unavailable"))
                             .foregroundStyle(AppTheme.textMuted(for: theme))
                     } else {
-                        ForEach(viewModel.releaseNotes, id: \.version) { release in
-                            VStack(alignment: .leading, spacing: 5) {
-                                HStack(spacing: 8) {
-                                    Text(release.version)
-                                        .font(.system(size: 13, weight: .semibold))
-                                    if let publishedAt = release.publishedAt {
-                                        Text(publishedAt.formatted(date: .abbreviated, time: .omitted))
-                                            .font(.system(size: 11))
-                                            .foregroundStyle(AppTheme.textMuted(for: theme))
-                                    }
-                                }
-                                if release.notes.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                                    Text(t("settings.row.release_notes.unavailable"))
-                                        .font(.system(size: 12))
-                                        .foregroundStyle(AppTheme.textMuted(for: theme))
-                                } else {
-                                    MarkdownDocumentView(
-                                        model: .init(document: releaseNotesDocument(for: release)),
-                                        theme: theme
-                                    )
-                                    .equatable()
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                }
-                            }
-                        }
+                        MarkdownDocumentView(model: .init(document: releaseNotesDocument), theme: theme)
+                            .equatable()
+                    }
+                    if let detail = snapshot.failure?.detailMessage, !detail.isEmpty {
+                        Text(detail)
+                            .font(.system(size: 12))
+                            .foregroundStyle(.orange)
+                            .textSelection(.enabled)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
 
             HStack {
-                Button(t("settings.action.open_releases")) {
-                    viewModel.openReleasePage()
-                }
-                .buttonStyle(.bordered)
+                Button(t("settings.action.open_releases")) { viewModel.updater.openReleasePage() }
+                    .buttonStyle(.bordered)
                 Spacer()
-                if Self.showsBackgroundDownloadAction(for: viewModel.updateStatus) {
-                    Button(t("settings.action.download_in_background")) {
-                        onClose()
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .tint(AppTheme.brand(for: accent, in: theme))
-                } else {
-                    Button(actionTitle) {
-                        handleAction()
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .tint(AppTheme.brand(for: accent, in: theme))
-                    .disabled(isActionDisabled || viewModel.isInstallBlocked)
-                }
+                actionButtons
             }
         }
         .padding(20)
         .frame(minWidth: isCompact ? 0 : 520, minHeight: isCompact ? 0 : 360)
         .background(AppTheme.pageBackground(for: theme))
-        .alert(
-            t("settings.update.confirm.title"),
-            isPresented: $isConfirmationPresented
-        ) {
-            Button(t("settings.update.confirm.later"), role: .cancel) {}
-            Button(t("settings.update.confirm.restart")) {
-                Task { @MainActor in
-                    await viewModel.installUpdate()
-                    if viewModel.updateStatus == .restarting {
-                        onClose()
+    }
+
+    @ViewBuilder
+    private var statusContent: some View {
+        switch snapshot.phase {
+        case .checking:
+            ProgressView(t("settings.row.check_updates.description.checking"))
+        case let .preparing(_, step):
+            VStack(alignment: .leading, spacing: 6) {
+                ProgressView(value: step.progressFraction)
+                Text(stepText(step)).font(.system(size: 11, design: .monospaced))
+            }
+        case let .readyToInstall(_, installability, gate):
+            Text(readyText(installability: installability, gate: gate))
+                .font(.system(size: 12, weight: .semibold))
+        case .installing:
+            ProgressView(t("settings.row.check_updates.description.installing"))
+        case .restarting:
+            ProgressView(t("settings.row.check_updates.description.restarting"))
+        default:
+            Text(statusText)
+                .font(.system(size: 12))
+                .foregroundStyle(AppTheme.textMuted(for: theme))
+        }
+    }
+
+    @ViewBuilder
+    private var actionButtons: some View {
+        switch snapshot.phase {
+        case let .available(_, installability):
+            if case .manualOnly = installability {
+                primaryButton(t("settings.action.open_releases")) { viewModel.updater.openReleasePage() }
+            } else {
+                primaryButton(t("settings.action.download_update")) { Task { await viewModel.updater.download() } }
+            }
+        case let .readyToInstall(_, installability, gate):
+            switch gate {
+            case .blockedByOperation:
+                primaryButton(t("settings.action.restart_when_finished")) { Task { await viewModel.updater.install(mode: .whenIdle) } }
+            case .waitingForIdle:
+                Button(t("settings.action.cancel_waiting")) { viewModel.updater.cancelPendingRestart() }
+                    .buttonStyle(.bordered)
+                primaryButton(t("settings.action.restart_now")) { Task { await viewModel.updater.install(mode: .now) } }
+            case .ready:
+                if case .manualOnly = installability {
+                    primaryButton(t("settings.action.open_releases")) { viewModel.updater.openReleasePage() }
+                } else {
+                    primaryButton(t("settings.action.restart_update")) { Task { await viewModel.updater.install(mode: .now) } }
+                }
+            }
+        case let .failed(failure):
+            let title = failure.stage == .check ? t("settings.action.retry_check") : failure.stage == .download ? t("settings.action.retry_download") : t("settings.action.retry_install")
+            primaryButton(title) {
+                Task {
+                    switch failure.stage {
+                    case .check: await viewModel.updater.check(trigger: .manual)
+                    case .download: await viewModel.updater.download()
+                    case .install: await viewModel.updater.install(mode: .now)
                     }
                 }
             }
-        } message: {
-            Text(t("settings.update.confirm.message", viewModel.latestVersion ?? "-"))
-        }
-    }
-
-    private var actionTitle: String {
-        Self.actionTitle(
-            for: viewModel.updateStatus,
-            failureKind: viewModel.updateFailureKind,
-            locale: locale
-        )
-    }
-
-    private var isActionDisabled: Bool {
-        [.checking, .downloading, .downloaded, .verifying, .installing, .restarting].contains(viewModel.updateStatus)
-    }
-
-    nonisolated static func showsBackgroundDownloadAction(for status: SettingsViewModel.UpdateStatus) -> Bool {
-        [.downloading, .downloaded, .verifying].contains(status)
-    }
-
-    nonisolated static func actionTitle(
-        for status: SettingsViewModel.UpdateStatus,
-        failureKind: SettingsViewModel.UpdateFailureKind?,
-        locale: Locale
-    ) -> String {
-        switch status {
-        case .available, .updateAvailable:
-            return L10n.string("settings.action.download_update", locale: locale)
-        case .readyToInstall, .installing, .restarting:
-            return L10n.string("settings.action.restart_update", locale: locale)
-        case .failed:
-            switch failureKind {
-            case .download:
-                return L10n.string("settings.action.retry_download", locale: locale)
-            case .install:
-                return L10n.string("settings.action.retry_install", locale: locale)
-            case .check, nil:
-                return L10n.string("settings.action.retry_check", locale: locale)
-            }
         default:
-            return L10n.string("settings.action.check_updates", locale: locale)
+            primaryButton(t("settings.action.check_updates")) { Task { await viewModel.updater.check(trigger: .manual) } }
         }
+    }
+
+    private func primaryButton(_ title: String, action: @escaping () -> Void) -> some View {
+        Button(title, action: action)
+            .buttonStyle(.borderedProminent)
+            .tint(AppTheme.brand(for: accent, in: theme))
+    }
+
+    private var versionSummary: String {
+        guard let target = snapshot.latestVersion else { return snapshot.currentVersion }
+        return "\(snapshot.currentVersion) → \(target)"
     }
 
     private var statusText: String {
-        if viewModel.isInstallBlocked {
-            return t("settings.row.check_updates.description.blocked")
-        }
-        switch viewModel.updateStatus {
-        case .idle:
-            return t("settings.row.check_updates.description.idle")
-        case .checking:
-            return t("settings.row.check_updates.description.checking")
-        case .available, .updateAvailable:
-            return t("settings.row.check_updates.description.available", viewModel.latestVersion ?? "-")
-        case .downloading:
-            return t("settings.row.check_updates.description.downloading")
-        case .downloaded:
-            return t("settings.row.check_updates.description.downloaded")
-        case .verifying:
-            return t("settings.row.check_updates.description.verifying")
-        case .readyToInstall:
-            return t("settings.row.check_updates.description.ready", viewModel.latestVersion ?? "-")
-        case .installing:
-            return t("settings.row.check_updates.description.installing")
-        case .restarting:
-            return t("settings.row.check_updates.description.restarting")
-        case .installerOpened:
-            return t("settings.row.check_updates.description.installer_opened")
-        case .failed:
-            switch viewModel.updateFailureKind {
-            case .download:
-                return t("settings.row.check_updates.description.download_failed")
-            case .install:
-                return t("settings.row.check_updates.description.install_failed")
-            case .check, nil:
-                return t("settings.row.check_updates.description.failed")
-            }
-        case .upToDate:
-            return t("settings.row.check_updates.description.up_to_date", viewModel.currentVersion)
-        case .runningNewerBuild:
-            return t("settings.row.check_updates.description.newer_local", viewModel.latestVersion ?? "-")
+        switch snapshot.phase {
+        case .idle: return t("settings.row.check_updates.description.idle")
+        case .sourceBuild: return t("settings.row.check_updates.description.source_build")
+        case .checking: return t("settings.row.check_updates.description.checking")
+        case let .upToDate(checkedAt): return t("settings.row.check_updates.description.up_to_date", snapshot.currentVersion) + " · " + RelativeDateTimeFormatter().localizedString(for: checkedAt, relativeTo: Date())
+        case let .newerLocalBuild(version, _): return t("settings.row.check_updates.description.newer_local", version)
+        case let .available(release, _): return t("settings.row.check_updates.description.available", release.version)
+        case let .preparing(_, step): return stepText(step)
+        case let .readyToInstall(release, installability, gate): return readyText(release: release.version, installability: installability, gate: gate)
+        case .installing: return t("settings.row.check_updates.description.installing")
+        case .restarting: return t("settings.row.check_updates.description.restarting")
+        case let .failed(failure): return failure.detailMessage ?? t("settings.row.check_updates.description.failed")
         }
     }
 
-    private func handleAction() {
-        switch viewModel.updateStatus {
-        case .available, .updateAvailable:
-            Task { await viewModel.downloadUpdate() }
-        case .readyToInstall:
-            isConfirmationPresented = true
-        case .failed where viewModel.updateFailureKind == .download:
-            Task { await viewModel.downloadUpdate() }
-        case .failed where viewModel.updateFailureKind == .install:
-            if viewModel.preparedUpdate != nil {
-                isConfirmationPresented = true
-            } else {
-                Task { await viewModel.checkForUpdates() }
-            }
-        case .failed, .idle, .upToDate, .runningNewerBuild, .installerOpened:
-            Task { await viewModel.checkForUpdates() }
-        case .checking, .downloading, .downloaded, .verifying, .installing, .restarting:
-            break
+    private func readyText(release: String? = nil, installability: Installability, gate: RestartGate) -> String {
+        if gate == .blockedByOperation { return t("settings.row.check_updates.description.blocked") }
+        if gate == .waitingForIdle { return t("settings.update.waiting_for_idle") }
+        switch installability {
+        case .automatic: return t("settings.row.check_updates.description.ready", release ?? snapshot.latestVersion ?? "-")
+        case .requiresAdmin: return t("settings.update.installability.requires_admin")
+        case let .manualOnly(reason): return t("settings.update.installability.manual_only.\(reason.rawValue)")
         }
     }
 
-    private func releaseNotesDocument(for release: DesktopReleaseInfo) -> DocumentTab {
-        Self.releaseNotesDocument(for: release)
+    private func stepText(_ step: PrepareStep) -> String {
+        switch step {
+        case let .downloading(received, total, speed):
+            return t("settings.update.progress", "\(Int(step.progressFraction * 100))%", formatBytes(received), formatBytes(total ?? 0), formatBytes(Int64(speed)))
+        case let .retrying(attempt, maxAttempts): return t("settings.update.progress.reconnecting", attempt, maxAttempts)
+        case .verifyingChecksum: return t("settings.update.stage.checksum")
+        case .unpacking: return t("settings.update.stage.unpacking")
+        case .verifyingSignature: return t("settings.update.stage.signature")
+        }
     }
 
-    nonisolated static func releaseNotesDocument(for release: DesktopReleaseInfo) -> DocumentTab {
-        let normalizedNotes = release.notes
-            .replacingOccurrences(of: "\r\n", with: "\n")
-            .replacingOccurrences(of: "\r", with: "\n")
-        return DocumentTab(
-            id: "desktop-update-release-notes-\(release.version)",
-            title: release.version,
-            path: "\(release.version).md",
-            metadata: [],
-            content: normalizedNotes,
-            renderCacheKey: "desktop-update-release-notes-\(release.version)-\(normalizedNotes.utf8.count)",
-            externalURL: release.releaseURL.absoluteString
-        )
+    private var releaseNotesDocument: DocumentTab {
+        DocumentTab(id: "desktop-update-release-notes", title: t("settings.update.release_notes.title"), path: "release-notes.md", metadata: [], content: snapshot.releaseNotes, renderCacheKey: "desktop-update-release-notes-\(snapshot.releaseNotes.utf8.count)", externalURL: snapshot.releaseURL?.absoluteString)
     }
 
     private func formatBytes(_ bytes: Int64) -> String {
