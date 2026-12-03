@@ -45,10 +45,20 @@ export type ProjectObservationSourceStatus = {
   error?: string;
 };
 
+export type ProjectObservationCacheStats = {
+  fullCacheHit: boolean;
+  reusedFiles: number;
+  incrementallyParsedFiles: number;
+  fullyParsedFiles: number;
+  removedFiles: number;
+  bytesRead: number;
+};
+
 export type ProjectObservationScanResult = {
   observations: ProjectObservation[];
   status: ProjectObservationScanStatus;
   sources: ProjectObservationSourceStatus[];
+  cacheStats: ProjectObservationCacheStats;
 };
 
 const projectObservationSource = (
@@ -109,7 +119,7 @@ const PROJECT_OBSERVATION_SOURCE_DEFINITIONS: readonly ProjectObservationSource[
   projectObservationSource("trae-cn", [".trae-cn/sessions"], "none"),
   projectObservationSource("trae-cli", ["Library/Caches/trae-cli/sessions"], "generic", "trae-cli-project-observation@1", { includeFile: (filePath) => path.basename(filePath) === "session.json", includeRecord: (value) => typeof value === "object" && value !== null && (value as Record<string, unknown>).metadata !== undefined }),
   projectObservationSource("kimi-code", [".kimi-code/sessions", ".kimi/sessions"], "generic", "kimi-code-project-observation@1", { includeFile: (filePath) => filePath.endsWith(".jsonl"), includeRecord: piSessionRecord }),
-  projectObservationSource("opencode", [".config/opencode", ".opencode", ".local/share/opencode"], "opencode", "opencode-project-observation@2"),
+  projectObservationSource("opencode", [".config/opencode", ".opencode", ".local/share/opencode"], "opencode", "opencode-project-observation@3"),
   projectObservationSource("minimax-code", [".minimax/v2/sqlite/runtime-state.sqlite", ".minimax-code/v2/sqlite/runtime-state.sqlite", ".mavis/v2/sqlite/runtime-state.sqlite"], "generic", "minimax-code-project-observation@1", { sqliteTables: ["local_runtime_sessions"], sqliteColumns: ["workspace_dir", "project_workspace_dir"] }),
   projectObservationSource("mcode", [".minimax/v2/sqlite/runtime-state.sqlite", ".minimax-code/v2/sqlite/runtime-state.sqlite", ".mavis/v2/sqlite/runtime-state.sqlite"], "generic", "mcode-project-observation@1", { sqliteTables: ["local_runtime_sessions"], sqliteColumns: ["workspace_dir", "project_workspace_dir"] }),
   projectObservationSource("mimocode", [".local/share/mimocode/mimocode.db"]),
@@ -154,11 +164,41 @@ type ProjectObservationFileCache = {
   size: number;
   mtimeMs: number;
   ino?: number;
+  prefixLength: number;
   prefixHash: string;
   offset: number;
   remainder: string;
   observations: ProjectObservation[];
 };
+
+type IncrementalFileScan = {
+  file: ProjectObservationFileCache;
+  mode: "reused" | "incremental" | "full";
+  bytesRead: number;
+};
+
+type ObservationScanStats = Omit<ProjectObservationCacheStats, "fullCacheHit">;
+
+function emptyObservationScanStats(): ObservationScanStats {
+  return {
+    reusedFiles: 0,
+    incrementallyParsedFiles: 0,
+    fullyParsedFiles: 0,
+    removedFiles: 0,
+    bytesRead: 0,
+  };
+}
+
+function addObservationScanStats(
+  target: ObservationScanStats,
+  source: ObservationScanStats,
+): void {
+  target.reusedFiles += source.reusedFiles;
+  target.incrementallyParsedFiles += source.incrementallyParsedFiles;
+  target.fullyParsedFiles += source.fullyParsedFiles;
+  target.removedFiles += source.removedFiles;
+  target.bytesRead += source.bytesRead;
+}
 
 type ProjectObservationCache = {
   schemaVersion: 2;
@@ -495,7 +535,7 @@ function parseCodexJsonlObservations(content: string, fallbackTimestamp: string)
 async function collectCodexObservations(
   homeDir: string,
   cachedFiles: Record<string, ProjectObservationFileCache> = {},
-): Promise<{ observations: ProjectObservation[]; files: Record<string, ProjectObservationFileCache> }> {
+): Promise<{ observations: ProjectObservation[]; files: Record<string, ProjectObservationFileCache>; stats: ObservationScanStats }> {
   const roots = [
     path.join(homeDir, ".codex", "sessions"),
     path.join(homeDir, ".codex", "archived_sessions"),
@@ -504,19 +544,25 @@ async function collectCodexObservations(
 
   const observations: ProjectObservation[] = [];
   const files: Record<string, ProjectObservationFileCache> = {};
+  const stats = emptyObservationScanStats();
   for (const fileName of jsonlFiles) {
-    const fileCache = await collectIncrementalJsonlObservations(
+    const fileScan = await collectIncrementalJsonlObservations(
       "codex",
       fileName,
       undefined,
       cachedFiles[fileName],
       parseCodexJsonlObservations,
     );
-    files[fileName] = fileCache;
-    observations.push(...fileCache.observations);
+    files[fileName] = fileScan.file;
+    observations.push(...fileScan.file.observations);
+    if (fileScan.mode === "reused") stats.reusedFiles += 1;
+    if (fileScan.mode === "incremental") stats.incrementallyParsedFiles += 1;
+    if (fileScan.mode === "full") stats.fullyParsedFiles += 1;
+    stats.bytesRead += fileScan.bytesRead;
   }
+  stats.removedFiles = Object.keys(cachedFiles).filter((filePath) => !files[filePath]).length;
 
-  return { observations, files };
+  return { observations, files, stats };
 }
 
 type ClaudeLogLine = {
@@ -692,35 +738,60 @@ async function pathExists(filePath: string): Promise<boolean> {
 
 async function collectOpenCodeDatabaseObservations(databasePath: string): Promise<ProjectObservation[]> {
   try {
+    const allowedTableColumns: Record<string, readonly string[]> = {
+      session: ["directory"],
+      session_v2: ["directory"],
+      project: ["worktree", "path"],
+      project_directory: ["directory"],
+      workspace: ["directory"],
+    };
     const { stdout: tablesOutput } = await execFileAsync("sqlite3", [
       "-json",
       databasePath,
-      "SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('session', 'session_v2');",
+      `SELECT name FROM sqlite_master WHERE type = 'table' AND name IN (${Object.keys(allowedTableColumns).map(quoteSqlIdentifier).join(", ")});`,
     ], { timeout: 5000, maxBuffer: 1024 * 1024 });
     const tables = JSON.parse(tablesOutput.trim() || "[]") as unknown;
     if (!Array.isArray(tables)) return [];
     const tableNames = tables.flatMap((table) => {
       if (typeof table !== "object" || table === null) return [];
       const name = (table as Record<string, unknown>).name;
-      return name === "session" || name === "session_v2" ? [name] : [];
+      return typeof name === "string" && name in allowedTableColumns ? [name] : [];
     });
     if (tableNames.length === 0) return [];
 
     const rows: unknown[] = [];
     for (const tableName of tableNames) {
-      const { stdout } = await execFileAsync("sqlite3", [
-      "-json",
-      databasePath,
-        `SELECT directory FROM "${tableName}" WHERE directory IS NOT NULL AND directory <> '' GROUP BY directory;`,
+      const { stdout: columnsOutput } = await execFileAsync("sqlite3", [
+        "-json",
+        databasePath,
+        `PRAGMA table_info(${quoteSqlIdentifier(tableName)});`,
       ], { timeout: 5000, maxBuffer: 1024 * 1024 });
-      const parsedRows = JSON.parse(stdout.trim() || "[]") as unknown;
-      if (Array.isArray(parsedRows)) rows.push(...parsedRows);
+      const columns = JSON.parse(columnsOutput.trim() || "[]") as unknown;
+      if (!Array.isArray(columns)) continue;
+      const availableColumns = new Set(
+        columns.flatMap((column) => {
+          if (typeof column !== "object" || column === null) return [];
+          const name = (column as Record<string, unknown>).name;
+          return typeof name === "string" ? [name] : [];
+        }),
+      );
+      for (const columnName of allowedTableColumns[tableName] ?? []) {
+        if (!availableColumns.has(columnName)) continue;
+        const quotedColumn = quoteSqlIdentifier(columnName);
+        const { stdout } = await execFileAsync("sqlite3", [
+          "-json",
+          databasePath,
+          `SELECT ${quotedColumn} AS projectPath FROM ${quoteSqlIdentifier(tableName)} WHERE ${quotedColumn} IS NOT NULL AND CAST(${quotedColumn} AS TEXT) <> '' GROUP BY ${quotedColumn};`,
+        ], { timeout: 5000, maxBuffer: 1024 * 1024 });
+        const parsedRows = JSON.parse(stdout.trim() || "[]") as unknown;
+        if (Array.isArray(parsedRows)) rows.push(...parsedRows);
+      }
     }
     const observedAt = (await statMtimeIso(databasePath)) ?? new Date(0).toISOString();
     const seen = new Set<string>();
     return rows.flatMap((row) => {
       if (typeof row !== "object" || row === null) return [];
-      const projectPath = normalizeProjectPath((row as Record<string, unknown>).directory as string | undefined);
+      const projectPath = normalizeProjectPath((row as Record<string, unknown>).projectPath as string | undefined);
       const project = deriveProjectIdentity({ projectPath: projectPath ?? undefined, repositoryUrl: undefined });
       if (!project) return [];
       const key = `${project.projectId}|${projectPath ?? ""}`;
@@ -930,41 +1001,52 @@ async function collectIncrementalJsonlObservations(
   previous: ProjectObservationFileCache | undefined,
   parseContent: (content: string, fallbackTimestamp: string) => ProjectObservation[] = (content, fallbackTimestamp) =>
     parseGenericJsonObservations(tool, filePath, content, fallbackTimestamp, includeRecord),
-): Promise<ProjectObservationFileCache> {
+): Promise<IncrementalFileScan> {
   const stat = await fs.stat(filePath);
-  const prefix = await readFilePrefix(filePath, Math.min(stat.size, 4096));
+  const previousPrefixLength = previous && typeof previous.prefixLength === "number"
+    ? previous.prefixLength
+    : null;
+  const prefixLength = previousPrefixLength === null
+    ? Math.min(stat.size, 4096)
+    : Math.min(previousPrefixLength, stat.size);
+  const prefix = await readFilePrefix(filePath, prefixLength);
   const prefixHash = observationCachePrefixHash(prefix);
-  const sameFile = previous
+  const samePrefix = previous
+    && previousPrefixLength !== null
     && previous.ino === stat.ino
-    && previous.size <= stat.size
     && previous.prefixHash === prefixHash;
 
-  if (sameFile && previous.size === stat.size && previous.mtimeMs === stat.mtimeMs) {
-    return previous;
+  if (samePrefix && previous.size === stat.size && previous.mtimeMs === stat.mtimeMs) {
+    return { file: previous, mode: "reused", bytesRead: 0 };
   }
 
-  const offset = sameFile ? previous.offset : 0;
-  const priorRemainder = sameFile ? previous.remainder : "";
+  const incremental = samePrefix && previous.size < stat.size;
+  const offset = incremental ? Math.min(previous.offset, stat.size) : 0;
   const chunk = await readFileBytes(filePath, offset, stat.size - offset);
-  const combined = priorRemainder + chunk.toString("utf8");
+  const combined = chunk.toString("utf8");
   const lastNewline = combined.lastIndexOf("\n");
   const completeText = lastNewline >= 0 ? combined.slice(0, lastNewline) : "";
   const remainder = lastNewline >= 0 ? combined.slice(lastNewline + 1) : combined;
   const addedObservations = completeText
     ? parseContent(`${completeText}\n`, (await statMtimeIso(filePath)) ?? new Date(0).toISOString())
     : [];
-  const observations = sameFile
+  const observations = incremental
     ? [...previous.observations, ...addedObservations]
     : addedObservations;
 
   return {
-    size: stat.size,
-    mtimeMs: stat.mtimeMs,
-    ...(typeof stat.ino === "number" ? { ino: stat.ino } : {}),
-    prefixHash,
-    offset: stat.size - Buffer.byteLength(remainder),
-    remainder,
-    observations,
+    file: {
+      size: stat.size,
+      mtimeMs: stat.mtimeMs,
+      ...(typeof stat.ino === "number" ? { ino: stat.ino } : {}),
+      prefixLength,
+      prefixHash,
+      offset: stat.size - Buffer.byteLength(remainder),
+      remainder,
+      observations,
+    },
+    mode: incremental ? "incremental" : "full",
+    bytesRead: stat.size - offset,
   };
 }
 
@@ -1045,12 +1127,14 @@ async function collectGenericAgentObservations(
 ): Promise<{
   observations: ProjectObservation[];
   files: Record<string, ProjectObservationFileCache>;
+  stats: ObservationScanStats;
 }> {
   const files = (await Promise.all(
     source.roots(homeDir).map((root) => collectFilesMatching(root, source.includeFile ?? (() => true), 6)),
   )).flat();
   const observations: ProjectObservation[] = [];
   const filesCache: Record<string, ProjectObservationFileCache> = {};
+  const stats = emptyObservationScanStats();
   for (const filePath of files) {
     if (/\.(?:db|sqlite|sqlite3|vscdb)$/i.test(filePath)) {
       observations.push(...await collectGenericSqliteObservations(
@@ -1062,21 +1146,26 @@ async function collectGenericAgentObservations(
       continue;
     }
     if (/\.(?:jsonl|ndjson)$/i.test(filePath)) {
-      const fileCache = await collectIncrementalJsonlObservations(
+      const fileScan = await collectIncrementalJsonlObservations(
         source.sourceId,
         filePath,
         source.includeRecord,
         cachedFiles[filePath],
       );
-      filesCache[filePath] = fileCache;
-      observations.push(...fileCache.observations);
+      filesCache[filePath] = fileScan.file;
+      observations.push(...fileScan.file.observations);
+      if (fileScan.mode === "reused") stats.reusedFiles += 1;
+      if (fileScan.mode === "incremental") stats.incrementallyParsedFiles += 1;
+      if (fileScan.mode === "full") stats.fullyParsedFiles += 1;
+      stats.bytesRead += fileScan.bytesRead;
       continue;
     }
     if (/\.json$/i.test(filePath) || path.basename(filePath) === ".cwd") {
       observations.push(...await collectGenericJsonObservations(source.sourceId, filePath, source.includeRecord));
     }
   }
-  return { observations, files: filesCache };
+  stats.removedFiles = Object.keys(cachedFiles).filter((filePath) => !filesCache[filePath]).length;
+  return { observations, files: filesCache, stats };
 }
 
 export async function collectProjectObservationScan(
@@ -1091,6 +1180,10 @@ export async function collectProjectObservationScan(
   const cached = cachePath ? await readProjectObservationCache(cachePath) : null;
   const signatures = cachePath ? await projectObservationSourceSignatures(homeDir) : null;
   if (cached && signatures && cacheMatches(cached, signatures)) {
+    const reusedFiles = Object.values(cached.sources).reduce(
+      (count, source) => count + Object.keys(source.files).length,
+      0,
+    );
     return {
       observations: Object.values(cached.sources).flatMap((source) => source.observations),
       status: "complete",
@@ -1098,6 +1191,14 @@ export async function collectProjectObservationScan(
         sourceId: source.sourceId,
         status: source.discovery === "none" ? "unsupported" as const : "complete" as const,
       })),
+      cacheStats: {
+        fullCacheHit: true,
+        reusedFiles,
+        incrementallyParsedFiles: 0,
+        fullyParsedFiles: 0,
+        removedFiles: 0,
+        bytesRead: 0,
+      },
     };
   }
   const sourceResults = await Promise.all(PROJECT_OBSERVATION_SOURCES.map(async (source) => {
@@ -1105,25 +1206,26 @@ export async function collectProjectObservationScan(
       return {
         observations: [] as ProjectObservation[],
         files: {} as Record<string, ProjectObservationFileCache>,
+        stats: emptyObservationScanStats(),
         status: "unsupported" as const,
         sourceId: source.sourceId,
-      } satisfies ProjectObservationSourceStatus & { observations: ProjectObservation[]; files: Record<string, ProjectObservationFileCache> };
+      } satisfies ProjectObservationSourceStatus & { observations: ProjectObservation[]; files: Record<string, ProjectObservationFileCache>; stats: ObservationScanStats };
     }
 
     try {
       const result = await (async () => {
       switch (source.discovery) {
         case "claude":
-          return { observations: await collectClaudeObservations(homeDir), files: {} };
+          return { observations: await collectClaudeObservations(homeDir), files: {}, stats: emptyObservationScanStats() };
         case "codex":
           return collectCodexObservations(
             homeDir,
             cached?.sources[source.sourceId]?.files,
           );
         case "gemini":
-          return { observations: await collectGeminiObservations(homeDir), files: {} };
+          return { observations: await collectGeminiObservations(homeDir), files: {}, stats: emptyObservationScanStats() };
         case "opencode":
-          return { observations: await collectOpencodeObservations(homeDir), files: {} };
+          return { observations: await collectOpencodeObservations(homeDir), files: {}, stats: emptyObservationScanStats() };
         case "generic":
           return collectGenericAgentObservations(
             source,
@@ -1131,23 +1233,25 @@ export async function collectProjectObservationScan(
             cached?.sources[source.sourceId]?.files,
           );
         case "none":
-          return { observations: [], files: {} };
+          return { observations: [], files: {}, stats: emptyObservationScanStats() };
       }
       })();
       return {
         observations: result.observations,
         files: result.files,
+        stats: result.stats,
         status: "complete" as const,
         sourceId: source.sourceId,
-      } satisfies ProjectObservationSourceStatus & { observations: ProjectObservation[]; files: Record<string, ProjectObservationFileCache> };
+      } satisfies ProjectObservationSourceStatus & { observations: ProjectObservation[]; files: Record<string, ProjectObservationFileCache>; stats: ObservationScanStats };
     } catch (error) {
       return {
         observations: [] as ProjectObservation[],
         files: {} as Record<string, ProjectObservationFileCache>,
+        stats: emptyObservationScanStats(),
         status: "failed" as const,
         sourceId: source.sourceId,
         error: error instanceof Error ? error.message : String(error),
-      } satisfies ProjectObservationSourceStatus & { observations: ProjectObservation[]; files: Record<string, ProjectObservationFileCache> };
+      } satisfies ProjectObservationSourceStatus & { observations: ProjectObservation[]; files: Record<string, ProjectObservationFileCache>; stats: ObservationScanStats };
     }
   }));
   const observations = sourceResults.flatMap((result) => result.observations);
@@ -1160,13 +1264,21 @@ export async function collectProjectObservationScan(
       : failedCount === supportedResults.length
         ? "failed"
         : "partial";
+  const cacheStats = emptyObservationScanStats();
+  for (const sourceResult of sourceResults) {
+    addObservationScanStats(cacheStats, sourceResult.stats);
+  }
   if (cachePath && signatures && status === "complete") {
     await writeProjectObservationCache(cachePath, sourceResults, signatures);
   }
   return {
     observations,
     status,
-    sources: sourceResults.map(({ observations: _observations, files: _files, ...source }) => source),
+    sources: sourceResults.map(({ observations: _observations, files: _files, stats: _stats, ...source }) => source),
+    cacheStats: {
+      fullCacheHit: false,
+      ...cacheStats,
+    },
   };
 }
 

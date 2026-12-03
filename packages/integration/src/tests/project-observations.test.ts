@@ -301,6 +301,48 @@ describe("project observations", () => {
     ]));
     expect(secondFile?.offset).toBe((await fs.stat(sessionPath)).size);
     expect(secondFile?.observations).toHaveLength(2);
+    expect(second.cacheStats).toMatchObject({
+      fullCacheHit: false,
+      incrementallyParsedFiles: 2,
+      fullyParsedFiles: 0,
+    });
+    expect(second.cacheStats?.bytesRead).toBe(Buffer.byteLength(`${secondRecord}\n`) * 2);
+
+    const unchanged = await collectProjectObservationScan(homeDir, cacheRoot);
+    expect(unchanged.cacheStats).toMatchObject({
+      fullCacheHit: true,
+      reusedFiles: 2,
+      incrementallyParsedFiles: 0,
+      fullyParsedFiles: 0,
+      bytesRead: 0,
+    });
+  });
+
+  test("fully reparses an in-place JSONL rewrite with the same byte length", async () => {
+    const homeDir = await fs.mkdtemp(path.join(os.tmpdir(), "skill-flow-project-rewrite-home-"));
+    const cacheRoot = await fs.mkdtemp(path.join(os.tmpdir(), "skill-flow-project-rewrite-cache-"));
+    const sessionPath = path.join(homeDir, ".pi", "agent", "sessions", "session.jsonl");
+    await fs.mkdir(path.dirname(sessionPath), { recursive: true });
+    const firstRecord = JSON.stringify({ type: "session", cwd: "/work/project-a" });
+    const replacementRecord = JSON.stringify({ type: "session", cwd: "/work/project-b" });
+    expect(Buffer.byteLength(firstRecord)).toBe(Buffer.byteLength(replacementRecord));
+    await fs.writeFile(sessionPath, `${firstRecord}\n`);
+    await collectProjectObservationScan(homeDir, cacheRoot);
+
+    await fs.writeFile(sessionPath, `${replacementRecord}\n`);
+    const result = await collectProjectObservationScan(homeDir, cacheRoot);
+
+    expect(result.observations).toEqual(expect.arrayContaining([
+      expect.objectContaining({ projectPath: "/work/project-b", tool: "pi" }),
+    ]));
+    expect(result.observations).not.toEqual(expect.arrayContaining([
+      expect.objectContaining({ projectPath: "/work/project-a", tool: "pi" }),
+    ]));
+    expect(result.cacheStats).toMatchObject({
+      fullCacheHit: false,
+      incrementallyParsedFiles: 0,
+      fullyParsedFiles: 2,
+    });
   });
 
   test("applies the byte offset cache to Codex session JSONL", async () => {
@@ -320,6 +362,30 @@ describe("project observations", () => {
       expect.objectContaining({ tool: "codex", projectPath: "/work/codex-a" }),
       expect.objectContaining({ tool: "codex", projectPath: "/work/codex-b" }),
     ]));
+  });
+
+  test("reuses the cached remainder when an appended byte completes a JSONL record", async () => {
+    const homeDir = await fs.mkdtemp(path.join(os.tmpdir(), "skill-flow-project-remainder-home-"));
+    const cacheRoot = await fs.mkdtemp(path.join(os.tmpdir(), "skill-flow-project-remainder-cache-"));
+    const sessionPath = path.join(homeDir, ".pi", "agent", "sessions", "session.jsonl");
+    await fs.mkdir(path.dirname(sessionPath), { recursive: true });
+    const record = JSON.stringify({ type: "session", cwd: "/work/project-remainder" });
+    await fs.writeFile(sessionPath, record);
+    const first = await collectProjectObservationScan(homeDir, cacheRoot);
+    expect(first.observations).not.toEqual(expect.arrayContaining([
+      expect.objectContaining({ projectPath: "/work/project-remainder", tool: "pi" }),
+    ]));
+
+    await fs.appendFile(sessionPath, "\n");
+    const second = await collectProjectObservationScan(homeDir, cacheRoot);
+
+    expect(second.observations).toEqual(expect.arrayContaining([
+      expect.objectContaining({ projectPath: "/work/project-remainder", tool: "pi" }),
+    ]));
+    expect(second.cacheStats).toMatchObject({
+      incrementallyParsedFiles: 2,
+      fullyParsedFiles: 0,
+    });
   });
 
   test("falls back to a full parse when a JSONL file is truncated", async () => {
@@ -472,6 +538,69 @@ describe("project observations", () => {
     expect(observations).toEqual(expect.arrayContaining([
       expect.objectContaining({ tool: "opencode", projectPath: "/work/opencode-v2-project" }),
     ]));
+  });
+
+  test("reads OpenCode project and workspace tables without scanning message payloads", async () => {
+    const homeDir = await fs.mkdtemp(path.join(os.tmpdir(), "skill-flow-opencode-schema-home-"));
+    const databasePath = path.join(homeDir, ".local", "share", "opencode", "opencode.db");
+    await fs.mkdir(path.dirname(databasePath), { recursive: true });
+    execFileSync("sqlite3", [
+      databasePath,
+      [
+        "CREATE TABLE project (id TEXT, worktree TEXT, path TEXT);",
+        "CREATE TABLE project_directory (project_id TEXT, directory TEXT);",
+        "CREATE TABLE workspace (id TEXT, directory TEXT);",
+        "CREATE TABLE session (id TEXT, directory TEXT);",
+        "CREATE TABLE session_message (id TEXT, session_id TEXT, data TEXT);",
+        "INSERT INTO project VALUES ('project-a', '/work/opencode-worktree', '/work/opencode-project');",
+        "INSERT INTO project_directory VALUES ('project-a', '/work/opencode-directory');",
+        "INSERT INTO workspace VALUES ('workspace-a', '/work/opencode-workspace');",
+        "INSERT INTO session VALUES ('session-a', '/work/opencode-session');",
+        "INSERT INTO session_message VALUES ('message-a', 'session-a', '{\"cwd\":\"/work/false-message-path\"}');",
+      ].join(" "),
+    ]);
+
+    const observations = await collectProjectObservations(homeDir);
+
+    expect(observations).toEqual(expect.arrayContaining([
+      expect.objectContaining({ tool: "opencode", projectPath: "/work/opencode-worktree" }),
+      expect.objectContaining({ tool: "opencode", projectPath: "/work/opencode-project" }),
+      expect.objectContaining({ tool: "opencode", projectPath: "/work/opencode-directory" }),
+      expect.objectContaining({ tool: "opencode", projectPath: "/work/opencode-workspace" }),
+      expect.objectContaining({ tool: "opencode", projectPath: "/work/opencode-session" }),
+    ]));
+    expect(observations).not.toEqual(expect.arrayContaining([
+      expect.objectContaining({ tool: "opencode", projectPath: "/work/false-message-path" }),
+    ]));
+  });
+
+  test("refreshes OpenCode SQLite sessions without dropping earlier projects", async () => {
+    const homeDir = await fs.mkdtemp(path.join(os.tmpdir(), "skill-flow-opencode-refresh-home-"));
+    const cacheRoot = await fs.mkdtemp(path.join(os.tmpdir(), "skill-flow-opencode-refresh-cache-"));
+    const databasePath = path.join(homeDir, ".local", "share", "opencode", "opencode.db");
+    await fs.mkdir(path.dirname(databasePath), { recursive: true });
+    execFileSync("sqlite3", [
+      databasePath,
+      "CREATE TABLE session (id TEXT, directory TEXT); INSERT INTO session VALUES ('session-a', '/work/opencode-project-a');",
+    ]);
+
+    const first = await collectProjectObservationScan(homeDir, cacheRoot);
+    execFileSync("sqlite3", [
+      databasePath,
+      "INSERT INTO session VALUES ('session-b', '/work/opencode-project-b');",
+    ]);
+    const second = await collectProjectObservationScan(homeDir, cacheRoot);
+    const third = await collectProjectObservationScan(homeDir, cacheRoot);
+
+    expect(first.observations).toEqual(expect.arrayContaining([
+      expect.objectContaining({ tool: "opencode", projectPath: "/work/opencode-project-a" }),
+    ]));
+    expect(second.observations).toEqual(expect.arrayContaining([
+      expect.objectContaining({ tool: "opencode", projectPath: "/work/opencode-project-a" }),
+      expect.objectContaining({ tool: "opencode", projectPath: "/work/opencode-project-b" }),
+    ]));
+    expect(third.observations).toEqual(second.observations);
+    expect(third.cacheStats).toMatchObject({ fullCacheHit: true, bytesRead: 0 });
   });
 
   test("uses real Qwen, CodeBuddy, and Copilot session shapes and rejects pathless lifecycle events", async () => {
