@@ -1198,7 +1198,7 @@ struct MainView: View {
     private var updateIndicatorColor: Color {
         settingsViewModel.updateStatus == .failed
             ? .orange
-            : AppTheme.brand(for: .blue, in: theme)
+            : AppTheme.brand(for: accent, in: theme)
     }
 
     private var updateProgressHeight: CGFloat? {
@@ -1209,6 +1209,9 @@ struct MainView: View {
     }
 
     private var applicationUpdateTooltip: String {
+        if settingsViewModel.isInstallBlocked {
+            return t("settings.row.check_updates.description.blocked")
+        }
         switch settingsViewModel.updateStatus {
         case .downloading:
             let percent = Int(min(max(settingsViewModel.updateProgress, 0), 1) * 100)
@@ -1232,9 +1235,14 @@ struct MainView: View {
         case .restarting:
             return t("settings.row.check_updates.description.restarting")
         case .failed:
-            return settingsViewModel.updateFailureKind == .download
-                ? t("settings.row.check_updates.description.download_failed")
-                : t("settings.row.check_updates.description.failed")
+            switch settingsViewModel.updateFailureKind {
+            case .download:
+                return t("settings.row.check_updates.description.download_failed")
+            case .install:
+                return t("settings.row.check_updates.description.install_failed")
+            case .check, nil:
+                return t("settings.row.check_updates.description.failed")
+            }
         default:
             return t("settings.row.check_updates.title")
         }
@@ -1273,10 +1281,14 @@ struct MainView: View {
         progress: Double,
         buttonSize: CGFloat = toolbarButtonSize
     ) -> CGFloat? {
-        guard [.downloading, .downloaded, .verifying].contains(status) else {
+        switch status {
+        case .downloading:
+            return buttonSize * min(max(progress, 0), 1)
+        case .downloaded, .verifying:
+            return buttonSize
+        default:
             return nil
         }
-        return buttonSize * min(max(progress, 0), 1)
     }
 
     private var usageRefreshButton: some View {

@@ -9,10 +9,31 @@ struct DesktopPreparedUpdate: Equatable {
 }
 
 struct DesktopUpdateProgress: Equatable, Sendable {
+    enum Phase: Equatable, Sendable {
+        case downloading
+        case downloaded
+        case verifying
+    }
+
     let fraction: Double
     let receivedBytes: Int64
     let totalBytes: Int64
     let speedBytesPerSecond: Double
+    let phase: Phase
+
+    init(
+        fraction: Double,
+        receivedBytes: Int64,
+        totalBytes: Int64,
+        speedBytesPerSecond: Double,
+        phase: Phase = .downloading
+    ) {
+        self.fraction = fraction
+        self.receivedBytes = receivedBytes
+        self.totalBytes = totalBytes
+        self.speedBytesPerSecond = speedBytesPerSecond
+        self.phase = phase
+    }
 }
 
 enum DesktopUpdateLifecycleError: LocalizedError, Equatable {
@@ -68,10 +89,25 @@ struct DesktopUpdateInstaller {
         let archivePath = workspaceURL.appendingPathComponent(archiveURL.lastPathComponent)
         let archiveData = try await downloadData(from: archiveURL, session: session, progress: progress)
         try archiveData.write(to: archivePath, options: .atomic)
+        let totalArchiveBytes = Int64(archiveData.count)
+        progress(DesktopUpdateProgress(
+            fraction: 1,
+            receivedBytes: totalArchiveBytes,
+            totalBytes: totalArchiveBytes,
+            speedBytesPerSecond: 0,
+            phase: .downloaded
+        ))
 
         guard let checksumURL = release.checksumURL else {
             throw DesktopUpdateLifecycleError.checksumUnavailable
         }
+        progress(DesktopUpdateProgress(
+            fraction: 1,
+            receivedBytes: totalArchiveBytes,
+            totalBytes: totalArchiveBytes,
+            speedBytesPerSecond: 0,
+            phase: .verifying
+        ))
         let (checksumData, checksumResponse) = try await session.data(from: checksumURL)
         guard let response = checksumResponse as? HTTPURLResponse, (200..<300).contains(response.statusCode) else {
             throw DesktopUpdateLifecycleError.checksumUnavailable

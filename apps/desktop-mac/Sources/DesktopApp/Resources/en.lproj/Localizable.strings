@@ -550,6 +550,8 @@
 "settings.action.restart_update" = "Restart and update";
 "settings.action.retry_check" = "Retry check";
 "settings.action.retry_download" = "Retry download";
+"settings.action.retry_install" = "Retry install";
 "settings.action.view_update_details" = "View update details";
 "settings.row.check_updates.description.download_failed" = "The update could not be downloaded or verified.";
+"settings.row.check_updates.description.install_failed" = "The update could not be installed automatically. Try again or open the release page.";
 "settings.update.progress" = "%@ · %@ of %@ · %@ per second";

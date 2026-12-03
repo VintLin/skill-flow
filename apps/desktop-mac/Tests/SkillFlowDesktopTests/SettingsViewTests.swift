@@ -43,6 +43,19 @@ final class SettingsViewTests: XCTestCase {
         XCTAssertEqual(SettingsView.updateButtonProgressTitle(for: .verifying, progress: 0.42), "100%")
     }
 
+    func testSettingsUpdateRowActionDistinguishesCheckFailureFromDetailFailures() {
+        XCTAssertEqual(SettingsView.updateRowAction(for: .idle, failureKind: nil), .checkForUpdates)
+        XCTAssertEqual(SettingsView.updateRowAction(for: .upToDate, failureKind: nil), .checkForUpdates)
+        XCTAssertEqual(SettingsView.updateRowAction(for: .runningNewerBuild, failureKind: nil), .checkForUpdates)
+        XCTAssertEqual(SettingsView.updateRowAction(for: .available, failureKind: nil), .openDetails)
+        XCTAssertEqual(SettingsView.updateRowAction(for: .updateAvailable, failureKind: nil), .openDetails)
+        XCTAssertEqual(SettingsView.updateRowAction(for: .readyToInstall, failureKind: nil), .openDetails)
+        XCTAssertEqual(SettingsView.updateRowAction(for: .failed, failureKind: .check), .retryCheck)
+        XCTAssertEqual(SettingsView.updateRowAction(for: .failed, failureKind: nil), .retryCheck)
+        XCTAssertEqual(SettingsView.updateRowAction(for: .failed, failureKind: .download), .openDetails)
+        XCTAssertEqual(SettingsView.updateRowAction(for: .failed, failureKind: .install), .openDetails)
+    }
+
     func testSettingsScrollViewFillsWindowWidth() throws {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: #function))
         defaults.removePersistentDomain(forName: #function)

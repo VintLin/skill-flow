@@ -544,6 +544,8 @@
 "settings.action.restart_update" = "再起動して更新";
 "settings.action.retry_check" = "確認を再試行";
 "settings.action.retry_download" = "ダウンロードを再試行";
+"settings.action.retry_install" = "インストールを再試行";
 "settings.action.view_update_details" = "更新の詳細を表示";
 "settings.row.check_updates.description.download_failed" = "更新のダウンロードまたは検証に失敗しました。";
+"settings.row.check_updates.description.install_failed" = "更新を自動インストールできませんでした。再試行するか、リリースページを開いてください。";
 "settings.update.progress" = "%@ · %@ / %@ · 1 秒あたり %@";

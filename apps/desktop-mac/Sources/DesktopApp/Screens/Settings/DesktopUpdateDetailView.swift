@@ -49,6 +49,26 @@ struct DesktopUpdateDetailView: View {
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
+                    if viewModel.updateStatus == .checking {
+                        HStack(spacing: 8) {
+                            ProgressView()
+                                .controlSize(.small)
+                            Text(t("settings.row.check_updates.description.checking"))
+                                .font(.system(size: 12))
+                                .foregroundStyle(AppTheme.textMuted(for: theme))
+                        }
+                    }
+
+                    if viewModel.updateStatus == .failed,
+                       viewModel.updateFailureKind == .install,
+                       let failureMessage = viewModel.updateFailureMessage,
+                       !failureMessage.isEmpty {
+                        Text(failureMessage)
+                            .font(.system(size: 12))
+                            .foregroundStyle(.orange)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+
                     if viewModel.releaseNotes.isEmpty && (viewModel.releaseNotesUnavailable || viewModel.latestVersion != nil) {
                         Text(t("settings.row.release_notes.unavailable"))
                             .font(.system(size: 12))
@@ -154,9 +174,14 @@ struct DesktopUpdateDetailView: View {
         case .readyToInstall, .installing, .restarting:
             return L10n.string("settings.action.restart_update", locale: locale)
         case .failed:
-            return failureKind == .download
-                ? L10n.string("settings.action.retry_download", locale: locale)
-                : L10n.string("settings.action.retry_check", locale: locale)
+            switch failureKind {
+            case .download:
+                return L10n.string("settings.action.retry_download", locale: locale)
+            case .install:
+                return L10n.string("settings.action.retry_install", locale: locale)
+            case .check, nil:
+                return L10n.string("settings.action.retry_check", locale: locale)
+            }
         default:
             return L10n.string("settings.action.check_updates", locale: locale)
         }
@@ -188,9 +213,14 @@ struct DesktopUpdateDetailView: View {
         case .installerOpened:
             return t("settings.row.check_updates.description.installer_opened")
         case .failed:
-            return viewModel.updateFailureKind == .download
-                ? t("settings.row.check_updates.description.download_failed")
-                : t("settings.row.check_updates.description.failed")
+            switch viewModel.updateFailureKind {
+            case .download:
+                return t("settings.row.check_updates.description.download_failed")
+            case .install:
+                return t("settings.row.check_updates.description.install_failed")
+            case .check, nil:
+                return t("settings.row.check_updates.description.failed")
+            }
         case .upToDate:
             return t("settings.row.check_updates.description.up_to_date", viewModel.currentVersion)
         case .runningNewerBuild:
@@ -206,6 +236,12 @@ struct DesktopUpdateDetailView: View {
             isConfirmationPresented = true
         case .failed where viewModel.updateFailureKind == .download:
             Task { await viewModel.downloadUpdate() }
+        case .failed where viewModel.updateFailureKind == .install:
+            if viewModel.preparedUpdate != nil {
+                isConfirmationPresented = true
+            } else {
+                Task { await viewModel.checkForUpdates() }
+            }
         case .failed, .idle, .upToDate, .runningNewerBuild, .installerOpened:
             Task { await viewModel.checkForUpdates() }
         case .checking, .downloading, .downloaded, .verifying, .installing, .restarting:

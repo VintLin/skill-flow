@@ -1080,6 +1080,187 @@ final class SettingsViewModelTests: XCTestCase {
         XCTAssertEqual(viewModel.updateStatus, .readyToInstall)
         XCTAssertEqual(viewModel.updateProgress, 1.0, accuracy: 0.001)
     }
+
+    @MainActor
+    func testCheckForUpdatesPreservesReadyToInstallWhenLatestMatchesPreparedVersion() async {
+        let defaults = UserDefaults(suiteName: suiteName)!
+        let release = DesktopReleaseInfo(
+            version: "1.3.1",
+            releaseURL: URL(string: "https://github.com/VintLin/skill-flow/releases/tag/v1.3.1")!,
+            archiveURL: URL(string: "https://github.com/VintLin/skill-flow/releases/download/v1.3.1/Skill-Flow-universal.zip")!,
+            checksumURL: URL(string: "https://github.com/VintLin/skill-flow/releases/download/v1.3.1/sha256.txt")!,
+            notes: "Release 1.3.1"
+        )
+        let prepared = DesktopPreparedUpdate(
+            version: release.version,
+            archiveURL: URL(fileURLWithPath: "/tmp/Skill Flow-1.3.1.zip"),
+            stagedAppURL: URL(fileURLWithPath: "/tmp/Skill Flow.app")
+        )
+        let viewModel = SettingsViewModel(
+            state: DesktopAppState(),
+            store: DesktopSettingsStore(userDefaults: defaults),
+            updateChecker: FakeUpdateChecker(result: .success(release)),
+            currentVersionProvider: { "1.1.0" },
+            updatePreparer: { _, _ in prepared }
+        )
+
+        await viewModel.checkForUpdates()
+        await viewModel.downloadUpdate()
+        XCTAssertEqual(viewModel.updateStatus, .readyToInstall)
+
+        await viewModel.checkForUpdates()
+
+        XCTAssertEqual(viewModel.updateStatus, .readyToInstall)
+        XCTAssertEqual(viewModel.preparedUpdate, prepared)
+        XCTAssertEqual(viewModel.updateProgress, 1.0, accuracy: 0.001)
+    }
+
+    @MainActor
+    func testCheckForUpdatesFailurePreservesExistingReadyToInstallUpdate() async {
+        let defaults = UserDefaults(suiteName: suiteName)!
+        let release = DesktopReleaseInfo(
+            version: "1.3.1",
+            releaseURL: URL(string: "https://github.com/VintLin/skill-flow/releases/tag/v1.3.1")!,
+            archiveURL: URL(string: "https://github.com/VintLin/skill-flow/releases/download/v1.3.1/Skill-Flow-universal.zip")!,
+            checksumURL: URL(string: "https://github.com/VintLin/skill-flow/releases/download/v1.3.1/sha256.txt")!
+        )
+        let prepared = DesktopPreparedUpdate(
+            version: release.version,
+            archiveURL: URL(fileURLWithPath: "/tmp/Skill Flow-1.3.1.zip"),
+            stagedAppURL: URL(fileURLWithPath: "/tmp/Skill Flow.app")
+        )
+        let checker = SequenceUpdateChecker(results: [.success(release), .failure(FakeUpdateError.requestFailed)])
+        let viewModel = SettingsViewModel(
+            state: DesktopAppState(),
+            store: DesktopSettingsStore(userDefaults: defaults),
+            updateChecker: checker,
+            currentVersionProvider: { "1.1.0" },
+            updatePreparer: { _, _ in prepared }
+        )
+
+        await viewModel.checkForUpdates()
+        await viewModel.downloadUpdate()
+        XCTAssertEqual(viewModel.updateStatus, .readyToInstall)
+
+        await viewModel.checkForUpdates()
+
+        XCTAssertEqual(viewModel.updateStatus, .readyToInstall)
+        XCTAssertEqual(viewModel.preparedUpdate, prepared)
+        XCTAssertEqual(viewModel.latestVersion, "1.3.1")
+        XCTAssertNil(viewModel.updateFailureKind)
+    }
+
+    @MainActor
+    func testCheckForUpdatesSkipsReleaseHistoryWhenAlreadyUpToDate() async {
+        let defaults = UserDefaults(suiteName: suiteName)!
+        let release = DesktopReleaseInfo(
+            version: "1.3.1",
+            releaseURL: URL(string: "https://github.com/VintLin/skill-flow/releases/tag/v1.3.1")!,
+            notes: "Current notes"
+        )
+        let checker = CountingUpdateChecker(result: .success(release))
+        let viewModel = SettingsViewModel(
+            state: DesktopAppState(),
+            store: DesktopSettingsStore(userDefaults: defaults),
+            updateChecker: checker,
+            currentVersionProvider: { "1.3.1" }
+        )
+
+        await viewModel.checkForUpdates()
+
+        XCTAssertEqual(viewModel.updateStatus, .upToDate)
+        XCTAssertEqual(checker.callCount, 1)
+        XCTAssertEqual(checker.historyCallCount, 0)
+    }
+
+    @MainActor
+    func testRestorePendingUpdateDiscardsStaleVersionNotNewerThanCurrent() throws {
+        let defaults = UserDefaults(suiteName: suiteName)!
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let archiveURL = root.appendingPathComponent("update.zip")
+        let stagedAppURL = root.appendingPathComponent("Skill Flow.app", isDirectory: true)
+        try FileManager.default.createDirectory(at: stagedAppURL, withIntermediateDirectories: true)
+        try Data("zip".utf8).write(to: archiveURL)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let payload = try JSONEncoder().encode([
+            "version": "1.3.1",
+            "archiveURL": archiveURL.absoluteString,
+            "stagedAppURL": stagedAppURL.absoluteString,
+        ])
+        defaults.set(payload, forKey: SettingsViewModel.pendingUpdateKey)
+
+        let viewModel = SettingsViewModel(
+            state: DesktopAppState(),
+            store: DesktopSettingsStore(userDefaults: defaults),
+            currentVersionProvider: { "1.3.1" }
+        )
+
+        XCTAssertEqual(viewModel.updateStatus, .idle)
+        XCTAssertNil(viewModel.preparedUpdate)
+        XCTAssertNil(defaults.data(forKey: SettingsViewModel.pendingUpdateKey))
+    }
+
+    @MainActor
+    func testInstallFailureCapturesErrorMessageAndCanRetryInstall() async {
+        let defaults = UserDefaults(suiteName: suiteName)!
+        let release = DesktopReleaseInfo(
+            version: "1.3.1",
+            releaseURL: URL(string: "https://github.com/VintLin/skill-flow/releases/tag/v1.3.1")!,
+            archiveURL: URL(string: "https://github.com/VintLin/skill-flow/releases/download/v1.3.1/Skill-Flow-universal.zip")!,
+            checksumURL: URL(string: "https://github.com/VintLin/skill-flow/releases/download/v1.3.1/sha256.txt")!
+        )
+        let prepared = DesktopPreparedUpdate(
+            version: release.version,
+            archiveURL: URL(fileURLWithPath: "/tmp/Skill Flow-1.3.1.zip"),
+            stagedAppURL: URL(fileURLWithPath: "/tmp/Skill Flow.app")
+        )
+        var installAttempts = 0
+        let viewModel = SettingsViewModel(
+            state: DesktopAppState(),
+            store: DesktopSettingsStore(userDefaults: defaults),
+            updateChecker: FakeUpdateChecker(result: .success(release)),
+            currentVersionProvider: { "1.1.0" },
+            updatePreparer: { _, _ in prepared },
+            preparedUpdateInstaller: { _ in
+                installAttempts += 1
+                if installAttempts == 1 {
+                    throw DesktopUpdateLifecycleError.currentAppNotWritable
+                }
+            }
+        )
+
+        await viewModel.checkForUpdates()
+        await viewModel.downloadUpdate()
+        await viewModel.installUpdate()
+
+        XCTAssertEqual(viewModel.updateStatus, .failed)
+        XCTAssertEqual(viewModel.updateFailureKind, .install)
+        XCTAssertEqual(viewModel.updateFailureMessage, DesktopUpdateLifecycleError.currentAppNotWritable.errorDescription)
+
+        await viewModel.installUpdate()
+
+        XCTAssertEqual(installAttempts, 2)
+        XCTAssertEqual(viewModel.updateStatus, .restarting)
+        XCTAssertNil(viewModel.updateFailureMessage)
+    }
+}
+
+private final class SequenceUpdateChecker: DesktopUpdateChecking, @unchecked Sendable {
+    private var results: [Result<DesktopReleaseInfo, Error>]
+
+    init(results: [Result<DesktopReleaseInfo, Error>]) {
+        self.results = results
+    }
+
+    func fetchLatestRelease() async throws -> DesktopReleaseInfo {
+        let next = results.removeFirst()
+        return try next.get()
+    }
+
+    func fetchReleaseHistory() async throws -> [DesktopReleaseInfo] {
+        []
+    }
 }
 
 private struct FakeUpdateChecker: DesktopUpdateChecking {
@@ -1113,6 +1294,7 @@ private enum FakeUpdateError: Error {
 private final class CountingUpdateChecker: DesktopUpdateChecking, @unchecked Sendable {
     let result: Result<DesktopReleaseInfo, Error>
     private(set) var callCount = 0
+    private(set) var historyCallCount = 0
 
     init(result: Result<DesktopReleaseInfo, Error>) {
         self.result = result
@@ -1124,7 +1306,8 @@ private final class CountingUpdateChecker: DesktopUpdateChecking, @unchecked Sen
     }
 
     func fetchReleaseHistory() async throws -> [DesktopReleaseInfo] {
-        [try result.get()]
+        historyCallCount += 1
+        return [try result.get()]
     }
 }
 

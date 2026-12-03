@@ -85,6 +85,7 @@ final class SettingsViewModel {
 
     private(set) var updateStatus: UpdateStatus = .idle
     private(set) var updateFailureKind: UpdateFailureKind?
+    private(set) var updateFailureMessage: String?
     private(set) var currentVersion: String
     private(set) var latestVersion: String?
     var releaseURL: URL?
@@ -422,8 +423,10 @@ final class SettingsViewModel {
         guard ![.checking, .downloading, .downloaded, .verifying, .installing, .restarting].contains(updateStatus) else {
             return
         }
+        let existingPrepared = preparedUpdate
         updateStatus = .checking
         updateFailureKind = nil
+        updateFailureMessage = nil
         discoveredRelease = nil
         currentVersion = currentVersionProvider()
         updateProgress = 0
@@ -438,33 +441,66 @@ final class SettingsViewModel {
             discoveredRelease = release
             latestVersion = release.version
             releaseURL = release.releaseURL
-            let history = try? await updateChecker.fetchReleaseHistory()
-            let filteredHistory = history?.filter {
-                Self.isVersion($0.version, newerThan: currentVersion)
-            }
-            let resolvedNotes = (filteredHistory?.isEmpty == false) ? (filteredHistory ?? [release]) : [release]
-            releaseNotes = resolvedNotes
-            releaseNotesUnavailable = history == nil && resolvedNotes.allSatisfy {
-                $0.notes.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            }
-            if Self.isVersion(release.version, newerThan: currentVersion) {
-                if release.archiveURL != nil, release.checksumURL != nil {
-                    updateStatus = .available
-                } else {
-                    updateStatus = .updateAvailable
+            let isReleaseNewer = Self.isVersion(release.version, newerThan: currentVersion)
+            if isReleaseNewer {
+                let history = try? await updateChecker.fetchReleaseHistory()
+                let filteredHistory = history?.filter {
+                    Self.isVersion($0.version, newerThan: currentVersion)
                 }
-            } else if Self.isVersion(currentVersion, newerThan: release.version) {
-                updateStatus = .runningNewerBuild
+                let resolvedNotes = (filteredHistory?.isEmpty == false) ? (filteredHistory ?? [release]) : [release]
+                releaseNotes = resolvedNotes
+                releaseNotesUnavailable = history == nil && resolvedNotes.allSatisfy {
+                    $0.notes.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                }
             } else {
-                updateStatus = .upToDate
+                releaseNotes = [release]
+                releaseNotesUnavailable = release.notes.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            }
+
+            if isReleaseNewer {
+                if let existingPrepared, existingPrepared.version == release.version {
+                    preparedUpdate = existingPrepared
+                    updateProgress = 1
+                    updateStatus = .readyToInstall
+                } else {
+                    if existingPrepared != nil {
+                        preparedUpdate = nil
+                        clearPendingUpdate()
+                    }
+                    if release.archiveURL != nil, release.checksumURL != nil {
+                        updateStatus = .available
+                    } else {
+                        updateStatus = .updateAvailable
+                    }
+                }
+            } else {
+                if existingPrepared != nil {
+                    preparedUpdate = nil
+                    clearPendingUpdate()
+                }
+                if Self.isVersion(currentVersion, newerThan: release.version) {
+                    updateStatus = .runningNewerBuild
+                } else {
+                    updateStatus = .upToDate
+                }
             }
         } catch {
+            if let existingPrepared, Self.isVersion(existingPrepared.version, newerThan: currentVersion) {
+                preparedUpdate = existingPrepared
+                latestVersion = existingPrepared.version
+                updateProgress = 1
+                updateStatus = .readyToInstall
+                return
+            }
             latestVersion = nil
             releaseURL = nil
             releaseNotes = []
             releaseNotesUnavailable = false
             discoveredRelease = nil
+            preparedUpdate = nil
+            clearPendingUpdate()
             updateFailureKind = .check
+            updateFailureMessage = nil
             updateStatus = .failed
         }
     }
@@ -508,12 +544,15 @@ final class SettingsViewModel {
         }
 
         updateStatus = .installing
+        updateFailureMessage = nil
         do {
             try await externalInstaller(installerURL)
             updateFailureKind = nil
+            updateFailureMessage = nil
             updateStatus = .installerOpened
         } catch {
             updateFailureKind = .download
+            updateFailureMessage = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
             updateStatus = .failed
         }
     }
@@ -529,19 +568,23 @@ final class SettingsViewModel {
         }
 
         updateStatus = .installing
+        updateFailureMessage = nil
         do {
             try preparedUpdateInstaller(preparedUpdate)
             clearPendingUpdate()
             updateFailureKind = nil
+            updateFailureMessage = nil
             updateStatus = .restarting
         } catch {
             updateFailureKind = .install
+            updateFailureMessage = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
             updateStatus = .failed
         }
     }
 
     private func prepareUpdate(_ release: DesktopReleaseInfo) async {
         updateStatus = .downloading
+        updateFailureMessage = nil
         updateProgress = 0
         updateDownloadedBytes = 0
         updateTotalBytes = 0
@@ -549,26 +592,39 @@ final class SettingsViewModel {
         do {
             let prepared = try await updatePreparer(release) { [weak self] progress in
                 Task { @MainActor [weak self] in
-                    guard let self, self.updateStatus == .downloading else {
+                    guard let self,
+                          [.downloading, .downloaded, .verifying].contains(self.updateStatus) else {
                         return
                     }
-                    self.updateProgress = progress.fraction
-                    self.updateDownloadedBytes = progress.receivedBytes
-                    self.updateTotalBytes = progress.totalBytes
-                    self.updateDownloadSpeed = progress.speedBytesPerSecond
+                    switch progress.phase {
+                    case .downloading:
+                        self.updateStatus = .downloading
+                        self.updateProgress = progress.fraction
+                        self.updateDownloadedBytes = progress.receivedBytes
+                        self.updateTotalBytes = progress.totalBytes
+                        self.updateDownloadSpeed = progress.speedBytesPerSecond
+                    case .downloaded:
+                        self.updateStatus = .downloaded
+                        self.updateProgress = 1
+                        self.updateDownloadedBytes = progress.receivedBytes
+                        self.updateTotalBytes = progress.totalBytes
+                    case .verifying:
+                        self.updateStatus = .verifying
+                        self.updateProgress = 1
+                    }
                 }
             }
             preparedUpdate = prepared
             persistPendingUpdate(prepared)
-            updateStatus = .downloaded
-            updateStatus = .verifying
             updateProgress = 1
             updateFailureKind = nil
+            updateFailureMessage = nil
             updateStatus = .readyToInstall
         } catch {
             preparedUpdate = nil
             clearPendingUpdate()
             updateFailureKind = .download
+            updateFailureMessage = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
             updateStatus = .failed
         }
     }
@@ -588,6 +644,7 @@ final class SettingsViewModel {
     private func restorePendingUpdate() {
         guard let data = store.userDefaults.data(forKey: Self.pendingUpdateKey),
               let persisted = try? JSONDecoder().decode(PersistedUpdate.self, from: data),
+              Self.isVersion(persisted.version, newerThan: currentVersion),
               FileManager.default.fileExists(atPath: persisted.archiveURL.path),
               FileManager.default.fileExists(atPath: persisted.stagedAppURL.path) else {
             clearPendingUpdate()
@@ -604,6 +661,7 @@ final class SettingsViewModel {
         }
         preparedUpdate = restoredUpdate
         latestVersion = persisted.version
+        updateProgress = 1
         updateStatus = .readyToInstall
     }
 
@@ -612,7 +670,9 @@ final class SettingsViewModel {
     }
 
     var isInstallBlocked: Bool {
-        preparedUpdate != nil && !canInstallUpdate()
+        let isInstallActionState = updateStatus == .readyToInstall
+            || (updateStatus == .failed && updateFailureKind == .install)
+        return isInstallActionState && preparedUpdate != nil && !canInstallUpdate()
     }
 
     private static func isVersion(_ lhs: String, newerThan rhs: String) -> Bool {

@@ -525,8 +525,10 @@ final class DesktopLocalizationTests: XCTestCase {
             "settings.action.restart_update",
             "settings.action.retry_check",
             "settings.action.retry_download",
+            "settings.action.retry_install",
             "settings.action.view_update_details",
             "settings.row.check_updates.description.download_failed",
+            "settings.row.check_updates.description.install_failed",
             "settings.update.progress",
         ]
         for locale in supportedLocales {

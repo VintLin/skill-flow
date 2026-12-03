@@ -548,6 +548,8 @@
 "settings.action.restart_update" = "重启并更新";
 "settings.action.retry_check" = "重试检查";
 "settings.action.retry_download" = "重试下载";
+"settings.action.retry_install" = "重试安装";
 "settings.action.view_update_details" = "查看更新详情";
 "settings.row.check_updates.description.download_failed" = "更新下载或验证失败。";
+"settings.row.check_updates.description.install_failed" = "无法自动安装更新，请重试或打开发布页手动安装。";
 "settings.update.progress" = "%@ · %@ / %@ · 每秒 %@";

@@ -203,7 +203,7 @@ struct MenuBarQuickConfigView: View {
             if MainView.isApplicationUpdateIndicatorVisible(for: settingsViewModel.updateStatus) {
                 let indicatorColor: Color = settingsViewModel.updateStatus == .failed
                     ? .orange
-                    : AppTheme.brand(for: .blue, in: theme)
+                    : AppTheme.brand(for: settingsViewModel.currentAccent, in: theme)
                 let progressHeight = MainView.applicationUpdateIndicatorProgressHeight(
                     status: settingsViewModel.updateStatus,
                     progress: settingsViewModel.updateProgress,

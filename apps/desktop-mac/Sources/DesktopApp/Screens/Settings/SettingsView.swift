@@ -254,14 +254,18 @@ struct SettingsView: View {
                             } else if [.checking, .installing, .restarting].contains(viewModel.updateStatus) {
                                 settingsActionLoadingIndicator()
                             } else {
+                                let rowAction = Self.updateRowAction(
+                                    for: viewModel.updateStatus,
+                                    failureKind: viewModel.updateFailureKind
+                                )
                                 settingsActionButton(updateActionTitle) {
-                                    if [.available, .updateAvailable, .readyToInstall, .failed].contains(viewModel.updateStatus) {
+                                    switch rowAction {
+                                    case .openDetails:
                                         isUpdateDetailPresented = true
-                                    } else {
+                                    case .checkForUpdates, .retryCheck:
                                         Task { await viewModel.checkForUpdates() }
                                     }
                                 }
-                                .disabled(viewModel.isInstallBlocked)
                             }
                         }
 
@@ -367,16 +371,29 @@ struct SettingsView: View {
         case .runningNewerBuild:
             return t("settings.row.check_updates.description.newer_local", viewModel.latestVersion ?? "-")
         case .failed:
-            return viewModel.updateFailureKind == .download
-                ? t("settings.row.check_updates.description.download_failed")
-                : t("settings.row.check_updates.description.failed")
+            switch viewModel.updateFailureKind {
+            case .download:
+                return t("settings.row.check_updates.description.download_failed")
+            case .install:
+                return t("settings.row.check_updates.description.install_failed")
+            case .check, nil:
+                return t("settings.row.check_updates.description.failed")
+            }
         }
     }
 
     private var updateActionTitle: String {
-        [.available, .updateAvailable, .readyToInstall, .failed].contains(viewModel.updateStatus)
-            ? t("settings.action.view_update_details")
-            : t("settings.action.check_updates")
+        switch Self.updateRowAction(
+            for: viewModel.updateStatus,
+            failureKind: viewModel.updateFailureKind
+        ) {
+        case .openDetails:
+            return t("settings.action.view_update_details")
+        case .retryCheck:
+            return t("settings.action.retry_check")
+        case .checkForUpdates:
+            return t("settings.action.check_updates")
+        }
     }
 
     @ViewBuilder
@@ -830,6 +847,31 @@ struct SettingsView: View {
 
     static let actionControlWidth: CGFloat = 168
     static let actionControlHeight: CGFloat = 32
+
+    enum UpdateRowAction: Equatable {
+        case openDetails
+        case retryCheck
+        case checkForUpdates
+    }
+
+    nonisolated static func updateRowAction(
+        for status: SettingsViewModel.UpdateStatus,
+        failureKind: SettingsViewModel.UpdateFailureKind?
+    ) -> UpdateRowAction {
+        switch status {
+        case .available, .updateAvailable, .readyToInstall:
+            return .openDetails
+        case .failed:
+            switch failureKind {
+            case .download, .install:
+                return .openDetails
+            case .check, nil:
+                return .retryCheck
+            }
+        default:
+            return .checkForUpdates
+        }
+    }
 
     static func updateButtonProgressFraction(
         for status: SettingsViewModel.UpdateStatus,

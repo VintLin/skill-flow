@@ -86,6 +86,9 @@ final class DesktopApplicationUpdateE2ETests: XCTestCase {
         XCTAssertEqual(DesktopUpdateDetailView.actionTitle(for: .readyToInstall, failureKind: nil, locale: zh), "重启并更新")
         XCTAssertEqual(DesktopUpdateDetailView.actionTitle(for: .installing, failureKind: nil, locale: zh), "重启并更新")
         XCTAssertEqual(DesktopUpdateDetailView.actionTitle(for: .failed, failureKind: .download, locale: ja), "ダウンロードを再試行")
+        XCTAssertEqual(DesktopUpdateDetailView.actionTitle(for: .failed, failureKind: .install, locale: en), "Retry install")
+        XCTAssertEqual(DesktopUpdateDetailView.actionTitle(for: .failed, failureKind: .install, locale: zh), "重试安装")
+        XCTAssertEqual(DesktopUpdateDetailView.actionTitle(for: .failed, failureKind: .install, locale: ja), "インストールを再試行")
         XCTAssertEqual(DesktopUpdateDetailView.actionTitle(for: .failed, failureKind: .check, locale: en), "Retry check")
 
         let defaults = UserDefaults(suiteName: #function)!
@@ -138,7 +141,12 @@ final class DesktopApplicationUpdateE2ETests: XCTestCase {
             accuracy: 0.001
         )
         XCTAssertEqual(
-            MainView.applicationUpdateIndicatorProgressHeight(status: .verifying, progress: 1.5, buttonSize: 34) ?? -1,
+            MainView.applicationUpdateIndicatorProgressHeight(status: .verifying, progress: 0.2, buttonSize: 34) ?? -1,
+            34,
+            accuracy: 0.001
+        )
+        XCTAssertEqual(
+            MainView.applicationUpdateIndicatorProgressHeight(status: .downloaded, progress: 0.2, buttonSize: 34) ?? -1,
             34,
             accuracy: 0.001
         )
