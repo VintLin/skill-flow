@@ -240,17 +240,16 @@ final class UsageVisualizationTests: XCTestCase {
 
     private func relativeLuminance(_ hex: String) -> Double {
         let value = UInt64(hex.dropFirst(), radix: 16) ?? 0
-        let components = [
-            Double((value >> 16) & 0xFF) / 255,
-            Double((value >> 8) & 0xFF) / 255,
-            Double(value & 0xFF) / 255,
-        ]
-        .map { component in
-            component <= 0.04045
-                ? component / 12.92
-                : pow((component + 0.055) / 1.055, 2.4)
-        }
-        return (0.2126 * components[0]) + (0.7152 * components[1]) + (0.0722 * components[2])
+        let red = linearizeLuminanceChannel(Double((value >> 16) & 0xFF) / 255.0)
+        let green = linearizeLuminanceChannel(Double((value >> 8) & 0xFF) / 255.0)
+        let blue = linearizeLuminanceChannel(Double(value & 0xFF) / 255.0)
+        return (0.2126 * red) + (0.7152 * green) + (0.0722 * blue)
+    }
+
+    private func linearizeLuminanceChannel(_ component: Double) -> Double {
+        component <= 0.04045
+            ? component / 12.92
+            : pow((component + 0.055) / 1.055, 2.4)
     }
 
 }
