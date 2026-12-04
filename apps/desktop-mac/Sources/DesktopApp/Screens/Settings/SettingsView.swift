@@ -262,10 +262,6 @@ struct SettingsView: View {
                                 .foregroundStyle(AppTheme.textPrimary(for: theme))
                         }
 
-                        settingsRow(title: t("settings.row.check_updates.title"), description: updateStatusDescription) {
-                            updateActionControl
-                        }
-
                         settingsRow(
                             title: t("settings.row.update_mode.title"),
                             description: t("settings.row.update_mode.description.\(currentUpdateMode.rawValue)"),
@@ -280,6 +276,10 @@ struct SettingsView: View {
                                 width: controlColumnWidth,
                                 onSelect: { updateAutomationMode($0) }
                             )
+                        }
+
+                        settingsRow(title: t("settings.row.check_updates.title"), description: updateStatusDescription) {
+                            updateActionControl
                         }
 
                         if viewModel.updateSnapshot.isBadgeDismissed && viewModel.updateSnapshot.isActive {
