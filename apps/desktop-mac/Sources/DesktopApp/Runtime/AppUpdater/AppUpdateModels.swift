@@ -131,13 +131,61 @@ enum UpdatePhase: Equatable, Sendable, Codable {
     case failed(UpdateFailure)
 }
 
-struct UpdatePreferences: Equatable, Sendable, Codable {
-    var autoCheck: Bool
-    var autoDownload: Bool
+enum UpdateAutomationMode: String, CaseIterable, Equatable, Sendable, Codable {
+    case manual = "manual"
+    case checkAndNotify = "check_and_notify"
+    case checkAndDownload = "check_and_download"
 
-    init(autoCheck: Bool = true, autoDownload: Bool = false) {
-        self.autoCheck = autoCheck
-        self.autoDownload = autoDownload
+    var autoCheck: Bool {
+        self != .manual
+    }
+
+    var autoDownload: Bool {
+        self == .checkAndDownload
+    }
+}
+
+struct UpdatePreferences: Equatable, Sendable, Codable {
+    var mode: UpdateAutomationMode
+
+    init(mode: UpdateAutomationMode = .checkAndNotify) {
+        self.mode = mode
+    }
+
+    var autoCheck: Bool {
+        mode.autoCheck
+    }
+
+    var autoDownload: Bool {
+        mode.autoDownload
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case mode
+        case autoCheck
+        case autoDownload
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        if let mode = try container.decodeIfPresent(UpdateAutomationMode.self, forKey: .mode) {
+            self.mode = mode
+            return
+        }
+        let autoCheck = try container.decodeIfPresent(Bool.self, forKey: .autoCheck) ?? true
+        let autoDownload = try container.decodeIfPresent(Bool.self, forKey: .autoDownload) ?? false
+        if !autoCheck {
+            self.mode = .manual
+        } else if autoDownload {
+            self.mode = .checkAndDownload
+        } else {
+            self.mode = .checkAndNotify
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(mode, forKey: .mode)
     }
 }
 

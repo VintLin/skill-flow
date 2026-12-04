@@ -65,6 +65,60 @@ final class DesktopUpdatePhase3ContractTests: XCTestCase {
         XCTAssertEqual(phase.failure?.recovery, .retryInstall)
     }
 
+    func testUpToDateStatusTextUsesLocalizedJustNowAndLocaleBoundRelativeTime() {
+        let now = Date(timeIntervalSince1970: 1_750_000_000)
+
+        let zhJustNow = DesktopUpdateDetailView.upToDateStatusText(
+            currentVersion: "1.6.26",
+            checkedAt: now,
+            now: now,
+            locale: Locale(identifier: "zh-Hans")
+        )
+        XCTAssertTrue(zhJustNow.contains("刚刚"), "Unexpected zh-Hans just-now text: \(zhJustNow)")
+        XCTAssertFalse(zhJustNow.contains("in 0 seconds"))
+
+        let enJustNow = DesktopUpdateDetailView.upToDateStatusText(
+            currentVersion: "1.6.26",
+            checkedAt: now.addingTimeInterval(2),
+            now: now,
+            locale: Locale(identifier: "en")
+        )
+        XCTAssertTrue(enJustNow.contains("just now"), "Unexpected en just-now text: \(enJustNow)")
+
+        let jaJustNow = DesktopUpdateDetailView.upToDateStatusText(
+            currentVersion: "1.6.26",
+            checkedAt: now.addingTimeInterval(-10),
+            now: now,
+            locale: Locale(identifier: "ja")
+        )
+        XCTAssertTrue(jaJustNow.contains("たった今"), "Unexpected ja just-now text: \(jaJustNow)")
+
+        let fiveMinutesAgo = now.addingTimeInterval(-300)
+        let zhRelative = DesktopUpdateDetailView.upToDateStatusText(
+            currentVersion: "1.6.26",
+            checkedAt: fiveMinutesAgo,
+            now: now,
+            locale: Locale(identifier: "zh-Hans")
+        )
+        XCTAssertTrue(zhRelative.contains("5分钟前") || zhRelative.contains("5 分钟前"), "Unexpected zh-Hans relative text: \(zhRelative)")
+
+        let enRelative = DesktopUpdateDetailView.upToDateStatusText(
+            currentVersion: "1.6.26",
+            checkedAt: fiveMinutesAgo,
+            now: now,
+            locale: Locale(identifier: "en")
+        )
+        XCTAssertTrue(enRelative.contains("5 minutes ago"), "Unexpected en relative text: \(enRelative)")
+
+        let jaRelative = DesktopUpdateDetailView.upToDateStatusText(
+            currentVersion: "1.6.26",
+            checkedAt: fiveMinutesAgo,
+            now: now,
+            locale: Locale(identifier: "ja")
+        )
+        XCTAssertTrue(jaRelative.contains("5分前") || jaRelative.contains("5 分前"), "Unexpected ja relative text: \(jaRelative)")
+    }
+
     private func snapshot(phase: UpdatePhase) -> AppUpdateSnapshot {
         AppUpdateSnapshot(currentVersion: "1.0.0", phase: phase)
     }

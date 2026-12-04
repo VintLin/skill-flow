@@ -140,7 +140,8 @@ struct DesktopUpdateDetailView: View {
         case .idle: return t("settings.row.check_updates.description.idle")
         case .sourceBuild: return t("settings.row.check_updates.description.source_build")
         case .checking: return t("settings.row.check_updates.description.checking")
-        case let .upToDate(checkedAt): return t("settings.row.check_updates.description.up_to_date", snapshot.currentVersion) + " · " + RelativeDateTimeFormatter().localizedString(for: checkedAt, relativeTo: Date())
+        case let .upToDate(checkedAt):
+            return Self.upToDateStatusText(currentVersion: snapshot.currentVersion, checkedAt: checkedAt, locale: locale)
         case let .newerLocalBuild(version, _): return t("settings.row.check_updates.description.newer_local", version)
         case let .available(release, _): return t("settings.row.check_updates.description.available", release.version)
         case let .preparing(_, step): return stepText(step)
@@ -174,6 +175,26 @@ struct DesktopUpdateDetailView: View {
 
     private var releaseNotesDocument: DocumentTab {
         DocumentTab(id: "desktop-update-release-notes", title: t("settings.update.release_notes.title"), path: "release-notes.md", metadata: [], content: snapshot.releaseNotes, renderCacheKey: "desktop-update-release-notes-\(snapshot.releaseNotes.utf8.count)", externalURL: snapshot.releaseURL?.absoluteString)
+    }
+
+    static func upToDateStatusText(
+        currentVersion: String,
+        checkedAt: Date,
+        now: Date = Date(),
+        locale: Locale
+    ) -> String {
+        let base = L10n.string("settings.row.check_updates.description.up_to_date", locale: locale, arguments: [currentVersion])
+        let elapsed = now.timeIntervalSince(checkedAt)
+        let relativeText: String
+        if elapsed < 60 {
+            relativeText = L10n.string("settings.update.checked_just_now", locale: locale)
+        } else {
+            let formatter = RelativeDateTimeFormatter()
+            formatter.locale = locale
+            formatter.unitsStyle = .full
+            relativeText = formatter.localizedString(for: checkedAt, relativeTo: now)
+        }
+        return "\(base) · \(relativeText)"
     }
 
     private func formatBytes(_ bytes: Int64) -> String {

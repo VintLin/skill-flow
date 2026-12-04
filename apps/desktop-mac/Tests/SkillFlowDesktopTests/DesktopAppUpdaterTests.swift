@@ -95,7 +95,7 @@ final class DesktopAppUpdaterTests: XCTestCase {
     func testAutoDownloadTransitionsThroughPreparationAndPersistsReadyUpdate() async {
         let release = makeRelease(version: "2.0.0")
         let feed = TestReleaseFeed(latest: .success(release), history: .success([release]))
-        let store = TestUpdateStore(preferences: .init(autoCheck: true, autoDownload: true))
+        let store = TestUpdateStore(preferences: .init(mode: .checkAndDownload))
         let platform = TestBundlePlatform()
         let downloader = TestArchiveDownloader()
         let updater = makeUpdater(feed: feed, downloader: downloader, platform: platform, store: store)
@@ -106,6 +106,46 @@ final class DesktopAppUpdaterTests: XCTestCase {
         XCTAssertEqual(downloader.calls, 1)
         XCTAssertEqual(store.pendingUpdate?.release, release)
         XCTAssertTrue(platform.steps.contains(.verifyingSignature))
+    }
+
+    func testManualModeSkipsAutomaticChecksAndDoesNotAutoDownloadOnManualCheck() async {
+        let release = makeRelease(version: "2.0.0")
+        let feed = TestReleaseFeed(latest: .success(release), history: .success([release]))
+        let store = TestUpdateStore(preferences: .init(mode: .manual))
+        let downloader = TestArchiveDownloader()
+        let updater = makeUpdater(feed: feed, downloader: downloader, store: store)
+
+        await updater.check(trigger: .startup)
+        await updater.check(trigger: .settingsOpened)
+        XCTAssertEqual(feed.latestCalls, 0)
+        XCTAssertEqual(updater.snapshot.phase, .idle)
+
+        await updater.check(trigger: .manual)
+        XCTAssertEqual(feed.latestCalls, 1)
+        XCTAssertEqual(downloader.calls, 0)
+        XCTAssertEqual(updater.snapshot.phase, .available(release: release, installability: .automatic))
+    }
+
+    func testUpdatePreferencesDecodesCurrentModeAndLegacyBooleanPayloads() throws {
+        let encoder = JSONEncoder()
+        let decoder = JSONDecoder()
+
+        for mode in UpdateAutomationMode.allCases {
+            let encoded = try encoder.encode(UpdatePreferences(mode: mode))
+            let decoded = try decoder.decode(UpdatePreferences.self, from: encoded)
+            XCTAssertEqual(decoded.mode, mode)
+        }
+
+        let legacyCases: [(String, UpdateAutomationMode)] = [
+            (#"{"autoCheck":false,"autoDownload":false}"#, .manual),
+            (#"{"autoCheck":false,"autoDownload":true}"#, .manual),
+            (#"{"autoCheck":true,"autoDownload":false}"#, .checkAndNotify),
+            (#"{"autoCheck":true,"autoDownload":true}"#, .checkAndDownload),
+        ]
+        for (json, expectedMode) in legacyCases {
+            let decoded = try decoder.decode(UpdatePreferences.self, from: Data(json.utf8))
+            XCTAssertEqual(decoded.mode, expectedMode)
+        }
     }
 
     func testFailedBackgroundCheckDoesNotShowHeaderIndicator() async {

@@ -550,10 +550,14 @@
 "settings.row.check_updates.description.install_failed" = "更新を自動インストールできませんでした。再試行するか、リリースページを開いてください。";
 "settings.update.progress" = "%@ · %@ / %@ · 1 秒あたり %@";
 
-"settings.row.auto_check.title" = "更新を自動確認";
-"settings.row.auto_check.description" = "起動時と設定を開いたときに安定版リリースを確認します。";
-"settings.row.auto_download.title" = "更新を自動ダウンロード";
-"settings.row.auto_download.description" = "自動確認で見つかった更新アーカイブをダウンロードして検証します。";
+"settings.row.update_mode.title" = "更新方法";
+"settings.row.update_mode.description.manual" = "「更新を確認」をクリックしたときだけ GitHub Releases の安定版を確認します。";
+"settings.row.update_mode.description.check_and_notify" = "起動時と設定を開いたときに安定版を自動確認し、ダウンロード前に通知します。";
+"settings.row.update_mode.description.check_and_download" = "安定版を自動確認し、更新アーカイブをバックグラウンドで検証付きダウンロードして再起動前に確認を求めます。";
+"settings.option.update_mode.manual" = "手動のみ";
+"settings.option.update_mode.check_and_notify" = "自動確認して通知";
+"settings.option.update_mode.check_and_download" = "自動ダウンロード";
+"settings.update.checked_just_now" = "たった今";
 "settings.update.badge_hidden" = "更新インジケーターを72時間非表示にしています。";
 "settings.action.show_again" = "再表示";
 "settings.action.hide_for_72_hours" = "72時間非表示";

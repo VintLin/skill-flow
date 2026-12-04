@@ -556,10 +556,14 @@
 "settings.row.check_updates.description.install_failed" = "The update could not be installed automatically. Try again or open the release page.";
 "settings.update.progress" = "%@ · %@ of %@ · %@ per second";
 
-"settings.row.auto_check.title" = "Automatic update checks";
-"settings.row.auto_check.description" = "Check for stable releases automatically at startup and when Settings opens.";
-"settings.row.auto_download.title" = "Automatic background downloads";
-"settings.row.auto_download.description" = "Download verified update archives after an automatic check.";
+"settings.row.update_mode.title" = "Update mode";
+"settings.row.update_mode.description.manual" = "Only check GitHub Releases for stable updates when you click Check for updates.";
+"settings.row.update_mode.description.check_and_notify" = "Check for stable releases at startup and when Settings opens, then notify you before downloading.";
+"settings.row.update_mode.description.check_and_download" = "Check for stable releases automatically and download verified archives in the background before asking to restart.";
+"settings.option.update_mode.manual" = "Manual only";
+"settings.option.update_mode.check_and_notify" = "Check & notify";
+"settings.option.update_mode.check_and_download" = "Check & download";
+"settings.update.checked_just_now" = "just now";
 "settings.update.badge_hidden" = "The update indicator is hidden for 72 hours.";
 "settings.action.show_again" = "Show again";
 "settings.action.hide_for_72_hours" = "Hide for 72 hours";

@@ -554,10 +554,14 @@
 "settings.row.check_updates.description.install_failed" = "无法自动安装更新，请重试或打开发布页手动安装。";
 "settings.update.progress" = "%@ · %@ / %@ · 每秒 %@";
 
-"settings.row.auto_check.title" = "自动检查更新";
-"settings.row.auto_check.description" = "在启动和打开设置时自动检查稳定版发布。";
-"settings.row.auto_download.title" = "自动后台下载";
-"settings.row.auto_download.description" = "自动检查发现更新后下载并验证更新压缩包。";
+"settings.row.update_mode.title" = "更新方式";
+"settings.row.update_mode.description.manual" = "仅在点击“检查更新”时从 GitHub Releases 检查稳定版发布。";
+"settings.row.update_mode.description.check_and_notify" = "在启动和打开设置时自动检查稳定版发布，发现新版本后提醒并由你决定是否下载。";
+"settings.row.update_mode.description.check_and_download" = "自动检查稳定版发布，发现新版本后在后台下载并校验更新包，重启安装前仍需你确认。";
+"settings.option.update_mode.manual" = "仅手动检查";
+"settings.option.update_mode.check_and_notify" = "自动检查并提醒";
+"settings.option.update_mode.check_and_download" = "自动检查并下载";
+"settings.update.checked_just_now" = "刚刚";
 "settings.update.badge_hidden" = "更新指示器已隐藏 72 小时。";
 "settings.action.show_again" = "再次显示";
 "settings.action.hide_for_72_hours" = "隐藏 72 小时";

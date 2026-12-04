@@ -17,6 +17,7 @@ struct SettingsView: View {
     private enum DropdownKind: Hashable {
         case accent
         case language
+        case updateMode
         case logLevel
     }
 
@@ -112,6 +113,20 @@ struct SettingsView: View {
         }
     }
 
+    private var currentUpdateMode: UpdateAutomationMode {
+        viewModel.updateSnapshot.preferences.mode
+    }
+
+    private var updateModeOptions: [DropdownOption] {
+        UpdateAutomationMode.allCases.map { mode in
+            DropdownOption(
+                id: mode.rawValue,
+                title: t("settings.option.update_mode.\(mode.rawValue)"),
+                swatch: nil
+            )
+        }
+    }
+
     private var logLevelOptions: [DropdownOption] {
         ["debug", "info", "warn", "error"].map { level in
             DropdownOption(id: level, title: t("settings.option.log_level.\(level)"), swatch: nil)
@@ -121,6 +136,15 @@ struct SettingsView: View {
     private var appearanceSectionZIndex: Double {
         switch openDropdown {
         case .accent, .language:
+            return 20
+        default:
+            return 0
+        }
+    }
+
+    private var applicationUpdateSectionZIndex: Double {
+        switch openDropdown {
+        case .updateMode:
             return 20
         default:
             return 0
@@ -242,20 +266,20 @@ struct SettingsView: View {
                             updateActionControl
                         }
 
-                        settingsRow(title: t("settings.row.auto_check.title"), description: t("settings.row.auto_check.description")) {
-                            Toggle("", isOn: Binding(
-                                get: { viewModel.updateSnapshot.preferences.autoCheck },
-                                set: { updatePreferences(autoCheck: $0) }
-                            ))
-                            .labelsHidden()
-                        }
-
-                        settingsRow(title: t("settings.row.auto_download.title"), description: t("settings.row.auto_download.description")) {
-                            Toggle("", isOn: Binding(
-                                get: { viewModel.updateSnapshot.preferences.autoDownload },
-                                set: { updatePreferences(autoDownload: $0) }
-                            ))
-                            .labelsHidden()
+                        settingsRow(
+                            title: t("settings.row.update_mode.title"),
+                            description: t("settings.row.update_mode.description.\(currentUpdateMode.rawValue)"),
+                            elevated: openDropdown == .updateMode
+                        ) {
+                            dropdownControl(
+                                kind: .updateMode,
+                                selectionTitle: t("settings.option.update_mode.\(currentUpdateMode.rawValue)"),
+                                selectionSwatch: nil,
+                                options: updateModeOptions,
+                                selectedId: currentUpdateMode.rawValue,
+                                width: controlColumnWidth,
+                                onSelect: { updateAutomationMode($0) }
+                            )
                         }
 
                         if viewModel.updateSnapshot.isBadgeDismissed && viewModel.updateSnapshot.isActive {
@@ -279,6 +303,7 @@ struct SettingsView: View {
                         }
                     }
                 )
+                .zIndex(applicationUpdateSectionZIndex)
 
                 settingsSection(
                     title: t("settings.section.general"),
@@ -395,10 +420,10 @@ struct SettingsView: View {
         }
     }
 
-    private func updatePreferences(autoCheck: Bool? = nil, autoDownload: Bool? = nil) {
+    private func updateAutomationMode(_ rawValue: String) {
+        guard let mode = UpdateAutomationMode(rawValue: rawValue) else { return }
         var preferences = viewModel.updateSnapshot.preferences
-        if let autoCheck { preferences.autoCheck = autoCheck }
-        if let autoDownload { preferences.autoDownload = autoDownload }
+        preferences.mode = mode
         viewModel.updater.updatePreferences(preferences)
     }
 
@@ -427,7 +452,11 @@ struct SettingsView: View {
         case .checking:
             return t("settings.row.check_updates.description.checking")
         case let .upToDate(checkedAt):
-            return t("settings.row.check_updates.description.up_to_date", viewModel.currentVersion) + " · " + RelativeDateTimeFormatter().localizedString(for: checkedAt, relativeTo: Date())
+            return DesktopUpdateDetailView.upToDateStatusText(
+                currentVersion: viewModel.currentVersion,
+                checkedAt: checkedAt,
+                locale: locale
+            )
         case let .newerLocalBuild(version, _):
             return t("settings.row.check_updates.description.newer_local", version)
         case let .available(release, installability):
@@ -821,8 +850,10 @@ struct SettingsView: View {
         selectionSwatch: Color?,
         options: [DropdownOption],
         selectedId: String,
+        width: CGFloat? = nil,
         onSelect: @escaping (String) -> Void
     ) -> some View {
+        let resolvedWidth = width ?? dropdownControlWidth
         Button {
             openDropdown = openDropdown == kind ? nil : kind
         } label: {
@@ -845,7 +876,7 @@ struct SettingsView: View {
                     .foregroundStyle(AppTheme.textMuted(for: theme))
             }
             .padding(.horizontal, 10)
-            .frame(width: dropdownControlWidth, height: 32, alignment: .leading)
+            .frame(width: resolvedWidth, height: 32, alignment: .leading)
             .background(Self.controlBackground(for: .pageBackground, theme: theme))
             .clipShape(RoundedRectangle(cornerRadius: 8))
             .overlay {
@@ -879,6 +910,7 @@ struct SettingsView: View {
                                 Text(option.title)
                                     .font(.system(size: 12, weight: .medium))
                                     .foregroundStyle(AppTheme.textPrimary(for: theme))
+                                    .lineLimit(1)
 
                                 Spacer(minLength: 8)
 
@@ -889,7 +921,7 @@ struct SettingsView: View {
                                 }
                             }
                             .padding(.horizontal, 10)
-                            .frame(width: dropdownControlWidth, height: 30, alignment: .leading)
+                            .frame(width: resolvedWidth, height: 30, alignment: .leading)
                             .background(option.id == selectedId ? AppTheme.toolbarButtonBackground(for: theme) : Color.clear)
                             .clipShape(RoundedRectangle(cornerRadius: 7))
                             .contentShape(Rectangle())
@@ -914,7 +946,7 @@ struct SettingsView: View {
                 .offset(y: 38)
             }
         }
-        .frame(width: dropdownControlWidth, alignment: .trailing)
+        .frame(width: resolvedWidth, alignment: .trailing)
         .zIndex(openDropdown == kind ? 10 : 0)
     }
 

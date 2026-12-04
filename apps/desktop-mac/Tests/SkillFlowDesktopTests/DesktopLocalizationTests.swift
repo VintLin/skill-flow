@@ -542,10 +542,14 @@ final class DesktopLocalizationTests: XCTestCase {
 
     func testUpdaterPhaseKeysExistInAllSupportedLocales() {
         let requiredKeys = [
-            "settings.row.auto_check.title",
-            "settings.row.auto_check.description",
-            "settings.row.auto_download.title",
-            "settings.row.auto_download.description",
+            "settings.row.update_mode.title",
+            "settings.row.update_mode.description.manual",
+            "settings.row.update_mode.description.check_and_notify",
+            "settings.row.update_mode.description.check_and_download",
+            "settings.option.update_mode.manual",
+            "settings.option.update_mode.check_and_notify",
+            "settings.option.update_mode.check_and_download",
+            "settings.update.checked_just_now",
             "settings.update.badge_hidden",
             "settings.action.show_again",
             "settings.action.hide_for_72_hours",
