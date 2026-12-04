@@ -35,14 +35,17 @@ final class BridgeClientExecutionTests: XCTestCase {
     }
 
     func testListAllowsMainActorWorkWhileHelperIsStillRunning() async throws {
-        let fixture = try SlowBridgeFixture.install(delayMilliseconds: 250)
+        let fixture = try SlowBridgeFixture.install(delayMilliseconds: 600)
         self.fixture = fixture
 
         let bridge = await MainActor.run { BridgeClient() }
         let mainActorFlag = ThreadSafeFlag()
+        let listCompleted = ThreadSafeFlag()
 
         let listTask = Task {
-            try await bridge.list()
+            let response = try await bridge.list()
+            listCompleted.setTrue()
+            return response
         }
 
         let mainActorPingTask = Task.detached {
@@ -52,14 +55,17 @@ final class BridgeClientExecutionTests: XCTestCase {
             }
         }
 
-        try await Task.sleep(nanoseconds: 120_000_000)
+        try await mainActorPingTask.value
         XCTAssertTrue(
             mainActorFlag.value,
             "MainActor work should continue while the bridge helper is still running."
         )
+        XCTAssertFalse(
+            listCompleted.value,
+            "MainActor work should complete before the slow bridge helper exits."
+        )
 
         let response = try await listTask.value
-        try await mainActorPingTask.value
 
         XCTAssertEqual(response.command, .list)
         XCTAssertTrue(response.ok)
