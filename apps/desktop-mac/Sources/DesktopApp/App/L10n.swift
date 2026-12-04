@@ -23,6 +23,9 @@ enum L10n {
         guard !specs.isEmpty else {
             return format
         }
+        guard !specs.contains(where: { $0.kind == .unsupportedPointer }) else {
+            return format
+        }
         let maxIndex = specs.map(\.argumentIndex).max() ?? 0
         guard maxIndex > 0 else {
             return format
@@ -51,6 +54,7 @@ enum L10n {
         case signedInteger
         case unsignedInteger
         case floatingPoint
+        case unsupportedPointer
     }
 
     struct FormatSpecifier: Equatable {
@@ -60,15 +64,43 @@ enum L10n {
     }
 
     static func parseFormatSpecifiers(in format: String) -> [FormatSpecifier] {
-        let pattern = #"%(?:(\d+)\$)?[-+#0 ]*(?:\d+)?(?:\.\d+)?(?:hh|h|ll|l|q|t|z|j)?([@dDiIuUxXoOfFeEgGaAcCsp%])"#
+        let pattern = #"%(?:(\d+)\$)?[-+#0 ]*(?:(\*(?:(\d+)\$)?)|\d+)?(?:\.(?:(\*(?:(\d+)\$)?)|\d+))?(?:hh|h|ll|l|q|t|z|j)?([@dDiIuUxXoOfFeEgGaAcCsSpn%])"#
         guard let regex = try? NSRegularExpression(pattern: pattern) else { return [] }
         let nsFormat = format as NSString
         let matches = regex.matches(in: format, range: NSRange(location: 0, length: nsFormat.length))
         var result: [FormatSpecifier] = []
         var sequentialIndex = 1
         for match in matches {
-            let conversion = nsFormat.substring(with: match.range(at: 2))
+            let conversion = nsFormat.substring(with: match.range(at: 6))
             if conversion == "%" { continue }
+            let rawToken = nsFormat.substring(with: match.range)
+
+            if match.range(at: 2).location != NSNotFound {
+                let widthIndex: Int
+                if match.range(at: 3).location != NSNotFound,
+                   let positional = Int(nsFormat.substring(with: match.range(at: 3))),
+                   positional > 0 {
+                    widthIndex = positional
+                } else {
+                    widthIndex = sequentialIndex
+                    sequentialIndex += 1
+                }
+                result.append(FormatSpecifier(argumentIndex: widthIndex, rawToken: "*", kind: .signedInteger))
+            }
+
+            if match.range(at: 4).location != NSNotFound {
+                let precisionIndex: Int
+                if match.range(at: 5).location != NSNotFound,
+                   let positional = Int(nsFormat.substring(with: match.range(at: 5))),
+                   positional > 0 {
+                    precisionIndex = positional
+                } else {
+                    precisionIndex = sequentialIndex
+                    sequentialIndex += 1
+                }
+                result.append(FormatSpecifier(argumentIndex: precisionIndex, rawToken: ".*", kind: .signedInteger))
+            }
+
             let index: Int
             if match.range(at: 1).location != NSNotFound,
                let positional = Int(nsFormat.substring(with: match.range(at: 1))),
@@ -84,16 +116,18 @@ enum L10n {
                 kind = .object
             case "d", "D", "i", "I", "c", "C":
                 kind = .signedInteger
-            case "u", "U", "x", "X", "o", "O", "p":
+            case "u", "U", "x", "X", "o", "O":
                 kind = .unsignedInteger
             case "f", "F", "e", "E", "g", "G", "a", "A":
                 kind = .floatingPoint
+            case "s", "S", "p", "n":
+                kind = .unsupportedPointer
             default:
                 kind = .object
             }
             result.append(FormatSpecifier(
                 argumentIndex: index,
-                rawToken: nsFormat.substring(with: match.range),
+                rawToken: rawToken,
                 kind: kind
             ))
         }
@@ -136,6 +170,8 @@ enum L10n {
             if let v = value as? String { return Double(v) ?? 0.0 }
             if let v = value as? NSNumber { return v.doubleValue }
             return 0.0
+        case .unsupportedPointer:
+            return ""
         }
     }
 
@@ -145,6 +181,7 @@ enum L10n {
         case .signedInteger: return 0
         case .unsignedInteger: return UInt(0)
         case .floatingPoint: return 0.0
+        case .unsupportedPointer: return ""
         }
     }
 

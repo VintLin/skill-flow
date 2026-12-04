@@ -136,11 +136,17 @@ final class MacOSBundlePlatformAdapter: BundlePlatformAdapter, @unchecked Sendab
         let logURL = fileManager.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/SkillFlow/relaunch.log")
         try fileManager.createDirectory(at: logURL.deletingLastPathComponent(), withIntermediateDirectories: true)
         rotateLog(at: logURL)
+        let staging = (try? stagingDirectory(for: updatedBundleURL)) ?? cacheDirectory
+        let oldBackupURL = staging.appendingPathComponent("old", isDirectory: true)
+        let startupMarkerURL = staging.appendingPathComponent("relaunch-pending")
+        try? Data("pending\n".utf8).write(to: startupMarkerURL, options: .atomic)
         let script = Self.relaunchScript(
             pid: ProcessInfo.processInfo.processIdentifier,
             appURL: updatedBundleURL,
             executableURL: executableURL(for: updatedBundleURL),
-            logURL: logURL
+            logURL: logURL,
+            oldBackupURL: oldBackupURL,
+            startupMarkerURL: startupMarkerURL
         )
         try spawnDetached(arguments: ["/bin/sh", "-c", script, "skillflow-relaunch"])
     }
@@ -157,6 +163,10 @@ final class MacOSBundlePlatformAdapter: BundlePlatformAdapter, @unchecked Sendab
         ]
         for directory in directories where fileManager.fileExists(atPath: directory.path) {
             let contents = try fileManager.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+            // Clear the startup handshake marker first so a running relaunch helper immediately sees healthy boot.
+            for item in contents where item.lastPathComponent == "relaunch-pending" {
+                try? fileManager.removeItem(at: item)
+            }
             for item in contents where item.lastPathComponent == "extracted"
                 || item.lastPathComponent == "old"
                 || item.lastPathComponent == "downloads"
@@ -166,20 +176,88 @@ final class MacOSBundlePlatformAdapter: BundlePlatformAdapter, @unchecked Sendab
         }
     }
 
-    static func relaunchScript(pid: Int32, appURL: URL, executableURL: URL, logURL: URL) -> String {
-        """
+    static func relaunchScript(
+        pid: Int32,
+        appURL: URL,
+        executableURL: URL,
+        logURL: URL,
+        oldBackupURL: URL? = nil,
+        startupMarkerURL: URL? = nil,
+        openCommand: String = "/usr/bin/open",
+        startupVerifyChecks: Int = 12,
+        startupVerifyIntervalSeconds: String = "0.5"
+    ) -> String {
+        let quotedApp = shellQuote(appURL.path)
+        let quotedExec = shellQuote(executableURL.path)
+        let quotedOpen = shellQuote(openCommand)
+        let openInvocation = openCommand == "/usr/bin/open" ? "/usr/bin/open" : quotedOpen
+
+        guard let oldBackupURL, let startupMarkerURL else {
+            return """
+            # This helper is spawned with POSIX_SPAWN_SETSID so it survives app exit.
+            log=\(shellQuote(logURL.path))
+            mkdir -p "$(dirname "$log")"
+            if [ -f "$log" ] && [ "$(wc -c < "$log")" -gt 65536 ]; then mv "$log" "$log.1"; fi
+            printf 'relaunch pid=%s app=%s\\n' \(pid) \(quotedApp) >> "$log"
+            while kill -0 "\(pid)" 2>/dev/null; do sleep 0.1; done
+            for delay in 0.5 1 1 2 2 3 4; do
+              if \(openInvocation) -n \(quotedApp) >> "$log" 2>&1; then exit 0; fi
+              sleep "$delay"
+            done
+            echo "open failed, falling back to executable" >> "$log"
+            exec \(quotedExec)
+            """
+        }
+
+        let quotedOldBackup = shellQuote(oldBackupURL.path)
+        let quotedMarker = shellQuote(startupMarkerURL.path)
+        return """
         # This helper is spawned with POSIX_SPAWN_SETSID so it survives app exit.
         log=\(shellQuote(logURL.path))
+        app=\(quotedApp)
+        exec_path=\(quotedExec)
+        old_backup=\(quotedOldBackup)
+        marker=\(quotedMarker)
         mkdir -p "$(dirname "$log")"
         if [ -f "$log" ] && [ "$(wc -c < "$log")" -gt 65536 ]; then mv "$log" "$log.1"; fi
-        printf 'relaunch pid=%s app=%s\\n' \(pid) \(shellQuote(appURL.path)) >> "$log"
+        printf 'relaunch pid=%s app=%s\\n' \(pid) \(quotedApp) >> "$log"
         while kill -0 "\(pid)" 2>/dev/null; do sleep 0.1; done
+        launched=0
         for delay in 0.5 1 1 2 2 3 4; do
-            if /usr/bin/open -n \(shellQuote(appURL.path)) >> "$log" 2>&1; then exit 0; fi
+          if \(openInvocation) -n "$app" >> "$log" 2>&1; then
+            launched=1
+            break
+          fi
           sleep "$delay"
         done
-        echo "open failed, falling back to executable" >> "$log"
-        exec \(shellQuote(executableURL.path))
+        if [ "$launched" -eq 0 ]; then
+          echo "open failed, falling back to executable" >> "$log"
+          "$exec_path" >> "$log" 2>&1 &
+          fallback_pid=$!
+          sleep \(startupVerifyIntervalSeconds)
+          if kill -0 "$fallback_pid" 2>/dev/null; then
+            launched=1
+          fi
+        fi
+        if [ "$launched" -eq 1 ]; then
+          i=0
+          while [ "$i" -lt \(startupVerifyChecks) ]; do
+            if [ ! -f "$marker" ]; then
+              exit 0
+            fi
+            sleep \(startupVerifyIntervalSeconds)
+            i=$((i + 1))
+          done
+        fi
+        if [ -f "$marker" ] && [ -d "$old_backup" ] && ! /usr/bin/pgrep -f "$exec_path" >/dev/null 2>&1; then
+          echo "new app failed to start, rolling back to previous version" >> "$log"
+          rm -rf "$app"
+          if mv "$old_backup" "$app" >> "$log" 2>&1; then
+            rm -f "$marker"
+            \(openInvocation) -n "$app" >> "$log" 2>&1 || true
+          fi
+          exit 1
+        fi
         """
     }
 

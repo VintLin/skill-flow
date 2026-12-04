@@ -312,19 +312,75 @@ final class DesktopUpdateAdapterTests: XCTestCase {
         let staging = root.appendingPathComponent(".skillflow-update", isDirectory: true)
         let downloads = staging.appendingPathComponent("downloads/1.6.27", isDirectory: true)
         let legacyZip = staging.appendingPathComponent("Skill-Flow-arm64.zip")
+        let marker = staging.appendingPathComponent("relaunch-pending")
         let payload = staging.appendingPathComponent("payload", isDirectory: true)
         try FileManager.default.createDirectory(at: current, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: downloads, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: payload, withIntermediateDirectories: true)
         FileManager.default.createFile(atPath: downloads.appendingPathComponent("Skill-Flow-arm64.zip").path, contents: Data("zip".utf8))
         FileManager.default.createFile(atPath: legacyZip.path, contents: Data("legacy".utf8))
+        FileManager.default.createFile(atPath: marker.path, contents: Data("pending".utf8))
 
         let adapter = MacOSBundlePlatformAdapter(currentBundleURL: current)
         try adapter.cleanupStaleStaging()
 
         XCTAssertFalse(FileManager.default.fileExists(atPath: downloads.path))
         XCTAssertFalse(FileManager.default.fileExists(atPath: legacyZip.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: marker.path))
         XCTAssertTrue(FileManager.default.fileExists(atPath: payload.path))
+    }
+
+    func testRelaunchScriptWithHandshakeRollsBackWhenNewAppFailsToStart() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let appURL = root.appendingPathComponent("Skill Flow.app", isDirectory: true)
+        let staging = root.appendingPathComponent(".skillflow-update", isDirectory: true)
+        let oldBackup = staging.appendingPathComponent("old", isDirectory: true)
+        let marker = staging.appendingPathComponent("relaunch-pending")
+        let logURL = root.appendingPathComponent("relaunch.log")
+        let failingExec = appURL.appendingPathComponent("Contents/MacOS/SkillFlowDesktop")
+        let fakeOpen = root.appendingPathComponent("fake-open.sh")
+
+        try FileManager.default.createDirectory(at: failingExec.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: oldBackup, withIntermediateDirectories: true)
+        try Data("new-broken".utf8).write(to: appURL.appendingPathComponent("version"))
+        try Data("old-healthy".utf8).write(to: oldBackup.appendingPathComponent("version"))
+        try Data("#!/bin/sh\nexit 1\n".utf8).write(to: failingExec)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: failingExec.path)
+        // Fake open exits 0 once (simulating launch), then app immediately exits without clearing marker.
+        try Data("#!/bin/sh\nexit 0\n".utf8).write(to: fakeOpen)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fakeOpen.path)
+        try Data("pending\n".utf8).write(to: marker)
+
+        let script = MacOSBundlePlatformAdapter.relaunchScript(
+            pid: 999_999,
+            appURL: appURL,
+            executableURL: failingExec,
+            logURL: logURL,
+            oldBackupURL: oldBackup,
+            startupMarkerURL: marker,
+            openCommand: fakeOpen.path,
+            startupVerifyChecks: 2,
+            startupVerifyIntervalSeconds: "0.05"
+        )
+
+        let syntaxCheck = Process()
+        syntaxCheck.executableURL = URL(fileURLWithPath: "/bin/sh")
+        syntaxCheck.arguments = ["-n", "-c", script]
+        try syntaxCheck.run()
+        syntaxCheck.waitUntilExit()
+        XCTAssertEqual(syntaxCheck.terminationStatus, 0)
+
+        let runner = Process()
+        runner.executableURL = URL(fileURLWithPath: "/bin/sh")
+        runner.arguments = ["-c", script]
+        try runner.run()
+        runner.waitUntilExit()
+
+        XCTAssertEqual(runner.terminationStatus, 1)
+        XCTAssertEqual(try String(contentsOf: appURL.appendingPathComponent("version"), encoding: .utf8), "old-healthy")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: marker.path))
+        XCTAssertTrue((try String(contentsOf: logURL, encoding: .utf8)).contains("rolling back to previous version"))
     }
 }
 

@@ -23,12 +23,14 @@ final class DesktopAppUpdater {
     @ObservationIgnored private let releasePageOpener: @Sendable (URL) -> Void
     @ObservationIgnored private let externalInstaller: @Sendable (URL) async throws -> Void
     @ObservationIgnored private let checksumLoader: @Sendable (URL) async throws -> Data
-    @ObservationIgnored private let applicationTerminator: @MainActor @Sendable () -> Void
+    @ObservationIgnored private var applicationTerminator: @MainActor @Sendable () -> Void
+    @ObservationIgnored var isTerminationBusy: @MainActor @Sendable () -> Bool
     @ObservationIgnored private var checkTask: Task<Void, Never>?
     @ObservationIgnored private var checkAgain = false
     @ObservationIgnored private var queuedInstall = false
     @ObservationIgnored private var currentRelease: DesktopReleaseSummary?
     @ObservationIgnored private var currentStagedBundleURL: URL?
+    @ObservationIgnored private var installedPendingRelaunchVersion: String?
 
     static let latestReleasesURL = URL(string: "https://github.com/VintLin/skill-flow/releases/latest")!
 
@@ -52,11 +54,8 @@ final class DesktopAppUpdater {
         checksumLoader: @escaping @Sendable (URL) async throws -> Data = { url in
             try await URLSession.shared.data(from: url).0
         },
-        applicationTerminator: @escaping @MainActor @Sendable () -> Void = {
-            #if canImport(AppKit)
-            DesktopAppUpdater.terminateApplicationForRelaunch()
-            #endif
-        }
+        isTerminationBusy: @escaping @MainActor @Sendable () -> Bool = { false },
+        applicationTerminator: (@MainActor @Sendable () -> Void)? = nil
     ) {
         self.releaseFeed = releaseFeed
         self.archiveDownloader = archiveDownloader
@@ -68,7 +67,8 @@ final class DesktopAppUpdater {
         self.releasePageOpener = releasePageOpener
         self.externalInstaller = externalInstaller
         self.checksumLoader = checksumLoader
-        self.applicationTerminator = applicationTerminator
+        self.isTerminationBusy = isTerminationBusy
+        self.applicationTerminator = applicationTerminator ?? {}
         let preferences = store.preferences
         let dismissed = store.quietUntil.map { $0 > now() } ?? false
         self.snapshot = AppUpdateSnapshot(
@@ -76,6 +76,15 @@ final class DesktopAppUpdater {
             isBadgeDismissed: dismissed,
             preferences: preferences
         )
+        if applicationTerminator == nil {
+            self.applicationTerminator = { [weak self] in
+                #if canImport(AppKit)
+                DesktopAppUpdater.terminateApplicationForRelaunch(
+                    isTerminationBusy: { self?.isTerminationBusy() ?? false }
+                )
+                #endif
+            }
+        }
     }
 
     func bootstrap() async {
@@ -229,7 +238,9 @@ final class DesktopAppUpdater {
         default:
             return
         }
-        guard let stagedURL = currentStagedBundleURL ?? store.pendingUpdate?.stagedBundleURL else { return }
+        let alreadySwappedForRelease = installedPendingRelaunchVersion == release.version
+        let stagedURL = currentStagedBundleURL ?? store.pendingUpdate?.stagedBundleURL
+        guard alreadySwappedForRelease || stagedURL != nil else { return }
         if isProtectedOperationActive() {
             if mode == .whenIdle {
                 queuedInstall = true
@@ -255,13 +266,17 @@ final class DesktopAppUpdater {
         let platform = bundlePlatform
         let bundleURL = currentBundleURL
         do {
-            try await Task.detached(priority: .userInitiated) {
-                try platform.install(stagedBundleURL: stagedURL, currentBundleURL: bundleURL, installability: installability)
-            }.value
-            store.pendingUpdate = nil
-            currentStagedBundleURL = nil
+            if !alreadySwappedForRelease, let stagedURL {
+                try await Task.detached(priority: .userInitiated) {
+                    try platform.install(stagedBundleURL: stagedURL, currentBundleURL: bundleURL, installability: installability)
+                }.value
+                installedPendingRelaunchVersion = release.version
+                store.pendingUpdate = nil
+                currentStagedBundleURL = nil
+            }
             setSnapshot(phase: .restarting(version: release.version))
             try bundlePlatform.relaunch(updatedBundleURL: currentBundleURL)
+            installedPendingRelaunchVersion = nil
             applicationTerminator()
         } catch BundlePlatformError.userCanceled {
             setSnapshot(phase: .readyToInstall(
@@ -351,6 +366,7 @@ final class DesktopAppUpdater {
         requestTerminate: @escaping @MainActor @Sendable () -> Void = {
             NSApp?.terminate(nil)
         },
+        isTerminationBusy: @escaping @MainActor @Sendable () -> Bool = { false },
         fallbackDelay: Duration = .milliseconds(200),
         retryGraceDelay: Duration = .milliseconds(400),
         forceExit: @escaping @MainActor @Sendable (Int32) -> Void = { Darwin.exit($0) }
@@ -363,8 +379,12 @@ final class DesktopAppUpdater {
         // The replacement bundle is already swapped and the detached relaunch helper is waiting on this PID.
         Task { @MainActor in
             try? await Task.sleep(for: fallbackDelay)
+            // If ApplicationTerminationCoordinator already accepted termination and is actively cleaning up/recovering,
+            // never cut it short with a forced exit.
+            guard !isTerminationBusy() else { return }
             requestTerminate()
             try? await Task.sleep(for: retryGraceDelay)
+            guard !isTerminationBusy() else { return }
             forceExit(0)
         }
     }

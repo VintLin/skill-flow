@@ -371,6 +371,54 @@ final class DesktopAppUpdaterTests: XCTestCase {
         XCTAssertEqual(events.last, "exit:0", "Expected fallback exit(0), got: \(events)")
     }
 
+    func testTerminateApplicationForRelaunchSkipsForceExitWhileTerminationCoordinatorIsBusy() async {
+        var events: [String] = []
+        DesktopAppUpdater.terminateApplicationForRelaunch(
+            endSheets: { events.append("endSheets") },
+            requestTerminate: { events.append("terminate") },
+            isTerminationBusy: { true },
+            fallbackDelay: .milliseconds(20),
+            retryGraceDelay: .milliseconds(20),
+            forceExit: { code in events.append("exit:\(code)") }
+        )
+
+        try? await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(events, ["endSheets", "terminate"])
+        XCTAssertFalse(events.contains("exit:0"))
+    }
+
+    func testRelaunchFailureRetainsInstalledReleaseAndRetriesRelaunchWithoutReinstalling() async {
+        let release = makeRelease(version: "2.0.0")
+        let platform = TestBundlePlatform()
+        platform.relaunchErrors = [.relaunchFailed]
+        var terminateCalls = 0
+        let updater = makeUpdater(
+            platform: platform,
+            applicationTerminator: { terminateCalls += 1 }
+        )
+
+        await updater.check(trigger: .manual)
+        await updater.download()
+        await updater.install(mode: .now)
+
+        XCTAssertEqual(platform.installCalls, 1)
+        XCTAssertEqual(platform.relaunchCalls, 1)
+        XCTAssertEqual(terminateCalls, 0)
+        guard case let .failed(failure) = updater.snapshot.phase else {
+            return XCTFail("Expected install failure when relaunch throws")
+        }
+        XCTAssertEqual(failure.stage, .install)
+        XCTAssertEqual(failure.recovery, .retryInstall)
+
+        // Retrying install after swap succeeded should retry relaunch directly without re-swapping.
+        await updater.install(mode: .now)
+
+        XCTAssertEqual(platform.installCalls, 1)
+        XCTAssertEqual(platform.relaunchCalls, 2)
+        XCTAssertEqual(terminateCalls, 1)
+        XCTAssertEqual(updater.snapshot.phase, .restarting(version: release.version))
+    }
+
     func testDownloadIsolatesArchiveByVersionAndIgnoresConcurrentReentry() async {
         let release = makeRelease(version: "2.1.0")
         let feed = TestReleaseFeed(latest: .success(release), history: .success([release]))
@@ -477,6 +525,7 @@ private final class TestBundlePlatform: BundlePlatformAdapter, @unchecked Sendab
     let installability: Installability
     let stagingDirectoryURL: URL?
     var installError: BundlePlatformError?
+    var relaunchErrors: [BundlePlatformError] = []
     private(set) var steps: [PrepareStep] = []
     private(set) var installCalls = 0
     private(set) var relaunchCalls = 0
@@ -519,6 +568,9 @@ private final class TestBundlePlatform: BundlePlatformAdapter, @unchecked Sendab
 
     func relaunch(updatedBundleURL: URL) throws {
         relaunchCalls += 1
+        if !relaunchErrors.isEmpty {
+            throw relaunchErrors.removeFirst()
+        }
     }
 
     func installOnQuit(stagedBundleURL: URL, currentBundleURL: URL) throws -> Bool {

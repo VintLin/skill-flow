@@ -595,6 +595,19 @@ final class DesktopLocalizationTests: XCTestCase {
             L10n.formatSafely("%@ / %@", locale: locale, arguments: ["only-one"]),
             "only-one / "
         )
+        XCTAssertEqual(
+            L10n.formatSafely("%*d", locale: locale, arguments: [4, 7]),
+            "   7"
+        )
+        XCTAssertEqual(
+            L10n.formatSafely("%.*f", locale: locale, arguments: [2, 3.14159]),
+            "3.14"
+        )
+        // Unsafe raw C pointer specifiers must bail out safely without calling String(format:).
+        XCTAssertEqual(
+            L10n.formatSafely("raw %s ptr %p", locale: locale, arguments: ["safe", 42]),
+            "raw %s ptr %p"
+        )
     }
 
     func testAllLocalizableTablesShareKeysAndFormatSpecifiers() throws {

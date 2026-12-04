@@ -181,6 +181,9 @@ final class DesktopAppContainer {
                 bridgeClient?.enterRecoveryRequiredState()
             }
         )
+        updater.isTerminationBusy = { [weak terminationCoordinator = self.terminationCoordinator] in
+            (terminationCoordinator?.phase ?? .idle) != .idle
+        }
         self.navigation = RouteNavigation(
             showHome: { [weak state = resolvedRuntime.state] in
                 state?.view.currentRoute = .home
