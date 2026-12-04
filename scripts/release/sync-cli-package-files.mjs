@@ -20,6 +20,12 @@ if (command === "prepare") {
   process.exitCode = 1;
 }
 
+async function writeFileAtomic(targetPath, content) {
+  const tempPath = `${targetPath}.tmp-${process.pid}-${Date.now()}`;
+  await fs.writeFile(tempPath, content, "utf8");
+  await fs.rename(tempPath, targetPath);
+}
+
 async function prepare() {
   const state = {};
   await fs.rm(backupRoot, { recursive: true, force: true });
@@ -65,7 +71,7 @@ async function prepare() {
   const sanitizedManifest = sanitizeCliManifest(packageManifest);
   sanitizedManifest.scripts = packageManifest.scripts;
   sanitizedManifest.devDependencies = packageManifest.devDependencies;
-  await fs.writeFile(packageJsonPath, `${JSON.stringify(sanitizedManifest, null, 2)}\n`, "utf8");
+  await writeFileAtomic(packageJsonPath, `${JSON.stringify(sanitizedManifest, null, 2)}\n`);
 
   await fs.writeFile(statePath, `${JSON.stringify(state, null, 2)}\n`, "utf8");
 }
@@ -110,7 +116,7 @@ async function restore() {
 
   const packageEntry = state["package.json"];
   if (packageEntry?.existed) {
-    await fs.writeFile(packageJsonPath, packageEntry.content, "utf8");
+    await writeFileAtomic(packageJsonPath, packageEntry.content);
   }
 
   await fs.rm(statePath, { force: true });
