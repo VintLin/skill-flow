@@ -4,6 +4,17 @@ All notable changes to `skill-flow` will be documented in this file.
 
 ## Unreleased
 
+## v1.6.28 - 2026-12-04
+
+### Fixed
+
+- Fixed a Settings update download progress crash at 1% caused by passing an `Int` to a `%@` format specifier.
+- Hardened `L10n` formatting against format specifier and argument mismatches.
+- Completed missing Japanese `configuration.status.*` strings and added cross-locale key and specifier parity tests.
+- Fixed in-app updater restart hangs by terminating the running app after spawning the detached relaunch helper.
+- Isolated downloaded update archives by version to prevent cross-version Range resume corruption and prevented concurrent download re-entry.
+- Moved SHA-256 verification and installation off `@MainActor`, handled ad-hoc `TeamIdentifier=not set` cleanly, and removed stale download archives during bootstrap.
+
 ## v1.6.27 - 2026-12-04
 
 ### Changed
