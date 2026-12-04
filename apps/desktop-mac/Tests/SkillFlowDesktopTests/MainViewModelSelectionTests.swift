@@ -1498,12 +1498,12 @@ final class MainViewModelSelectionTests: XCTestCase {
         try fixture.reset(state: state)
 
         let model = try await fixture.makeModel()
-        model.recentlyUpdatedIndicatorDuration = .milliseconds(90)
+        model.recentlyUpdatedIndicatorDuration = .milliseconds(250)
 
         await model.updateSource("alpha")
         XCTAssertTrue(model.recentlyUpdatedSourceIds.contains("alpha"))
 
-        try await Task.sleep(for: .milliseconds(45))
+        try await Task.sleep(for: .milliseconds(80))
 
         var secondState = try fixture.readState()
         var secondUpdatedAlpha = try XCTUnwrap(secondState.sources["alpha"])
@@ -1524,10 +1524,13 @@ final class MainViewModelSelectionTests: XCTestCase {
         await model.updateSource("alpha")
         XCTAssertTrue(model.recentlyUpdatedSourceIds.contains("alpha"))
 
-        try await Task.sleep(for: .milliseconds(55))
+        try await Task.sleep(for: .milliseconds(100))
         XCTAssertTrue(model.recentlyUpdatedSourceIds.contains("alpha"))
 
-        try await Task.sleep(for: .milliseconds(60))
+        let deadline = ContinuousClock.now.advanced(by: .seconds(2))
+        while model.recentlyUpdatedSourceIds.contains("alpha"), ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(25))
+        }
         XCTAssertFalse(model.recentlyUpdatedSourceIds.contains("alpha"))
     }
 

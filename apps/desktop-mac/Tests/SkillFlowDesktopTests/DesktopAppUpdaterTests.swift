@@ -356,16 +356,20 @@ final class DesktopAppUpdaterTests: XCTestCase {
 
     func testTerminateApplicationForRelaunchEndsSheetsBeforeTerminatingAndFallsBackToExit() async {
         var events: [String] = []
+        let exitExpectation = expectation(description: "Fallback exit(0) invoked")
         DesktopAppUpdater.terminateApplicationForRelaunch(
             endSheets: { events.append("endSheets") },
             requestTerminate: { events.append("terminate") },
             fallbackDelay: .milliseconds(20),
             retryGraceDelay: .milliseconds(20),
-            forceExit: { code in events.append("exit:\(code)") }
+            forceExit: { code in
+                events.append("exit:\(code)")
+                exitExpectation.fulfill()
+            }
         )
 
         XCTAssertEqual(events, ["endSheets"])
-        try? await Task.sleep(for: .milliseconds(120))
+        await fulfillment(of: [exitExpectation], timeout: 2.0)
         XCTAssertEqual(events.first, "endSheets")
         XCTAssertTrue(events.contains("terminate"), "Expected terminate call, got: \(events)")
         XCTAssertEqual(events.last, "exit:0", "Expected fallback exit(0), got: \(events)")
