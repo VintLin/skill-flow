@@ -32,7 +32,7 @@ Inside this repository, use the workspace CLI:
 npm run -w skill-flow dev -- bridge --json --request '{"protocolVersion":"1.0","command":"list"}'
 ```
 
-For payload details, read `references/bridge-commands.md` before crafting a bridge request.
+For payload details, read the typed request parser in `packages/shared-types/src/protocol.ts` and the command handlers in `apps/cli/src/bridge-command.ts`. The protocol tests and command catalog fixture are the executable contract.
 
 ## Workflow
 

@@ -10,6 +10,8 @@
     "test": "npm run -w @skill-flow/domain test && npm run -w @skill-flow/shared-types test && npm run -w @skill-flow/integration test && npm run -w @skill-flow/storage test && npm run -w @skill-flow/core-engine test && npm run -w @skill-flow/query test && npm run -w @skill-flow/tui test && npm run -w skill-flow test",
     "test:desktop": "cd apps/desktop-mac && swift test",
     "check": "npm run build && npm test && npm run test:desktop",
+    "audit:agent-text": "node scripts/testing/inventory-agent-text.mjs",
+    "audit:agent-text:json": "node scripts/testing/inventory-agent-text.mjs --json",
     "test:watch": "npm run -w skill-flow test:watch"
   }
 }
