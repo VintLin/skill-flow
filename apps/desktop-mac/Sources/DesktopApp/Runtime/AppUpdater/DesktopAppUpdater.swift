@@ -20,6 +20,7 @@ final class DesktopAppUpdater {
     @ObservationIgnored private let releasePageOpener: @Sendable (URL) -> Void
     @ObservationIgnored private let externalInstaller: @Sendable (URL) async throws -> Void
     @ObservationIgnored private let checksumLoader: @Sendable (URL) async throws -> Data
+    @ObservationIgnored private let applicationTerminator: @MainActor @Sendable () -> Void
     @ObservationIgnored private var checkTask: Task<Void, Never>?
     @ObservationIgnored private var checkAgain = false
     @ObservationIgnored private var queuedInstall = false
@@ -47,6 +48,11 @@ final class DesktopAppUpdater {
         },
         checksumLoader: @escaping @Sendable (URL) async throws -> Data = { url in
             try await URLSession.shared.data(from: url).0
+        },
+        applicationTerminator: @escaping @MainActor @Sendable () -> Void = {
+            #if canImport(AppKit)
+            NSApp?.terminate(nil)
+            #endif
         }
     ) {
         self.releaseFeed = releaseFeed
@@ -59,6 +65,7 @@ final class DesktopAppUpdater {
         self.releasePageOpener = releasePageOpener
         self.externalInstaller = externalInstaller
         self.checksumLoader = checksumLoader
+        self.applicationTerminator = applicationTerminator
         let preferences = store.preferences
         let dismissed = store.quietUntil.map { $0 > now() } ?? false
         self.snapshot = AppUpdateSnapshot(
@@ -138,8 +145,11 @@ final class DesktopAppUpdater {
             }
 
             let stagingDirectory = try bundlePlatform.stagingDirectory(for: currentBundleURL)
-            try FileManager.default.createDirectory(at: stagingDirectory, withIntermediateDirectories: true)
-            let destinationURL = stagingDirectory.appendingPathComponent(archiveURL.lastPathComponent)
+            let versionDownloadDirectory = stagingDirectory
+                .appendingPathComponent("downloads", isDirectory: true)
+                .appendingPathComponent(release.version, isDirectory: true)
+            try FileManager.default.createDirectory(at: versionDownloadDirectory, withIntermediateDirectories: true)
+            let destinationURL = versionDownloadDirectory.appendingPathComponent(archiveURL.lastPathComponent)
             setSnapshot(phase: .preparing(release: release, step: .downloading(receivedBytes: 0, totalBytes: release.assetSize, speedBytesPerSecond: 0)))
             try await archiveDownloader.download(
                 from: archiveURL,
@@ -239,10 +249,17 @@ final class DesktopAppUpdater {
         }
 
         setSnapshot(phase: .installing(version: release.version))
+        let platform = bundlePlatform
+        let bundleURL = currentBundleURL
         do {
-            try bundlePlatform.install(stagedBundleURL: stagedURL, currentBundleURL: currentBundleURL, installability: installability)
+            try await Task.detached(priority: .userInitiated) {
+                try platform.install(stagedBundleURL: stagedURL, currentBundleURL: bundleURL, installability: installability)
+            }.value
+            store.pendingUpdate = nil
+            currentStagedBundleURL = nil
             setSnapshot(phase: .restarting(version: release.version))
             try bundlePlatform.relaunch(updatedBundleURL: currentBundleURL)
+            applicationTerminator()
         } catch BundlePlatformError.userCanceled {
             setSnapshot(phase: .readyToInstall(
                 release: release,
@@ -454,8 +471,8 @@ final class DesktopAppUpdater {
     private var availableRelease: DesktopReleaseSummary? {
         switch snapshot.phase {
         case let .available(release, _): return release
-        case let .failed(failure) where failure.stage == .download: return failure.release
-        default: return currentRelease
+        case let .failed(failure) where failure.stage == .download: return failure.release ?? currentRelease
+        default: return nil
         }
     }
 
@@ -480,22 +497,25 @@ final class DesktopAppUpdater {
         guard let text = String(data: data, encoding: .utf8) else {
             throw AppUpdatePreparationError.checksumUnavailable
         }
+        let expectedFileName = release.archiveURL?.lastPathComponent ?? archiveURL.lastPathComponent
         let expected = text.split(whereSeparator: \.isNewline).compactMap { line -> String? in
             let parts = line.split(whereSeparator: { $0 == " " || $0 == "\t" })
-            guard parts.count >= 2, parts[1].trimmingCharacters(in: CharacterSet(charactersIn: "*")) == archiveURL.lastPathComponent else { return nil }
+            guard parts.count >= 2, parts[1].trimmingCharacters(in: CharacterSet(charactersIn: "*")) == expectedFileName else { return nil }
             return String(parts[0])
         }.first
         guard let expected else { throw AppUpdatePreparationError.checksumUnavailable }
 
-        let handle = try FileHandle(forReadingFrom: archiveURL)
-        var hasher = SHA256()
-        while true {
-            let chunk = try handle.read(upToCount: 1024 * 1024) ?? Data()
-            if chunk.isEmpty { break }
-            hasher.update(data: chunk)
-        }
-        try handle.close()
-        let actual = hasher.finalize().map { String(format: "%02x", $0) }.joined()
+        let actual = try await Task.detached(priority: .utility) {
+            let handle = try FileHandle(forReadingFrom: archiveURL)
+            defer { try? handle.close() }
+            var hasher = SHA256()
+            while true {
+                let chunk = try handle.read(upToCount: 1024 * 1024) ?? Data()
+                if chunk.isEmpty { break }
+                hasher.update(data: chunk)
+            }
+            return hasher.finalize().map { String(format: "%02x", $0) }.joined()
+        }.value
         guard actual.caseInsensitiveCompare(expected) == .orderedSame else {
             throw AppUpdatePreparationError.checksumMismatch
         }

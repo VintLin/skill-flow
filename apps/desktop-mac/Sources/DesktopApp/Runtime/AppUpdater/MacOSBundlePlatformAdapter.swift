@@ -157,7 +157,10 @@ final class MacOSBundlePlatformAdapter: BundlePlatformAdapter, @unchecked Sendab
         ]
         for directory in directories where fileManager.fileExists(atPath: directory.path) {
             let contents = try fileManager.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
-            for item in contents where item.lastPathComponent == "extracted" || item.lastPathComponent == "old" {
+            for item in contents where item.lastPathComponent == "extracted"
+                || item.lastPathComponent == "old"
+                || item.lastPathComponent == "downloads"
+                || item.pathExtension.lowercased() == "zip" {
                 try? fileManager.removeItem(at: item)
             }
         }
@@ -244,11 +247,18 @@ final class MacOSBundlePlatformAdapter: BundlePlatformAdapter, @unchecked Sendab
     }
 
     private func currentTeamIdentifier() -> String? {
-        if let expectedTeamIdentifier, !expectedTeamIdentifier.isEmpty { return expectedTeamIdentifier }
+        if let expectedTeamIdentifier, !expectedTeamIdentifier.isEmpty {
+            return expectedTeamIdentifier.caseInsensitiveCompare("not set") == .orderedSame ? nil : expectedTeamIdentifier
+        }
         guard let details = try? commandRunner("/usr/bin/codesign", ["-dv", "--verbose=4", currentBundleURL.path]) else { return nil }
-        return details.split(whereSeparator: \.isNewline)
+        guard let team = details.split(whereSeparator: \.isNewline)
             .first(where: { $0.hasPrefix("TeamIdentifier=") })
-            .map { String($0.dropFirst("TeamIdentifier=".count)) }
+            .map({ String($0.dropFirst("TeamIdentifier=".count)).trimmingCharacters(in: .whitespacesAndNewlines) }),
+              !team.isEmpty,
+              team.caseInsensitiveCompare("not set") != .orderedSame else {
+            return nil
+        }
+        return team
     }
 
     private static func statfsIsReadOnlyVolume(at url: URL) -> Bool {

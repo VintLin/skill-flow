@@ -330,6 +330,51 @@ final class DesktopAppUpdaterTests: XCTestCase {
         XCTAssertEqual(updater.snapshot.phase, .readyToInstall(release: release, installability: .automatic, gate: .blockedByOperation))
     }
 
+    func testInstallClearsPendingUpdateRelaunchesAndTerminatesCurrentApplication() async {
+        let release = makeRelease(version: "2.0.0")
+        let platform = TestBundlePlatform()
+        let store = TestUpdateStore()
+        var terminateCalls = 0
+        let updater = makeUpdater(
+            platform: platform,
+            store: store,
+            applicationTerminator: { terminateCalls += 1 }
+        )
+
+        await updater.check(trigger: .manual)
+        await updater.download()
+        XCTAssertNotNil(store.pendingUpdate)
+
+        await updater.install(mode: .now)
+
+        XCTAssertEqual(platform.installCalls, 1)
+        XCTAssertEqual(platform.relaunchCalls, 1)
+        XCTAssertEqual(terminateCalls, 1)
+        XCTAssertNil(store.pendingUpdate)
+        XCTAssertEqual(updater.snapshot.phase, .restarting(version: release.version))
+    }
+
+    func testDownloadIsolatesArchiveByVersionAndIgnoresConcurrentReentry() async {
+        let release = makeRelease(version: "2.1.0")
+        let feed = TestReleaseFeed(latest: .success(release), history: .success([release]))
+        let downloader = RecordingSuspendingArchiveDownloader()
+        let updater = makeUpdater(feed: feed, downloader: downloader)
+
+        await updater.check(trigger: .manual)
+        let firstTask = Task { await updater.download() }
+        await downloader.waitUntilStarted()
+        // Re-entering download while already preparing must be a no-op.
+        await updater.download()
+        downloader.resume()
+        await firstTask.value
+
+        XCTAssertEqual(downloader.calls, 1)
+        XCTAssertTrue(
+            downloader.lastDestinationURL?.path.contains("/downloads/2.1.0/Skill-Flow-arm64.zip") == true,
+            "Expected version-scoped archive path, got: \(String(describing: downloader.lastDestinationURL))"
+        )
+    }
+
     private nonisolated static let archiveSHA256 = SHA256.hash(data: Data("archive".utf8))
         .map { String(format: "%02x", $0) }
         .joined()
@@ -342,7 +387,8 @@ final class DesktopAppUpdaterTests: XCTestCase {
         store: TestUpdateStore? = nil,
         now: Date = Date(timeIntervalSince1970: 10_000),
         isProtectedOperationActive: @escaping @Sendable () -> Bool = { false },
-        checksumLoader: (@Sendable (URL) async throws -> Data)? = nil
+        checksumLoader: (@Sendable (URL) async throws -> Data)? = nil,
+        applicationTerminator: @escaping @MainActor @Sendable () -> Void = {}
     ) -> DesktopAppUpdater {
         let feed = feed ?? TestReleaseFeed(latest: .success(makeRelease(version: "2.0.0")), history: .success([makeRelease(version: "2.0.0")]))
         return DesktopAppUpdater(
@@ -356,7 +402,8 @@ final class DesktopAppUpdaterTests: XCTestCase {
             isProtectedOperationActive: isProtectedOperationActive,
             checksumLoader: checksumLoader ?? { _ in
                 Data("\(Self.archiveSHA256)  Skill-Flow-arm64.zip\n".utf8)
-            }
+            },
+            applicationTerminator: applicationTerminator
         )
     }
 
@@ -415,6 +462,7 @@ private final class TestBundlePlatform: BundlePlatformAdapter, @unchecked Sendab
     var installError: BundlePlatformError?
     private(set) var steps: [PrepareStep] = []
     private(set) var installCalls = 0
+    private(set) var relaunchCalls = 0
     private(set) var quitInstallCalls = 0
     private(set) var stagedURL: URL?
 
@@ -452,7 +500,9 @@ private final class TestBundlePlatform: BundlePlatformAdapter, @unchecked Sendab
         if let installError { throw installError }
     }
 
-    func relaunch(updatedBundleURL: URL) throws {}
+    func relaunch(updatedBundleURL: URL) throws {
+        relaunchCalls += 1
+    }
 
     func installOnQuit(stagedBundleURL: URL, currentBundleURL: URL) throws -> Bool {
         quitInstallCalls += 1
@@ -506,4 +556,71 @@ private final class PhaseBox: @unchecked Sendable {
 
 private final class UpdaterBox: @unchecked Sendable {
     weak var updater: DesktopAppUpdater?
+}
+
+private final class RecordingSuspendingArchiveDownloader: ArchiveDownloadAdapter, @unchecked Sendable {
+    private let lock = NSLock()
+    private var _calls = 0
+    private var _lastDestinationURL: URL?
+    private var started = false
+    private var startedContinuation: CheckedContinuation<Void, Never>?
+    private var resumeContinuation: CheckedContinuation<Void, Never>?
+    private var resumed = false
+
+    var calls: Int {
+        lock.withLock { _calls }
+    }
+
+    var lastDestinationURL: URL? {
+        lock.withLock { _lastDestinationURL }
+    }
+
+    func waitUntilStarted() async {
+        await withCheckedContinuation { continuation in
+            let alreadyStarted = lock.withLock { () -> Bool in
+                if started { return true }
+                startedContinuation = continuation
+                return false
+            }
+            if alreadyStarted {
+                continuation.resume()
+            }
+        }
+    }
+
+    func resume() {
+        let continuation = lock.withLock { () -> CheckedContinuation<Void, Never>? in
+            resumed = true
+            let pending = resumeContinuation
+            resumeContinuation = nil
+            return pending
+        }
+        continuation?.resume()
+    }
+
+    func download(from sourceURL: URL, to destinationURL: URL, expectedSize: Int64?, progress: @Sendable @escaping (ArchiveDownloadProgress) -> Void) async throws {
+        let notifyStarted = lock.withLock { () -> CheckedContinuation<Void, Never>? in
+            _calls += 1
+            _lastDestinationURL = destinationURL
+            started = true
+            let pending = startedContinuation
+            startedContinuation = nil
+            return pending
+        }
+        notifyStarted?.resume()
+
+        await withCheckedContinuation { continuation in
+            let alreadyResumed = lock.withLock { () -> Bool in
+                if resumed { return true }
+                resumeContinuation = continuation
+                return false
+            }
+            if alreadyResumed {
+                continuation.resume()
+            }
+        }
+
+        FileManager.default.createFile(atPath: destinationURL.path, contents: Data("archive".utf8))
+        progress(.init(receivedBytes: expectedSize ?? 7, totalBytes: expectedSize ?? 7, speedBytesPerSecond: 100))
+    }
 }

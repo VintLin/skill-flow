@@ -102,6 +102,7 @@ final class DesktopApplicationUpdateE2ETests: XCTestCase {
         let sha256 = SHA256.hash(data: archiveData).map { String(format: "%02x", $0) }.joined()
         let platform = E2EBundlePlatform()
         let operationRunning = E2EFlag(true)
+        var terminateCalls = 0
 
         let updater = DesktopAppUpdater(
             currentVersion: "1.0.0",
@@ -111,7 +112,8 @@ final class DesktopApplicationUpdateE2ETests: XCTestCase {
             store: E2EUpdateStore(),
             currentBundleURL: URL(fileURLWithPath: "/Applications/Skill Flow.app"),
             isProtectedOperationActive: { operationRunning.value },
-            checksumLoader: { _ in Data("\(sha256)  Skill-Flow-arm64.zip\n".utf8) }
+            checksumLoader: { _ in Data("\(sha256)  Skill-Flow-arm64.zip\n".utf8) },
+            applicationTerminator: { terminateCalls += 1 }
         )
 
         await updater.check(trigger: .manual)
@@ -121,10 +123,11 @@ final class DesktopApplicationUpdateE2ETests: XCTestCase {
 
         operationRunning.value = false
         updater.notifyProtectedOperationStateChanged()
-        try? await Task.sleep(for: .milliseconds(20))
+        try? await Task.sleep(for: .milliseconds(50))
 
         XCTAssertEqual(platform.installCalls, 1)
         XCTAssertEqual(platform.relaunchCalls, 1)
+        XCTAssertEqual(terminateCalls, 1)
         XCTAssertEqual(updater.snapshot.phase, .restarting(version: "2.1.0"))
     }
 }

@@ -263,6 +263,69 @@ final class DesktopUpdateAdapterTests: XCTestCase {
             XCTAssertEqual(error as? BundlePlatformError, .userCanceled)
         }
     }
+
+    func testBundleAdapterTreatsAdHocNotSetTeamIdentifierAsUnpinned() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let current = root.appendingPathComponent("Skill Flow.app", isDirectory: true)
+        let staging = root.appendingPathComponent(".skillflow-update", isDirectory: true)
+        let payload = staging.appendingPathComponent("payload", isDirectory: true)
+        try FileManager.default.createDirectory(at: current.appendingPathComponent("Contents/MacOS", isDirectory: true), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: payload.appendingPathComponent("Contents/MacOS", isDirectory: true), withIntermediateDirectories: true)
+        let plist: [String: Any] = [
+            "CFBundleIdentifier": "com.skillflow.desktop.arm64",
+            "CFBundleShortVersionString": "2.0.0",
+            "CFBundleExecutable": "SkillFlowDesktop"
+        ]
+        try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
+            .write(to: payload.appendingPathComponent("Contents/Info.plist"))
+        FileManager.default.createFile(atPath: payload.appendingPathComponent("Contents/MacOS/SkillFlowDesktop").path, contents: Data())
+
+        let release = DesktopReleaseSummary(
+            version: "2.0.0",
+            releaseURL: URL(string: "https://github.com/VintLin/skill-flow/releases/tag/v2.0.0")!,
+            archiveURL: URL(string: "https://github.com/VintLin/skill-flow/releases/download/v2.0.0/Skill-Flow-arm64.zip")
+        )
+        let adapter = MacOSBundlePlatformAdapter(
+            currentBundleURL: current,
+            expectedBundleIdentifier: "com.skillflow.desktop.arm64",
+            targetArchitecture: "arm64",
+            commandRunner: { executable, arguments in
+                if executable == "/usr/bin/lipo" { return "arm64" }
+                if arguments.contains("-dr") { return "designated => identifier \"com.skillflow.desktop.arm64\"" }
+                if arguments.contains("-dv") {
+                    if arguments.last == current.path {
+                        return "Signature=adhoc\nTeamIdentifier=not set\n"
+                    }
+                    return "Authority=Developer ID Application\nTeamIdentifier=TEAM123456\n"
+                }
+                return ""
+            }
+        )
+        XCTAssertNoThrow(try adapter.validateStagedBundle(payload, for: current, release: release))
+    }
+
+    func testCleanupStaleStagingRemovesDownloadsAndLegacyZipArchives() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let current = root.appendingPathComponent("Skill Flow.app", isDirectory: true)
+        let staging = root.appendingPathComponent(".skillflow-update", isDirectory: true)
+        let downloads = staging.appendingPathComponent("downloads/1.6.27", isDirectory: true)
+        let legacyZip = staging.appendingPathComponent("Skill-Flow-arm64.zip")
+        let payload = staging.appendingPathComponent("payload", isDirectory: true)
+        try FileManager.default.createDirectory(at: current, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: downloads, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: payload, withIntermediateDirectories: true)
+        FileManager.default.createFile(atPath: downloads.appendingPathComponent("Skill-Flow-arm64.zip").path, contents: Data("zip".utf8))
+        FileManager.default.createFile(atPath: legacyZip.path, contents: Data("legacy".utf8))
+
+        let adapter = MacOSBundlePlatformAdapter(currentBundleURL: current)
+        try adapter.cleanupStaleStaging()
+
+        XCTAssertFalse(FileManager.default.fileExists(atPath: downloads.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: legacyZip.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: payload.path))
+    }
 }
 
 private final class StallingMockURLProtocol: URLProtocol {
