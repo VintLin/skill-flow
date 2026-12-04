@@ -5,7 +5,7 @@ import { describe, expect, test } from "vitest";
 const repoRoot = path.resolve(import.meta.dirname, "../../../..");
 
 describe("release metadata", () => {
-  test("workspace packages, changelog, and release notes are aligned to v1.6.26", async () => {
+  test("workspace packages, changelog, and release notes are aligned to v1.6.27", async () => {
     const packageJsonPaths = [
       "apps/cli/package.json",
       "packages/core-engine/package.json",
@@ -25,16 +25,16 @@ describe("release metadata", () => {
       }),
     );
 
-    expect(new Set(packageVersions)).toEqual(new Set(["1.6.26"]));
+    expect(new Set(packageVersions)).toEqual(new Set(["1.6.27"]));
 
     const changelog = await fs.readFile(path.join(repoRoot, "CHANGELOG.md"), "utf8");
-    expect(changelog).toContain("## v1.6.26");
+    expect(changelog).toContain("## v1.6.27");
 
     const releaseNotes = await fs.readFile(
-      path.join(repoRoot, "releases", "RELEASE_v1.6.26.md"),
+      path.join(repoRoot, "releases", "RELEASE_v1.6.27.md"),
       "utf8",
     );
-    expect(releaseNotes).toContain("# RELEASE v1.6.26");
+    expect(releaseNotes).toContain("# RELEASE v1.6.27");
     expect(releaseNotes).toContain("## User-visible changes");
   });
 });

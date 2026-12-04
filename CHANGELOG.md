@@ -4,6 +4,14 @@ All notable changes to `skill-flow` will be documented in this file.
 
 ## Unreleased
 
+## v1.6.27 - 2026-12-04
+
+### Changed
+
+- Unified macOS application update automation toggles into a single Update Mode dropdown with Manual only, Check & notify, and Check & download modes.
+- Added backward-compatible UserDefaults preference migration for the unified update mode.
+- Localized up-to-date relative check timestamps and the "just now" state across English, Simplified Chinese, and Japanese.
+
 ## v1.6.26 - 2026-12-04
 
 ### Added
