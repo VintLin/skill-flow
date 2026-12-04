@@ -581,6 +581,53 @@ final class DesktopLocalizationTests: XCTestCase {
         }
     }
 
+    func testL10nFormatSafelyCoercesMismatchedArgumentsWithoutCrashing() {
+        let locale = Locale(identifier: "en")
+        XCTAssertEqual(
+            L10n.formatSafely("%@ · %@ of %@", locale: locale, arguments: [1, "1 MB", "50 MB"]),
+            "1 · 1 MB of 50 MB"
+        )
+        XCTAssertEqual(
+            L10n.formatSafely("Attempt %lld of %lld", locale: locale, arguments: ["2", 5]),
+            "Attempt 2 of 5"
+        )
+        XCTAssertEqual(
+            L10n.formatSafely("%@ / %@", locale: locale, arguments: ["only-one"]),
+            "only-one / "
+        )
+    }
+
+    func testAllLocalizableTablesShareKeysAndFormatSpecifiers() throws {
+        let tables: [String: [String: String]] = try Dictionary(uniqueKeysWithValues: ["en", "zh-Hans", "ja"].map { code in
+            let url = try XCTUnwrap(
+                DesktopResourceLocator.runtimeResourceBundle()?.url(forResource: "Localizable", withExtension: "strings", subdirectory: "\(code).lproj")
+            )
+            let raw = try XCTUnwrap(NSDictionary(contentsOf: url) as? [String: String])
+            let filtered = raw.filter { !$0.key.hasPrefix("test.") }
+            return (code, filtered)
+        })
+
+        let enTable = try XCTUnwrap(tables["en"])
+        for localeCode in ["zh-Hans", "ja"] {
+            let table = try XCTUnwrap(tables[localeCode])
+            let missing = Set(enTable.keys).subtracting(table.keys).sorted()
+            let extra = Set(table.keys).subtracting(enTable.keys).sorted()
+            XCTAssertEqual(missing, [], "Missing keys in \(localeCode): \(missing)")
+            XCTAssertEqual(extra, [], "Unexpected extra keys in \(localeCode): \(extra)")
+
+            for (key, enValue) in enTable {
+                guard let localizedValue = table[key] else { continue }
+                let enKinds = L10n.parseFormatSpecifiers(in: enValue)
+                    .sorted { $0.argumentIndex < $1.argumentIndex }
+                    .map(\.kind)
+                let locKinds = L10n.parseFormatSpecifiers(in: localizedValue)
+                    .sorted { $0.argumentIndex < $1.argumentIndex }
+                    .map(\.kind)
+                XCTAssertEqual(enKinds, locKinds, "Format specifier mismatch for \(key) in \(localeCode): en=\(enValue) vs \(localeCode)=\(localizedValue)")
+            }
+        }
+    }
+
     private func catalogInternalCodes() -> [String] {
         [
             "IMPORT_SELECTOR_NOT_FOUND",

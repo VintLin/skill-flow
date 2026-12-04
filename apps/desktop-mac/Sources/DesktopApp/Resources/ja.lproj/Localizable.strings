@@ -305,6 +305,10 @@
 "toast.rename.failed" = "名前の変更に失敗しました: %@";
 "toast.save.no_source_id" = "保存失敗: source id がありません。";
 "toast.save.failed" = "保存失敗: %@";
+"configuration.status.saved" = "保存済み";
+"configuration.status.pending" = "保存待機中…";
+"configuration.status.conflicted" = "設定の確認が必要です";
+"configuration.status.read_only" = "読み取り専用ソース";
 "toast.pinned_migration.failed" = "ピン留めグループの移行に失敗しました: %@";
 "issue.detail.import.selection_not_found" = "選択した Skill が見つかりません。問題コード: %@。";
 "issue.detail.import.selection_ambiguous" = "選択した Skill が複数の項目に一致しました。問題コード: %@。";

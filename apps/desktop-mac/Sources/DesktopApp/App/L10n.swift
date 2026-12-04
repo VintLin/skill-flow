@@ -11,7 +11,141 @@ enum L10n {
         guard !arguments.isEmpty else {
             return format
         }
-        return String(format: format, locale: locale ?? Locale(identifier: DesktopLanguage.fallback.localeIdentifier), arguments: arguments)
+        return formatSafely(
+            format,
+            locale: locale ?? Locale(identifier: DesktopLanguage.fallback.localeIdentifier),
+            arguments: arguments
+        )
+    }
+
+    static func formatSafely(_ format: String, locale: Locale, arguments: [CVarArg]) -> String {
+        let specs = parseFormatSpecifiers(in: format)
+        guard !specs.isEmpty else {
+            return format
+        }
+        let maxIndex = specs.map(\.argumentIndex).max() ?? 0
+        guard maxIndex > 0 else {
+            return format
+        }
+
+        var kindsByIndex: [Int: FormatArgumentKind] = [:]
+        for spec in specs {
+            kindsByIndex[spec.argumentIndex] = spec.kind
+        }
+
+        var normalized: [CVarArg] = []
+        normalized.reserveCapacity(maxIndex)
+        for index in 1...maxIndex {
+            let expectedKind = kindsByIndex[index] ?? .object
+            if index <= arguments.count {
+                normalized.append(coerceArgument(arguments[index - 1], for: expectedKind))
+            } else {
+                normalized.append(defaultArgument(for: expectedKind))
+            }
+        }
+        return String(format: format, locale: locale, arguments: normalized)
+    }
+
+    enum FormatArgumentKind: Equatable {
+        case object
+        case signedInteger
+        case unsignedInteger
+        case floatingPoint
+    }
+
+    struct FormatSpecifier: Equatable {
+        let argumentIndex: Int
+        let rawToken: String
+        let kind: FormatArgumentKind
+    }
+
+    static func parseFormatSpecifiers(in format: String) -> [FormatSpecifier] {
+        let pattern = #"%(?:(\d+)\$)?[-+#0 ]*(?:\d+)?(?:\.\d+)?(?:hh|h|ll|l|q|t|z|j)?([@dDiIuUxXoOfFeEgGaAcCsp%])"#
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return [] }
+        let nsFormat = format as NSString
+        let matches = regex.matches(in: format, range: NSRange(location: 0, length: nsFormat.length))
+        var result: [FormatSpecifier] = []
+        var sequentialIndex = 1
+        for match in matches {
+            let conversion = nsFormat.substring(with: match.range(at: 2))
+            if conversion == "%" { continue }
+            let index: Int
+            if match.range(at: 1).location != NSNotFound,
+               let positional = Int(nsFormat.substring(with: match.range(at: 1))),
+               positional > 0 {
+                index = positional
+            } else {
+                index = sequentialIndex
+                sequentialIndex += 1
+            }
+            let kind: FormatArgumentKind
+            switch conversion {
+            case "@":
+                kind = .object
+            case "d", "D", "i", "I", "c", "C":
+                kind = .signedInteger
+            case "u", "U", "x", "X", "o", "O", "p":
+                kind = .unsignedInteger
+            case "f", "F", "e", "E", "g", "G", "a", "A":
+                kind = .floatingPoint
+            default:
+                kind = .object
+            }
+            result.append(FormatSpecifier(
+                argumentIndex: index,
+                rawToken: nsFormat.substring(with: match.range),
+                kind: kind
+            ))
+        }
+        return result
+    }
+
+    private static func coerceArgument(_ value: CVarArg, for kind: FormatArgumentKind) -> CVarArg {
+        switch kind {
+        case .object:
+            if let string = value as? String { return string }
+            if let string = value as? NSString { return string }
+            if let object = value as? NSObject { return object }
+            return String(describing: value)
+        case .signedInteger:
+            if let v = value as? Int { return v }
+            if let v = value as? Int64 { return v }
+            if let v = value as? Int32 { return v }
+            if let v = value as? Int16 { return Int(v) }
+            if let v = value as? Int8 { return Int(v) }
+            if let v = value as? UInt { return Int(bitPattern: v) }
+            if let v = value as? Double { return Int(v) }
+            if let v = value as? Float { return Int(v) }
+            if let v = value as? String { return Int(v) ?? 0 }
+            if let v = value as? NSNumber { return v.intValue }
+            return 0
+        case .unsignedInteger:
+            if let v = value as? UInt { return v }
+            if let v = value as? UInt64 { return v }
+            if let v = value as? UInt32 { return v }
+            if let v = value as? Int { return UInt(max(0, v)) }
+            if let v = value as? Int64 { return UInt64(max(0, v)) }
+            if let v = value as? String { return UInt(v) ?? 0 }
+            if let v = value as? NSNumber { return v.uintValue }
+            return UInt(0)
+        case .floatingPoint:
+            if let v = value as? Double { return v }
+            if let v = value as? Float { return Double(v) }
+            if let v = value as? Int { return Double(v) }
+            if let v = value as? Int64 { return Double(v) }
+            if let v = value as? String { return Double(v) ?? 0.0 }
+            if let v = value as? NSNumber { return v.doubleValue }
+            return 0.0
+        }
+    }
+
+    private static func defaultArgument(for kind: FormatArgumentKind) -> CVarArg {
+        switch kind {
+        case .object: return ""
+        case .signedInteger: return 0
+        case .unsignedInteger: return UInt(0)
+        case .floatingPoint: return 0.0
+        }
     }
 
     private static func localizedBundle(for locale: Locale?) -> Bundle {

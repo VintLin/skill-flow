@@ -119,6 +119,33 @@ final class DesktopUpdatePhase3ContractTests: XCTestCase {
         XCTAssertTrue(jaRelative.contains("5分前") || jaRelative.contains("5 分前"), "Unexpected ja relative text: \(jaRelative)")
     }
 
+    func testSettingsUpdateProgressTitleFormatsAllPrepareStepsWithoutFormatMismatchCrash() {
+        let locales = [Locale(identifier: "en"), Locale(identifier: "zh-Hans"), Locale(identifier: "ja")]
+        let steps: [PrepareStep] = [
+            .downloading(receivedBytes: 0, totalBytes: 52_000_000, speedBytesPerSecond: 0),
+            .downloading(receivedBytes: 652_251, totalBytes: 52_000_000, speedBytesPerSecond: 500_000),
+            .downloading(receivedBytes: 26_000_000, totalBytes: 52_000_000, speedBytesPerSecond: 1_000_000),
+            .downloading(receivedBytes: 52_000_000, totalBytes: 52_000_000, speedBytesPerSecond: 1_000_000),
+            .retrying(attempt: 2, maxAttempts: 3),
+            .verifyingChecksum,
+            .unpacking,
+            .verifyingSignature,
+        ]
+
+        for locale in locales {
+            for step in steps {
+                let title = SettingsView.updateProgressTitle(for: step, locale: locale)
+                XCTAssertFalse(title.isEmpty, "Empty progress title for \(step) in \(locale.identifier)")
+                XCTAssertFalse(title.contains("(null)"), "Unexpected null placeholder for \(step): \(title)")
+            }
+            let onePercent = SettingsView.updateProgressTitle(
+                for: .downloading(receivedBytes: 652_251, totalBytes: 52_000_000, speedBytesPerSecond: 500_000),
+                locale: locale
+            )
+            XCTAssertTrue(onePercent.contains("1%"), "Expected 1% in progress title: \(onePercent)")
+        }
+    }
+
     private func snapshot(phase: UpdatePhase) -> AppUpdateSnapshot {
         AppUpdateSnapshot(currentVersion: "1.0.0", phase: phase)
     }

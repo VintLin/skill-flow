@@ -428,18 +428,30 @@ struct SettingsView: View {
     }
 
     private func updateProgressTitle(for step: PrepareStep) -> String {
+        Self.updateProgressTitle(for: step, locale: locale)
+    }
+
+    static func updateProgressTitle(for step: PrepareStep, locale: Locale) -> String {
         switch step {
         case let .downloading(receivedBytes, totalBytes, _):
-            let percent = step.progressFraction * 100
-            return t("settings.update.progress.short", Int(percent), formatBytes(receivedBytes), formatBytes(totalBytes ?? 0))
+            let percent = "\(Int(step.progressFraction * 100))%"
+            return L10n.string(
+                "settings.update.progress.short",
+                locale: locale,
+                arguments: [percent, formatBytes(receivedBytes), formatBytes(totalBytes ?? 0)]
+            )
         case let .retrying(attempt, maxAttempts):
-            return t("settings.update.progress.reconnecting", attempt, maxAttempts)
+            return L10n.string(
+                "settings.update.progress.reconnecting",
+                locale: locale,
+                arguments: [attempt, maxAttempts]
+            )
         case .verifyingChecksum:
-            return t("settings.update.stage.checksum")
+            return L10n.string("settings.update.stage.checksum", locale: locale)
         case .unpacking:
-            return t("settings.update.stage.unpacking")
+            return L10n.string("settings.update.stage.unpacking", locale: locale)
         case .verifyingSignature:
-            return t("settings.update.stage.signature")
+            return L10n.string("settings.update.stage.signature", locale: locale)
         }
     }
 
@@ -497,7 +509,7 @@ struct SettingsView: View {
         }
     }
 
-    private func formatBytes(_ bytes: Int64) -> String {
+    private static func formatBytes(_ bytes: Int64) -> String {
         guard bytes > 0 else { return "-" }
         return ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
     }
