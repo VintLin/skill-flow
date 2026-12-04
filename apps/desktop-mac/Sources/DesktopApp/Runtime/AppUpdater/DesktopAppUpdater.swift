@@ -4,6 +4,9 @@ import CryptoKit
 #if canImport(AppKit)
 import AppKit
 #endif
+#if canImport(Darwin)
+import Darwin
+#endif
 
 @MainActor
 @Observable
@@ -51,7 +54,7 @@ final class DesktopAppUpdater {
         },
         applicationTerminator: @escaping @MainActor @Sendable () -> Void = {
             #if canImport(AppKit)
-            NSApp?.terminate(nil)
+            DesktopAppUpdater.terminateApplicationForRelaunch()
             #endif
         }
     ) {
@@ -331,6 +334,38 @@ final class DesktopAppUpdater {
             releasePageOpener(Self.latestReleasesURL)
         }
     }
+
+    #if canImport(AppKit)
+    static func terminateApplicationForRelaunch(
+        endSheets: @MainActor () -> Void = {
+            guard let app = NSApp else { return }
+            for window in app.windows {
+                for sheet in window.sheets {
+                    window.endSheet(sheet)
+                }
+            }
+        },
+        requestTerminate: @escaping @MainActor @Sendable () -> Void = {
+            NSApp?.terminate(nil)
+        },
+        fallbackDelay: Duration = .milliseconds(1500),
+        retryGraceDelay: Duration = .milliseconds(300),
+        forceExit: @escaping @MainActor @Sendable (Int32) -> Void = { Darwin.exit($0) }
+    ) {
+        // AppKit silently cancels `NSApp.terminate(nil)` while a modal sheet (such as the update detail sheet) is attached.
+        endSheets()
+        DispatchQueue.main.async {
+            requestTerminate()
+        }
+        // The replacement bundle is already swapped and the detached relaunch helper is waiting on this PID.
+        Task { @MainActor in
+            try? await Task.sleep(for: fallbackDelay)
+            requestTerminate()
+            try? await Task.sleep(for: retryGraceDelay)
+            forceExit(0)
+        }
+    }
+    #endif
 
     func installOnQuitIfReady() -> Bool {
         guard case let .readyToInstall(release, .automatic, .ready) = snapshot.phase,

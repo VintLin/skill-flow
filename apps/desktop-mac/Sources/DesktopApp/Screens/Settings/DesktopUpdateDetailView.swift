@@ -1,12 +1,12 @@
 import SwiftUI
 
 struct DesktopUpdateDetailView: View {
-    @Environment(\.locale) private var locale
     @Bindable var viewModel: SettingsViewModel
     let theme: DesktopThemeMode
     let onClose: () -> Void
     var isCompact: Bool = false
 
+    private var locale: Locale { viewModel.selectedLocale }
     private var snapshot: AppUpdateSnapshot { viewModel.updateSnapshot }
     private var accent: DesktopAccentColor { viewModel.currentAccent }
 
@@ -49,7 +49,7 @@ struct DesktopUpdateDetailView: View {
             }
 
             HStack {
-                Button(t("settings.action.open_releases")) { viewModel.updater.openReleasePage() }
+                Button(Self.openReleasesButtonTitle(locale: locale)) { viewModel.updater.openReleasePage() }
                     .buttonStyle(.bordered)
                 Spacer()
                 actionButtons
@@ -58,6 +58,7 @@ struct DesktopUpdateDetailView: View {
         .padding(20)
         .frame(minWidth: isCompact ? 0 : 520, minHeight: isCompact ? 0 : 360)
         .background(AppTheme.pageBackground(for: theme))
+        .environment(\.locale, locale)
     }
 
     @ViewBuilder
@@ -89,7 +90,7 @@ struct DesktopUpdateDetailView: View {
         switch snapshot.phase {
         case let .available(_, installability):
             if case .manualOnly = installability {
-                primaryButton(t("settings.action.open_releases")) { viewModel.updater.openReleasePage() }
+                primaryButton(Self.openReleasesButtonTitle(locale: locale)) { viewModel.updater.openReleasePage() }
             } else {
                 primaryButton(t("settings.action.download_update")) { Task { await viewModel.updater.download() } }
             }
@@ -103,7 +104,7 @@ struct DesktopUpdateDetailView: View {
                 primaryButton(t("settings.action.restart_now")) { Task { await viewModel.updater.install(mode: .now) } }
             case .ready:
                 if case .manualOnly = installability {
-                    primaryButton(t("settings.action.open_releases")) { viewModel.updater.openReleasePage() }
+                    primaryButton(Self.openReleasesButtonTitle(locale: locale)) { viewModel.updater.openReleasePage() }
                 } else {
                     primaryButton(t("settings.action.restart_update")) { Task { await viewModel.updater.install(mode: .whenIdle) } }
                 }
@@ -175,6 +176,10 @@ struct DesktopUpdateDetailView: View {
 
     private var releaseNotesDocument: DocumentTab {
         DocumentTab(id: "desktop-update-release-notes", title: t("settings.update.release_notes.title"), path: "release-notes.md", metadata: [], content: snapshot.releaseNotes, renderCacheKey: "desktop-update-release-notes-\(snapshot.releaseNotes.utf8.count)", externalURL: snapshot.releaseURL?.absoluteString)
+    }
+
+    static func openReleasesButtonTitle(locale: Locale) -> String {
+        L10n.string("settings.row.open_releases.title", locale: locale)
     }
 
     static func upToDateStatusText(

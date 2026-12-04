@@ -165,6 +165,7 @@ struct SettingsView: View {
             .task { await viewModel.updater.check(trigger: .settingsOpened) }
             .sheet(isPresented: $isUpdateDetailPresented) {
                 DesktopUpdateDetailView(viewModel: viewModel, theme: theme, onClose: { isUpdateDetailPresented = false })
+                    .environment(\.locale, locale)
             }
     }
 
@@ -385,7 +386,7 @@ struct SettingsView: View {
             }
         case let .available(_, installability):
             if case .manualOnly = installability {
-                settingsActionButton(t("settings.action.open_releases")) {
+                settingsActionButton(DesktopUpdateDetailView.openReleasesButtonTitle(locale: locale)) {
                     viewModel.updater.openReleasePage()
                 }
             } else {

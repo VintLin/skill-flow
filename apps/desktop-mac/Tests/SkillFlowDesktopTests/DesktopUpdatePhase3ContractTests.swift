@@ -146,6 +146,12 @@ final class DesktopUpdatePhase3ContractTests: XCTestCase {
         }
     }
 
+    func testOpenReleasesButtonTitleIsSelfDescribingAcrossLocales() {
+        XCTAssertEqual(DesktopUpdateDetailView.openReleasesButtonTitle(locale: Locale(identifier: "zh-Hans")), "打开 Releases")
+        XCTAssertEqual(DesktopUpdateDetailView.openReleasesButtonTitle(locale: Locale(identifier: "en")), "Open releases")
+        XCTAssertEqual(DesktopUpdateDetailView.openReleasesButtonTitle(locale: Locale(identifier: "ja")), "Releases を開く")
+    }
+
     private func snapshot(phase: UpdatePhase) -> AppUpdateSnapshot {
         AppUpdateSnapshot(currentVersion: "1.0.0", phase: phase)
     }

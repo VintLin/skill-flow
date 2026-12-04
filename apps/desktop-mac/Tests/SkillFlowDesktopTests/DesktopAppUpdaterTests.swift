@@ -354,6 +354,23 @@ final class DesktopAppUpdaterTests: XCTestCase {
         XCTAssertEqual(updater.snapshot.phase, .restarting(version: release.version))
     }
 
+    func testTerminateApplicationForRelaunchEndsSheetsBeforeTerminatingAndFallsBackToExit() async {
+        var events: [String] = []
+        DesktopAppUpdater.terminateApplicationForRelaunch(
+            endSheets: { events.append("endSheets") },
+            requestTerminate: { events.append("terminate") },
+            fallbackDelay: .milliseconds(20),
+            retryGraceDelay: .milliseconds(20),
+            forceExit: { code in events.append("exit:\(code)") }
+        )
+
+        XCTAssertEqual(events, ["endSheets"])
+        try? await Task.sleep(for: .milliseconds(120))
+        XCTAssertEqual(events.first, "endSheets")
+        XCTAssertTrue(events.contains("terminate"), "Expected terminate call, got: \(events)")
+        XCTAssertEqual(events.last, "exit:0", "Expected fallback exit(0), got: \(events)")
+    }
+
     func testDownloadIsolatesArchiveByVersionAndIgnoresConcurrentReentry() async {
         let release = makeRelease(version: "2.1.0")
         let feed = TestReleaseFeed(latest: .success(release), history: .success([release]))

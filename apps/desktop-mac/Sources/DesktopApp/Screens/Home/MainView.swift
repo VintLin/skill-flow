@@ -603,6 +603,7 @@ struct MainView: View {
                 theme: theme,
                 onClose: { isUpdateDetailPresented = false }
             )
+            .environment(\.locale, locale)
         }
         .confirmationDialog(
             t("project_scope.forget.confirm.title"),
