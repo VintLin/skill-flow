@@ -379,7 +379,7 @@ struct SettingsView: View {
             settingsActionLoadingIndicator()
         case let .preparing(_, step):
             settingsActionProgressButton(
-                updateProgressTitle(for: step),
+                updateProgressButtonTitle(for: step),
                 progress: step.progressFraction
             ) {
                 isUpdateDetailPresented = true
@@ -394,14 +394,25 @@ struct SettingsView: View {
                     Task { await viewModel.updater.download() }
                 }
             }
-        case let .readyToInstall(_, _, gate):
-            settingsActionButton(
-                gate == .waitingForIdle ? t("settings.action.cancel_waiting") : t("settings.action.view_update_details")
-            ) {
-                if gate == .waitingForIdle {
+        case let .readyToInstall(_, installability, gate):
+            switch gate {
+            case .waitingForIdle:
+                settingsActionButton(t("settings.action.cancel_waiting")) {
                     viewModel.updater.cancelPendingRestart()
-                } else {
+                }
+            case .blockedByOperation:
+                settingsActionButton(t("settings.action.view_update_details")) {
                     isUpdateDetailPresented = true
+                }
+            case .ready:
+                if case .manualOnly = installability {
+                    settingsActionButton(DesktopUpdateDetailView.openReleasesButtonTitle(locale: locale)) {
+                        viewModel.updater.openReleasePage()
+                    }
+                } else {
+                    settingsActionButton(t("settings.action.restart_update")) {
+                        Task { await viewModel.updater.install(mode: .whenIdle) }
+                    }
                 }
             }
         case let .failed(failure):
@@ -426,6 +437,25 @@ struct SettingsView: View {
         var preferences = viewModel.updateSnapshot.preferences
         preferences.mode = mode
         viewModel.updater.updatePreferences(preferences)
+    }
+
+    private func updateProgressButtonTitle(for step: PrepareStep) -> String {
+        Self.updateProgressButtonTitle(for: step, locale: locale)
+    }
+
+    static func updateProgressButtonTitle(for step: PrepareStep, locale: Locale) -> String {
+        switch step {
+        case .downloading:
+            return "\(Int(step.progressFraction * 100))%"
+        case let .retrying(attempt, maxAttempts):
+            return "\(attempt)/\(maxAttempts)"
+        case .verifyingChecksum:
+            return L10n.string("settings.update.stage.checksum", locale: locale)
+        case .unpacking:
+            return L10n.string("settings.update.stage.unpacking", locale: locale)
+        case .verifyingSignature:
+            return L10n.string("settings.update.stage.signature", locale: locale)
+        }
     }
 
     private func updateProgressTitle(for step: PrepareStep) -> String {
@@ -824,8 +854,12 @@ struct SettingsView: View {
                     .fill(AppTheme.brand(for: currentAccent, in: theme).opacity(theme == .dark ? 0.28 : 0.18))
                     .frame(width: controlColumnWidth * clampedProgress)
                 Text(title)
-                    .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                    .font(.system(size: 12, weight: .semibold))
+                    .monospacedDigit()
                     .foregroundStyle(AppTheme.brand(for: currentAccent, in: theme))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .padding(.horizontal, 8)
                     .frame(width: controlColumnWidth, height: Self.actionControlHeight)
             }
             .frame(width: controlColumnWidth, height: Self.actionControlHeight)

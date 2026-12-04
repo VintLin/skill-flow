@@ -152,6 +152,16 @@ final class DesktopUpdatePhase3ContractTests: XCTestCase {
         XCTAssertEqual(DesktopUpdateDetailView.openReleasesButtonTitle(locale: Locale(identifier: "ja")), "Releases を開く")
     }
 
+    func testSettingsProgressButtonTitleStaysCompactPercentageOnlyDuringDownload() {
+        let zhLocale = Locale(identifier: "zh-Hans")
+        let downloading = PrepareStep.downloading(receivedBytes: 27_100_000, totalBytes: 52_200_000, speedBytesPerSecond: 1_500_000)
+        XCTAssertEqual(SettingsView.updateProgressButtonTitle(for: downloading, locale: zhLocale), "51%")
+        XCTAssertEqual(SettingsView.updateProgressButtonTitle(for: .retrying(attempt: 2, maxAttempts: 5), locale: zhLocale), "2/5")
+        XCTAssertFalse(SettingsView.updateProgressButtonTitle(for: .verifyingChecksum, locale: zhLocale).isEmpty)
+        XCTAssertFalse(SettingsView.updateProgressButtonTitle(for: .unpacking, locale: zhLocale).isEmpty)
+        XCTAssertFalse(SettingsView.updateProgressButtonTitle(for: .verifyingSignature, locale: zhLocale).isEmpty)
+    }
+
     private func snapshot(phase: UpdatePhase) -> AppUpdateSnapshot {
         AppUpdateSnapshot(currentVersion: "1.0.0", phase: phase)
     }

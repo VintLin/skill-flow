@@ -344,12 +344,15 @@ final class DesktopAppUpdater {
                     window.endSheet(sheet)
                 }
             }
+            if app.modalWindow != nil {
+                app.abortModal()
+            }
         },
         requestTerminate: @escaping @MainActor @Sendable () -> Void = {
             NSApp?.terminate(nil)
         },
-        fallbackDelay: Duration = .milliseconds(1500),
-        retryGraceDelay: Duration = .milliseconds(300),
+        fallbackDelay: Duration = .milliseconds(200),
+        retryGraceDelay: Duration = .milliseconds(400),
         forceExit: @escaping @MainActor @Sendable (Int32) -> Void = { Darwin.exit($0) }
     ) {
         // AppKit silently cancels `NSApp.terminate(nil)` while a modal sheet (such as the update detail sheet) is attached.
