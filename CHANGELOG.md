@@ -4,6 +4,13 @@ All notable changes to `skill-flow` will be documented in this file.
 
 ## Unreleased
 
+## v1.6.30 - 2026-12-04
+
+### Fixed
+
+- Fixed the macOS updater restart hang from the Update Detail sheet by dismissing attached modal sheets before termination and adding a short fallback exit after spawning the detached relaunch helper.
+- Preserved the selected locale in the Update Detail sheet across Settings, Home, and Menu Bar entry points, including the explicit localized `Open releases` button label.
+
 ## v1.6.29 - 2026-12-04
 
 ### Changed
