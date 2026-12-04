@@ -4,6 +4,12 @@ All notable changes to `skill-flow` will be documented in this file.
 
 ## Unreleased
 
+## v1.6.29 - 2026-12-04
+
+### Changed
+
+- Reordered the Settings Application Update section to show `Current version`, `Update mode`, `Check for updates`, and `Open releases` in that sequence.
+
 ## v1.6.28 - 2026-12-04
 
 ### Fixed
