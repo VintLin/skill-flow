@@ -4,6 +4,14 @@ All notable changes to `skill-flow` will be documented in this file.
 
 ## Unreleased
 
+## v1.6.31 - 2026-12-04
+
+### Changed
+
+- Kept the Settings update progress button compact and single-line with percentage-only download progress, `attempt/max` reconnect progress, monospaced digits, and a one-line limit while retaining full byte details in the row description.
+- Added a direct `Restart and update` button to the Settings Application Update row when a verified update is ready to install and no protected operations are active.
+- Aborted active modal sessions alongside ending attached sheets and tightened relaunch termination retry and fallback timing to `200ms + 400ms` for faster restarts from modal sheets.
+
 ## v1.6.30 - 2026-12-04
 
 ### Fixed
