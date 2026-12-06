@@ -9,6 +9,11 @@ import type {
   CreateLocalSkillInput,
   CreateLocalSkillResult,
   DeploymentTargetId,
+  AgentEffectiveView,
+  CopyAgentConfigurationInput,
+  CopyAgentConfigurationResult,
+  BulkSourceOperation,
+  BulkSourceOperationResult,
   Diagnostic,
   DraftBinding,
   DeploymentAction,
@@ -75,6 +80,7 @@ import type {
   WorkflowSummary,
 } from "@skill-flow/domain/types";
 import { RuntimeStore } from "@skill-flow/storage/runtime-store";
+import { DesktopWorkspaceStore } from "@skill-flow/storage/desktop-workspace-store";
 import { StateStore } from "@skill-flow/storage/state-store";
 import { UsageStore } from "@skill-flow/storage/usage-store";
 import { ImportPreparationCacheStore } from "@skill-flow/storage/import-preparation-cache-store";
@@ -118,6 +124,7 @@ import { fail, ok } from "@skill-flow/integration/utils/result";
 import {
   DEFAULT_SKILL_ROUTER_NAME,
   DEFAULT_SKILL_ROUTER_TOKEN_BUDGET,
+  estimateSkillTokens,
   normalizeSkillRouterName,
   normalizeTokenBudget,
 } from "@skill-flow/domain/skill-router";
@@ -568,6 +575,7 @@ export class SkillFlowApp {
 
   readonly store: RuntimeStore;
   private readonly stateStore: StateStore;
+  private readonly desktopWorkspaceStore: DesktopWorkspaceStore;
   private readonly importPreparationCacheStore: ImportPreparationCacheStore;
   adapters: ChannelAdapter[];
   readonly inventoryService: InventoryService;
@@ -600,6 +608,7 @@ export class SkillFlowApp {
     this.builtInSkillsRoot = options.builtInSkillsRoot;
     this.store = new RuntimeStore();
     this.stateStore = new StateStore(this.store.rootPath);
+    this.desktopWorkspaceStore = new DesktopWorkspaceStore(this.store.rootPath);
     this.importPreparationCacheStore = new ImportPreparationCacheStore(this.store.rootPath);
     this.securityScanner = new SecurityScanner({
       cacheStore: new SecurityScanCacheStore(this.store.rootPath),
@@ -2271,6 +2280,267 @@ export class SkillFlowApp {
     }>
   > {
     return this.runSerializedMutation(() => this.inspectSourceImpl(sourceId, scope));
+  }
+
+  async getAgentEffectiveView(input: {
+    agentId: DeploymentTargetId;
+    scope: ProjectScope;
+    sourceIds?: string[];
+  }): Promise<Result<AgentEffectiveView>> {
+    return this.runSerializedMutation(async () => {
+      const runtimeView = await this.readRuntimeAuthorityView();
+      const target = getMergedTargetDefinitions(
+        runtimeView.preferences.customTargets,
+        runtimeView.preferences.agentDisplayOrder,
+      ).find((candidate) => candidate.id === input.agentId);
+      if (!target) {
+        return fail({
+          code: "TARGET_NOT_FOUND",
+          message: `Unknown target id '${input.agentId}'.`,
+        });
+      }
+
+      const summaries = this.workflowService.getSummaries(
+        runtimeView.manifest,
+        runtimeView.lockFile,
+        undefined,
+        runtimeView.collections,
+      );
+      const requestedSourceIds = input.sourceIds ? new Set(uniqueNonEmptyStrings(input.sourceIds)) : undefined;
+      const enabledGroupIds: string[] = [];
+      const skills: AgentEffectiveView["skills"] = [];
+      let estimatedTokenCount = 0;
+      let hasEstimatedTokens = false;
+      let incompleteTokenEstimate = false;
+
+      for (const summary of summaries) {
+        if (requestedSourceIds && !requestedSourceIds.has(summary.source.id)) continue;
+        const initialDraft = this.draftFromBinding(summary.source.id, summary.bindings, runtimeView.lockFile);
+        const draft = this.resolveDraftForScope(
+          summary.source.id,
+          { [summary.source.id]: initialDraft },
+          runtimeView.preferences,
+          input.scope,
+        );
+        if (!draft.enabledTargets.includes(input.agentId)) continue;
+        enabledGroupIds.push(summary.source.id);
+        const selectedLeafIds = new Set(draft.selectedLeafIds);
+        for (const leaf of summary.leafs) {
+          if (!selectedLeafIds.has(leaf.id)) continue;
+          let estimatedTokens: number | undefined;
+          try {
+            const content = await fs.readFile(leaf.skillFilePath, "utf8");
+            estimatedTokens = estimateSkillTokens(content);
+            estimatedTokenCount += estimatedTokens;
+            hasEstimatedTokens = true;
+          } catch {
+            incompleteTokenEstimate = true;
+          }
+          skills.push({
+            sourceId: summary.source.id,
+            leafId: leaf.id,
+            groupTitle: summary.source.displayName,
+            skillTitle: leaf.title,
+            ...(estimatedTokens === undefined ? {} : { estimatedTokens }),
+          });
+        }
+      }
+
+      return ok({
+        agentId: input.agentId,
+        label: target.label,
+        scope: input.scope,
+        enabledGroupIds,
+        skills,
+        ...(hasEstimatedTokens && !incompleteTokenEstimate ? { estimatedTokenCount } : {}),
+        incompleteTokenEstimate,
+      });
+    });
+  }
+
+  async copyAgentConfiguration(
+    input: CopyAgentConfigurationInput,
+  ): Promise<Result<CopyAgentConfigurationResult>> {
+    return this.runSerializedMutation(async () => {
+      const state = await this.readRuntimeAuthorityView();
+      if (input.fromAgentId === input.toAgentId) {
+        return fail({
+          code: "COPY_AGENT_SAME_TARGET",
+          message: "Source and target agents must be different.",
+        });
+      }
+      const knownTargets = new Set(getMergedTargetDefinitions(
+        state.preferences.customTargets,
+        state.preferences.agentDisplayOrder,
+      ).map((target) => target.id));
+      for (const targetId of [input.fromAgentId, input.toAgentId]) {
+        if (!knownTargets.has(targetId)) {
+          return fail({ code: "TARGET_NOT_FOUND", message: `Unknown target id '${targetId}'.` });
+        }
+      }
+
+      const sourceIdSet = input.sourceIds
+        ? uniqueNonEmptyStrings(input.sourceIds)
+        : state.manifest.sources.map((source) => source.id);
+      const affectedSourceIds: string[] = [];
+      const changedSourceIds: string[] = [];
+      const skippedSourceIds: string[] = [];
+      const conflicts: CopyAgentConfigurationResult["conflicts"] = [];
+
+      for (const sourceId of sourceIdSet) {
+        const source = state.manifest.sources.find((candidate) => candidate.id === sourceId);
+        const sourceLock = state.lockFile.sources[sourceId];
+        if (!source) {
+          conflicts.push({ sourceId, reason: "source-not-found" });
+          continue;
+        }
+        if (!sourceLock) {
+          conflicts.push({ sourceId, reason: "source-lock-missing" });
+          continue;
+        }
+        affectedSourceIds.push(sourceId);
+        const binding = this.bindingToSummary(
+          state.manifest.bindings[sourceId],
+          sourceLock.leafIds,
+        );
+        const initialDraft = this.draftFromBinding(sourceId, binding, state.lockFile);
+        const fromDraft = this.resolveDraftForScope(
+          sourceId,
+          { [sourceId]: initialDraft },
+          state.preferences,
+          input.scope,
+        );
+        const toDraft = this.resolveDraftForScope(
+          sourceId,
+          { [sourceId]: initialDraft },
+          state.preferences,
+          input.scope,
+        );
+        const sourceAgentEnabled = fromDraft.enabledTargets.includes(input.fromAgentId);
+        const targetAgentEnabled = toDraft.enabledTargets.includes(input.toAgentId);
+        if (input.conflictPolicy === "only-fill-empty" && targetAgentEnabled) {
+          skippedSourceIds.push(sourceId);
+          continue;
+        }
+        const expectedUpdatedAt = input.scope.kind === "project"
+          ? state.preferences.projectSourceDrafts[input.scope.projectId]?.[sourceId]?.updatedAt
+          : undefined;
+        const desiredTargets = toDraft.enabledTargets.filter((target) => target !== input.toAgentId);
+        if (input.conflictPolicy === "replace-target-agent" && sourceAgentEnabled) {
+          desiredTargets.push(input.toAgentId);
+        } else if (input.conflictPolicy === "only-fill-empty" && sourceAgentEnabled) {
+          desiredTargets.push(input.toAgentId);
+        }
+        if (JSON.stringify(desiredTargets) === JSON.stringify(toDraft.enabledTargets)) {
+          skippedSourceIds.push(sourceId);
+          continue;
+        }
+        const applied = await this.applyDraftImpl(
+          sourceId,
+          {
+            ...toDraft,
+            enabledTargets: desiredTargets,
+            ...(expectedUpdatedAt === undefined ? {} : { expectedUpdatedAt }),
+          },
+          input.scope,
+        );
+        if (!applied.ok) {
+          conflicts.push({ sourceId, reason: applied.errors[0]?.code ?? "apply-failed" });
+          continue;
+        }
+        changedSourceIds.push(sourceId);
+      }
+
+      return ok({
+        scope: input.scope,
+        affectedSourceIds,
+        changedSourceIds,
+        skippedSourceIds,
+        conflicts,
+      });
+    });
+  }
+
+  async bulkSourceOperation(
+    input: BulkSourceOperation,
+  ): Promise<Result<BulkSourceOperationResult>> {
+    return this.runSerializedMutation(async () => {
+      const sourceIds = uniqueNonEmptyStrings(input.sourceIds);
+      if (sourceIds.length === 0) {
+        return fail({ code: "SOURCE_IDS_REQUIRED", message: "At least one source id is required." });
+      }
+      const results: BulkSourceOperationResult["results"] = [];
+      const scope = input.scope ?? { kind: "global" as const };
+
+      if (input.operation === "add-tags") {
+        const tagIds = uniqueNonEmptyStrings(input.tagIds ?? []);
+        if (tagIds.length === 0) {
+          return fail({ code: "TAG_IDS_REQUIRED", message: "At least one tag id is required." });
+        }
+        const updated = await this.desktopWorkspaceStore.update((current) => {
+          const tagsByGroupKey = { ...current.groupTags.tagsByGroupKey };
+          for (const sourceId of sourceIds) {
+            const key = `source:${sourceId}`;
+            const existing = tagsByGroupKey[key] ?? [];
+            const existingIds = new Set(existing.map((tag) => tag.tagId ?? tag.title));
+            tagsByGroupKey[key] = [
+              ...existing,
+              ...tagIds
+                .filter((tagId) => !existingIds.has(tagId))
+                .map((tagId) => ({ title: tagId, accentRawValue: "accent", tagId })),
+            ];
+            results.push({ sourceId, status: "changed" });
+          }
+          return {
+            ...current,
+            groupTags: { ...current.groupTags, tagsByGroupKey },
+          };
+        });
+        void updated;
+        return ok({ operation: input.operation, results });
+      }
+
+      for (const sourceId of sourceIds) {
+        if (input.operation === "update") {
+          const updated = await this.updateSourcesImpl([sourceId]);
+          results.push(updated.ok
+            ? { sourceId, status: "changed" }
+            : { sourceId, status: "failed", message: updated.errors[0]?.message ?? "Update failed." });
+          continue;
+        }
+        if (input.operation === "uninstall") {
+          const uninstalled = await this.uninstallImpl([sourceId]);
+          results.push(uninstalled.ok
+            ? { sourceId, status: "changed" }
+            : { sourceId, status: "failed", message: uninstalled.errors[0]?.message ?? "Uninstall failed." });
+          continue;
+        }
+
+        const state = await this.readRuntimeAuthorityView();
+        const source = state.manifest.sources.find((candidate) => candidate.id === sourceId);
+        const sourceLock = state.lockFile.sources[sourceId];
+        if (!source || !sourceLock) {
+          results.push({ sourceId, status: "failed", message: "Source is not registered." });
+          continue;
+        }
+        const binding = this.bindingToSummary(state.manifest.bindings[sourceId], sourceLock.leafIds);
+        const initialDraft = this.draftFromBinding(sourceId, binding, state.lockFile);
+        const draft = this.resolveDraftForScope(sourceId, { [sourceId]: initialDraft }, state.preferences, scope);
+        const expectedUpdatedAt = scope.kind === "project"
+          ? state.preferences.projectSourceDrafts[scope.projectId]?.[sourceId]?.updatedAt
+          : undefined;
+        const applied = await this.applyDraftImpl(sourceId, {
+          ...draft,
+          enabledTargets: [...new Set(input.targetIds ?? [])],
+          ...(expectedUpdatedAt === undefined ? {} : { expectedUpdatedAt }),
+        }, scope);
+        results.push(applied.ok
+          ? { sourceId, status: "changed" }
+          : { sourceId, status: "failed", message: applied.errors[0]?.message ?? "Target update failed." });
+      }
+
+      return ok({ operation: input.operation, results });
+    });
   }
 
   async inspectRouter(input: {

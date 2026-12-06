@@ -213,6 +213,48 @@ describe.sequential("bridge command dispatcher", () => {
     expect(response.data).not.toHaveProperty("audit");
   });
 
+  test("dispatches effective agent view and copy configuration", async () => {
+    const repoPath = await createRepo(sandbox.sandboxRoot, {
+      "skills/review/SKILL.md": skillDoc("review", "Review code."),
+    });
+    const app = new SkillFlowApp();
+    const added = await app.addSource(repoPath, {
+      sourceIdOverride: "demo-source",
+      agentTargets: ["codex"],
+    });
+    expect(added.ok).toBe(true);
+    if (!added.ok) return;
+
+    const effective = await executeBridgeRequest(app, {
+      protocolVersion: PROTOCOL_VERSION,
+      command: "agent-effective-view",
+      payload: { agentId: "codex", scope: { kind: "global" } },
+    });
+    expect(effective.ok).toBe(true);
+    expect(effective.data).toMatchObject({ agentId: "codex", enabledGroupIds: ["demo-source"] });
+    expect(effective.data).toHaveProperty("skills");
+
+    const copied = await executeBridgeRequest(app, {
+      protocolVersion: PROTOCOL_VERSION,
+      command: "copy-agent-configuration",
+      payload: {
+        fromAgentId: "codex",
+        toAgentId: "cursor",
+        scope: { kind: "global" },
+        conflictPolicy: "replace-target-agent",
+      },
+    });
+    expect(copied.ok).toBe(true);
+    expect(copied.data).toMatchObject({ changedSourceIds: ["demo-source"] });
+
+    const cursorView = await app.getAgentEffectiveView({
+      agentId: "cursor",
+      scope: { kind: "global" },
+    });
+    expect(cursorView.ok).toBe(true);
+    expect(cursorView.data?.enabledGroupIds).toEqual(["demo-source"]);
+  });
+
   test("save-settings preserves custom target path strings in runtime preferences", async () => {
     const app = new SkillFlowApp();
 

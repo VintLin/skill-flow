@@ -413,6 +413,11 @@ struct MainView: View {
     @State private var newLocalSkillDescription = ""
     @State private var newLocalSkillTargets = Set<String>()
     @State private var isUpdateDetailPresented = false
+    @State private var isAgentDrawerPresented = false
+    @State private var isBulkTagSheetPresented = false
+    @State private var isBulkTargetSheetPresented = false
+    @State private var bulkTagDraft = ""
+    @State private var bulkTargetIds = Set<String>()
     @State private var groupEditorTab: GroupEditorTab = .create
     @State private var groupEditorName = ""
     @State private var groupEditorSelectedSkills = Set<CollectionSkillRef>()
@@ -618,6 +623,53 @@ struct MainView: View {
                     Task { await viewModel.createLocalSkill(name: name, description: description, enabledTargets: targets) }
                 },
                 t: { L10n.string($0, locale: settingsViewModel.selectedLocale) }
+            )
+        }
+        .sheet(isPresented: $isAgentDrawerPresented) {
+            AgentEffectiveDrawer(
+                bridgeClient: viewModel.bridgeClient,
+                agentIds: viewModel.visibleTargetIds(),
+                sourceIds: viewModel.sourceIds,
+                scope: viewModel.currentProjectScope(),
+                theme: theme,
+                accent: accent,
+                labelForAgent: viewModel.importTargetLabel,
+                onClose: { isAgentDrawerPresented = false }
+            )
+        }
+        .sheet(isPresented: $isBulkTagSheetPresented) {
+            HomeBulkTagSheet(
+                title: $bulkTagDraft,
+                theme: theme,
+                onCancel: { isBulkTagSheetPresented = false },
+                onAdd: {
+                    homeContainer.addCustomTag(
+                        bulkTagDraft,
+                        toSourceIds: Array(homeViewModel.selectedSourceIds),
+                        locale: locale
+                    )
+                    bulkTagDraft = ""
+                    isBulkTagSheetPresented = false
+                }
+            )
+        }
+        .sheet(isPresented: $isBulkTargetSheetPresented) {
+            HomeBulkTargetSheet(
+                targetIds: viewModel.visibleTargetIds(),
+                selectedTargetIds: $bulkTargetIds,
+                labelForTarget: viewModel.importTargetLabel,
+                theme: theme,
+                onCancel: { isBulkTargetSheetPresented = false },
+                onApply: {
+                    Task {
+                        await viewModel.setTargetsForHomeGroups(
+                            Array(homeViewModel.selectedSourceIds),
+                            targetIds: Array(bulkTargetIds)
+                        )
+                        isBulkTargetSheetPresented = false
+                        homeViewModel.toggleSelectionMode()
+                    }
+                }
             )
         }
         .confirmationDialog(
@@ -1448,6 +1500,9 @@ struct MainView: View {
             newLocalSkillButton
             groupEditorButton
             homeUpdateButton
+            homeAgentDrawerButton
+            homeLayoutToggleButton
+            homeSelectionModeButton
             settingsButton
         }
         .padding(.leading, leadingPadding)
@@ -1485,15 +1540,41 @@ struct MainView: View {
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
                 } else {
                     ScrollView {
-                        gridSection(
-                            layout: layout,
-                            homeTagSnapshot: homeTagSnapshot,
-                            groupCards: visibleCards,
-                            isSidebarVisible: isSidebarVisible
-                        )
-                            .padding(.horizontal, 16)
-                            .padding(.top, 16)
-                            .padding(.bottom, 24)
+                        if homeViewModel.homeLayout == .listMatrix {
+                            HomeMatrixView(
+                                cards: visibleCards,
+                                agentIds: viewModel.visibleTargets.map(\.id),
+                                selectedSourceIds: homeViewModel.selectedSourceIds,
+                                collapsedGroupIds: homeViewModelCollapsedGroupIds,
+                                selectionMode: homeViewModel.isHomeBulkSelectionMode,
+                                theme: theme,
+                                accent: accent,
+                                onOpen: navigation.showDetail,
+                                onToggleSelection: homeViewModel.toggleSourceSelection,
+                                onToggleGroup: toggleMatrixGroup,
+                                onToggleTarget: { sourceId, targetId, enabled in
+                                    Task { await viewModel.setTargetEnabled(targetId, enabled: enabled, sourceId: sourceId) }
+                                }
+                            )
+                                .padding(.horizontal, 16)
+                                .padding(.top, 16)
+                                .padding(.bottom, 24)
+                        } else {
+                            gridSection(
+                                layout: layout,
+                                homeTagSnapshot: homeTagSnapshot,
+                                groupCards: visibleCards,
+                                isSidebarVisible: isSidebarVisible
+                            )
+                                .padding(.horizontal, 16)
+                                .padding(.top, 16)
+                                .padding(.bottom, 24)
+                        }
+                    }
+                    .overlay(alignment: .top) {
+                        if homeViewModel.isHomeBulkSelectionMode {
+                            homeBulkActionBar
+                        }
                     }
                 }
             }
@@ -1536,6 +1617,84 @@ struct MainView: View {
         .padding(.vertical, 10)
         .background(RoundedRectangle(cornerRadius: 10).fill(AppTheme.surface(for: theme)))
         .overlay(RoundedRectangle(cornerRadius: 10).stroke(AppTheme.cardBorder(for: theme), lineWidth: 0.5))
+    }
+
+    private var homeViewModelCollapsedGroupIds: Set<String> {
+        homeViewModel.collapsedMatrixGroupIds
+    }
+
+    private func toggleMatrixGroup(_ sourceId: String) {
+        homeViewModel.toggleMatrixGroup(sourceId)
+    }
+
+    private var homeLayoutToggleButton: some View {
+        Button {
+            homeViewModel.homeLayout = homeViewModel.homeLayout == .cards ? .listMatrix : .cards
+        } label: {
+            Image(systemName: homeViewModel.homeLayout == .cards ? "list.bullet" : "square.grid.2x2")
+        }
+        .buttonStyle(.borderless)
+        .help(t(homeViewModel.homeLayout == .cards ? "home.layout.list_matrix" : "home.layout.cards"))
+        .accessibilityLabel(t(homeViewModel.homeLayout == .cards ? "home.layout.list_matrix" : "home.layout.cards"))
+    }
+
+    private var homeAgentDrawerButton: some View {
+        Button {
+            isAgentDrawerPresented = true
+        } label: {
+            Image(systemName: "person.2")
+        }
+        .buttonStyle(.borderless)
+        .help(t("home.agent.drawer"))
+        .accessibilityLabel(t("home.agent.drawer"))
+    }
+
+    private var homeSelectionModeButton: some View {
+        Button {
+            homeViewModel.toggleSelectionMode()
+        } label: {
+            Image(systemName: homeViewModel.isHomeBulkSelectionMode ? "checkmark.circle.fill" : "checkmark.circle")
+        }
+        .buttonStyle(.borderless)
+        .help(t("home.bulk.selected", String(homeViewModel.selectedSourceIds.count)))
+        .accessibilityLabel(t("home.bulk.selected", String(homeViewModel.selectedSourceIds.count)))
+    }
+
+    private var homeBulkActionBar: some View {
+        HStack(spacing: 8) {
+            Text(t("home.bulk.selected", String(homeViewModel.selectedSourceIds.count)))
+                .font(.system(size: 12, weight: .semibold))
+            Spacer(minLength: 0)
+            Button(t("home.bulk.change_targets")) {
+                bulkTargetIds = Set(viewModel.visibleTargetIds())
+                isBulkTargetSheetPresented = true
+            }
+            .buttonStyle(.bordered)
+            Button(t("home.bulk.add_tags")) {
+                isBulkTagSheetPresented = true
+            }
+            .buttonStyle(.bordered)
+            Button(t("home.bulk.update")) {
+                Task {
+                    await viewModel.updateSelectedHomeGroups(Array(homeViewModel.selectedSourceIds))
+                    homeViewModel.toggleSelectionMode()
+                }
+            }
+            .buttonStyle(.bordered)
+            Button(t("home.bulk.uninstall")) {
+                Task {
+                    await viewModel.deleteSelectedHomeGroups(Array(homeViewModel.selectedSourceIds))
+                    homeViewModel.toggleSelectionMode()
+                }
+            }
+            .buttonStyle(.bordered)
+            Button("×") { homeViewModel.toggleSelectionMode() }
+                .buttonStyle(.borderless)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(AppTheme.surface(for: theme))
+        .overlay(alignment: .bottom) { Divider() }
     }
 
     private var groupTagEditorDismissTapArea: some View {

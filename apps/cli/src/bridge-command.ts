@@ -518,6 +518,53 @@ const bridgeCommandHandlers = {
       ...(targetStrategyOverrides ? { targetStrategyOverrides } : {}),
     }));
   },
+  "agent-effective-view": async (app, request) => {
+    const payload = expectObjectPayload(request.payload, "agent-effective-view");
+    const agentId = expectString(payload.agentId, "agentId", "agent-effective-view");
+    const scope = expectProjectScope(payload.scope);
+    const sourceIds = parseOptionalStringArray(payload.sourceIds, "agent-effective-view.sourceIds");
+    return runBridgeResult(request, () => app.getAgentEffectiveView({
+      agentId,
+      scope,
+      ...(sourceIds ? { sourceIds } : {}),
+    }));
+  },
+  "copy-agent-configuration": async (app, request) => {
+    const payload = expectObjectPayload(request.payload, "copy-agent-configuration");
+    const fromAgentId = expectString(payload.fromAgentId, "fromAgentId", "copy-agent-configuration");
+    const toAgentId = expectString(payload.toAgentId, "toAgentId", "copy-agent-configuration");
+    const scope = expectProjectScope(payload.scope);
+    const sourceIds = parseOptionalStringArray(payload.sourceIds, "copy-agent-configuration.sourceIds");
+    const conflictPolicy = payload.conflictPolicy;
+    if (conflictPolicy !== "replace-target-agent" && conflictPolicy !== "only-fill-empty") {
+      throw new Error("Field 'conflictPolicy' must be 'replace-target-agent' or 'only-fill-empty'.");
+    }
+    return runBridgeResult(request, () => app.copyAgentConfiguration({
+      fromAgentId,
+      toAgentId,
+      scope,
+      conflictPolicy,
+      ...(sourceIds ? { sourceIds } : {}),
+    }));
+  },
+  "bulk-source-operation": async (app, request) => {
+    const payload = expectObjectPayload(request.payload, "bulk-source-operation");
+    const operation = payload.operation;
+    if (operation !== "set-targets" && operation !== "add-tags" && operation !== "update" && operation !== "uninstall") {
+      throw new Error("Field 'operation' must be 'set-targets', 'add-tags', 'update', or 'uninstall'.");
+    }
+    const sourceIds = parseRequiredStringArray(payload.sourceIds, "bulk-source-operation.sourceIds");
+    const targetIds = parseOptionalStringArray(payload.targetIds, "bulk-source-operation.targetIds");
+    const tagIds = parseOptionalStringArray(payload.tagIds, "bulk-source-operation.tagIds");
+    const scope = payload.scope === undefined ? undefined : expectProjectScope(payload.scope);
+    return runBridgeMutationWithWorkspace(app, request, () => app.bulkSourceOperation({
+      operation,
+      sourceIds,
+      ...(targetIds ? { targetIds } : {}),
+      ...(tagIds ? { tagIds } : {}),
+      ...(scope ? { scope } : {}),
+    }));
+  },
 } satisfies BridgeCommandHandlerMap;
 
 async function runBridgeResult<T>(

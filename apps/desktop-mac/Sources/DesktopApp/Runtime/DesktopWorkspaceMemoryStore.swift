@@ -9,6 +9,29 @@ private final class DesktopFileMigrationState {
     var verified = false
 }
 
+private final class DesktopUnknownTopLevelSnapshot {
+    var values: [String: Any] = [:]
+}
+
+enum HomeLayoutMode: String, Codable, Sendable {
+    case cards
+    case listMatrix
+}
+
+struct DesktopViewPreferences: Codable, Equatable, Sendable {
+    var homeLayout: HomeLayoutMode
+    var lastAgentViewId: String?
+    var collapsedMatrixGroupIds: [String]
+    var isHomeBulkSelectionMode: Bool
+
+    static let `default` = DesktopViewPreferences(
+        homeLayout: .cards,
+        lastAgentViewId: nil,
+        collapsedMatrixGroupIds: [],
+        isHomeBulkSelectionMode: false
+    )
+}
+
 private struct DesktopWorkspaceFile: Codable {
     static let currentSchemaVersion = 2
     var schemaVersion: Int = Self.currentSchemaVersion
@@ -18,11 +41,12 @@ private struct DesktopWorkspaceFile: Codable {
     var privateNotesByKey: [String: PrivateNote] = [:]
     var externalCandidateDispositions: [String: ExternalCandidateDisposition] = [:]
     var sharedRootPresentations: [String: SharedRootPresentation] = [:]
+    var viewPreferences: DesktopViewPreferences? = nil
     private var unknownFields: [String: AnyCodable] = [:]
 
     private enum CodingKeys: String, CodingKey, CaseIterable {
         case schemaVersion, migrationGeneration, agentDisplayVisibility, groupTags, privateNotesByKey
-        case externalCandidateDispositions, sharedRootPresentations
+        case externalCandidateDispositions, sharedRootPresentations, viewPreferences
     }
 
     init(
@@ -33,6 +57,7 @@ private struct DesktopWorkspaceFile: Codable {
         privateNotesByKey: [String: PrivateNote] = [:],
         externalCandidateDispositions: [String: ExternalCandidateDisposition] = [:],
         sharedRootPresentations: [String: SharedRootPresentation] = [:],
+        viewPreferences: DesktopViewPreferences? = nil,
         unknownFields: [String: AnyCodable] = [:]
     ) {
         self.schemaVersion = schemaVersion
@@ -42,6 +67,7 @@ private struct DesktopWorkspaceFile: Codable {
         self.privateNotesByKey = privateNotesByKey
         self.externalCandidateDispositions = externalCandidateDispositions
         self.sharedRootPresentations = sharedRootPresentations
+        self.viewPreferences = viewPreferences
         self.unknownFields = unknownFields
     }
 
@@ -54,6 +80,7 @@ private struct DesktopWorkspaceFile: Codable {
         privateNotesByKey = try container.decodeIfPresent([String: PrivateNote].self, forKey: .privateNotesByKey) ?? [:]
         externalCandidateDispositions = try container.decodeIfPresent([String: ExternalCandidateDisposition].self, forKey: .externalCandidateDispositions) ?? [:]
         sharedRootPresentations = try container.decodeIfPresent([String: SharedRootPresentation].self, forKey: .sharedRootPresentations) ?? [:]
+        viewPreferences = try container.decodeIfPresent(DesktopViewPreferences.self, forKey: .viewPreferences)
         let all = try decoder.container(keyedBy: DynamicCodingKey.self)
         var unknown: [String: AnyCodable] = [:]
         for key in all.allKeys where CodingKeys(rawValue: key.stringValue) == nil {
@@ -71,6 +98,9 @@ private struct DesktopWorkspaceFile: Codable {
         try container.encode(privateNotesByKey, forKey: DynamicCodingKey(CodingKeys.privateNotesByKey.rawValue))
         try container.encode(externalCandidateDispositions, forKey: DynamicCodingKey(CodingKeys.externalCandidateDispositions.rawValue))
         try container.encode(sharedRootPresentations, forKey: DynamicCodingKey(CodingKeys.sharedRootPresentations.rawValue))
+        if let viewPreferences {
+            try container.encode(viewPreferences, forKey: DynamicCodingKey(CodingKeys.viewPreferences.rawValue))
+        }
         for (key, value) in unknownFields where CodingKeys(rawValue: key) == nil {
             try container.encode(value, forKey: DynamicCodingKey(key))
         }
@@ -138,6 +168,7 @@ struct DesktopWorkspaceMemoryStore {
     private let legacyDomainReader: (String) -> [String: Any]?
     private let tagCollectionSnapshot = DesktopTagCollectionSnapshot()
     private let fileMigrationState = DesktopFileMigrationState()
+    private let unknownTopLevelSnapshot = DesktopUnknownTopLevelSnapshot()
     private let encoder = JSONEncoder()
     private let decoder = JSONDecoder()
 
@@ -329,6 +360,24 @@ struct DesktopWorkspaceMemoryStore {
         } != nil
     }
 
+    func loadViewPreferences() -> DesktopViewPreferences {
+        readDesktopFile()?.viewPreferences ?? .default
+    }
+
+    func saveViewPreferences(_ preferences: DesktopViewPreferences) {
+        _ = updateDesktopFile { file in
+            var next = file
+            next.viewPreferences = DesktopViewPreferences(
+                homeLayout: preferences.homeLayout,
+                lastAgentViewId: preferences.lastAgentViewId,
+                collapsedMatrixGroupIds: Array(Set(preferences.collapsedMatrixGroupIds)).sorted(),
+                // Selection mode is transient and must start inactive after relaunch.
+                isHomeBulkSelectionMode: false
+            )
+            return next
+        }
+    }
+
     /// Creates `desktop.json` from read-only UserDefaults snapshots.
     /// A malformed new file is backed up and left in place, so this path cannot replace it with empty state.
     func ensureMigratedFromLegacyDomains() {
@@ -366,6 +415,7 @@ struct DesktopWorkspaceMemoryStore {
            file.schemaVersion == DesktopWorkspaceFile.currentSchemaVersion,
            file.migrationGeneration.hasPrefix("mg_"),
            file.groupTags.schemaVersion <= GroupTagCollection.currentSchemaVersion {
+            captureUnknownTopLevelFields(from: data)
             return file
         }
         if var legacy = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
@@ -375,6 +425,7 @@ struct DesktopWorkspaceMemoryStore {
             if let migratedData = try? JSONSerialization.data(withJSONObject: legacy),
                let migrated = try? decoder.decode(DesktopWorkspaceFile.self, from: migratedData),
                migrated.migrationGeneration.hasPrefix("mg_") {
+                captureUnknownTopLevelFields(from: migratedData)
                 try? migratedData.write(to: fileURL, options: .atomic)
                 return migrated
             }
@@ -388,7 +439,7 @@ struct DesktopWorkspaceMemoryStore {
         do {
             try FileManager.default.createDirectory(at: stateRootURL, withIntermediateDirectories: true)
             try withDesktopFileLock(stateRootURL: stateRootURL) {
-                try encoder.encode(file).write(to: desktopFileURL(for: stateRootURL), options: .atomic)
+                try encodeDesktopFilePreservingUnknownFields(file).write(to: desktopFileURL(for: stateRootURL), options: .atomic)
             }
         } catch {
             assertionFailure("DesktopWorkspaceMemoryStore failed to write desktop.json: \(error)")
@@ -402,7 +453,7 @@ struct DesktopWorkspaceMemoryStore {
             return try withDesktopFileLock(stateRootURL: stateRootURL) {
                 guard let current = readDesktopFile() else { return nil }
                 let updated = update(current)
-                try encoder.encode(updated).write(to: desktopFileURL(for: stateRootURL), options: .atomic)
+                try encodeDesktopFilePreservingUnknownFields(updated).write(to: desktopFileURL(for: stateRootURL), options: .atomic)
                 return updated
             }
         } catch {
@@ -420,6 +471,23 @@ struct DesktopWorkspaceMemoryStore {
 
     private func desktopFileURL(for stateRootURL: URL) -> URL {
         stateRootURL.appendingPathComponent("desktop.json", isDirectory: false)
+    }
+
+    private func captureUnknownTopLevelFields(from data: Data) {
+        guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
+        let known = Set(["schemaVersion", "migrationGeneration", "agentDisplayVisibility", "groupTags", "privateNotesByKey", "externalCandidateDispositions", "sharedRootPresentations", "viewPreferences"])
+        unknownTopLevelSnapshot.values = object.filter { !known.contains($0.key) }
+    }
+
+    private func encodeDesktopFilePreservingUnknownFields(_ file: DesktopWorkspaceFile) throws -> Data {
+        let encoded = try encoder.encode(file)
+        guard var object = try JSONSerialization.jsonObject(with: encoded) as? [String: Any] else {
+            return encoded
+        }
+        for (key, value) in unknownTopLevelSnapshot.values where object[key] == nil {
+            object[key] = value
+        }
+        return try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
     }
 
     private func withDesktopFileLock<T>(stateRootURL: URL, _ body: () throws -> T) throws -> T {

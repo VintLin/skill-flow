@@ -15,6 +15,9 @@ protocol DesktopSourceMutationCommanding: DesktopSourceApplying {
     func checkUpdates(sourceIds: [String]?, projectIds: [String]?, forceScan: Bool) async throws -> BridgeResponse
     func updateSources(_ sourceIds: [String]?, onProgress: UpdateProgressHandler?) async throws -> BridgeResponse
     func renameSource(sourceId: String, displayName: String) async throws -> BridgeResponse
+    func getAgentEffectiveView(agentId: String, scope: ProjectScopeSelection, sourceIds: [String]?) async throws -> BridgeResponse
+    func copyAgentConfiguration(fromAgentId: String, toAgentId: String, scope: ProjectScopeSelection, sourceIds: [String]?, conflictPolicy: String) async throws -> BridgeResponse
+    func bulkSourceOperation(operation: String, sourceIds: [String], targetIds: [String]?, tagIds: [String]?, scope: ProjectScopeSelection?) async throws -> BridgeResponse
 }
 
 protocol DesktopSourceApplying: Sendable {
@@ -79,6 +82,9 @@ extension DesktopSourceMutationCommanding {
     func checkUpdates(sourceIds: [String]?, projectIds: [String]?, forceScan: Bool) async throws -> BridgeResponse { throw BridgeClientError.invalidResponse }
     func updateSources(_ sourceIds: [String]?, onProgress: UpdateProgressHandler?) async throws -> BridgeResponse { throw BridgeClientError.invalidResponse }
     func renameSource(sourceId: String, displayName: String) async throws -> BridgeResponse { throw BridgeClientError.invalidResponse }
+    func getAgentEffectiveView(agentId: String, scope: ProjectScopeSelection, sourceIds: [String]?) async throws -> BridgeResponse { throw BridgeClientError.invalidResponse }
+    func copyAgentConfiguration(fromAgentId: String, toAgentId: String, scope: ProjectScopeSelection, sourceIds: [String]?, conflictPolicy: String) async throws -> BridgeResponse { throw BridgeClientError.invalidResponse }
+    func bulkSourceOperation(operation: String, sourceIds: [String], targetIds: [String]?, tagIds: [String]?, scope: ProjectScopeSelection?) async throws -> BridgeResponse { throw BridgeClientError.invalidResponse }
 }
 
 extension DesktopSourceApplying {

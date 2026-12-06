@@ -568,6 +568,53 @@ final class BridgeClient: @unchecked Sendable {
         }
     }
 
+    func getAgentEffectiveView(agentId: String, scope: ProjectScopeSelection, sourceIds: [String]? = nil) async throws -> BridgeResponse {
+        var payload: [String: AnyCodable] = [
+            "agentId": AnyCodable(agentId),
+            "scope": AnyCodable(scope.bridgePayload),
+        ]
+        if let sourceIds { payload["sourceIds"] = AnyCodable(sourceIds) }
+        return try await send(command: .agentEffectiveView, payload: payload)
+    }
+
+    func copyAgentConfiguration(
+        fromAgentId: String,
+        toAgentId: String,
+        scope: ProjectScopeSelection,
+        sourceIds: [String]? = nil,
+        conflictPolicy: String = "only-fill-empty"
+    ) async throws -> BridgeResponse {
+        try await mutationCoordinator.runMutation {
+            var payload: [String: AnyCodable] = [
+                "fromAgentId": AnyCodable(fromAgentId),
+                "toAgentId": AnyCodable(toAgentId),
+                "scope": AnyCodable(scope.bridgePayload),
+                "conflictPolicy": AnyCodable(conflictPolicy),
+            ]
+            if let sourceIds { payload["sourceIds"] = AnyCodable(sourceIds) }
+            return try await self.send(command: .copyAgentConfiguration, payload: payload)
+        }
+    }
+
+    func bulkSourceOperation(
+        operation: String,
+        sourceIds: [String],
+        targetIds: [String]? = nil,
+        tagIds: [String]? = nil,
+        scope: ProjectScopeSelection? = nil
+    ) async throws -> BridgeResponse {
+        try await mutationCoordinator.runMutation {
+            var payload: [String: AnyCodable] = [
+                "operation": AnyCodable(operation),
+                "sourceIds": AnyCodable(sourceIds),
+            ]
+            if let targetIds { payload["targetIds"] = AnyCodable(targetIds) }
+            if let tagIds { payload["tagIds"] = AnyCodable(tagIds) }
+            if let scope { payload["scope"] = AnyCodable(scope.bridgePayload) }
+            return try await self.send(command: .bulkSourceOperation, payload: payload)
+        }
+    }
+
     func saveSettings(customTargets: [[String: String]], agentDisplayOrder: [String]) async throws -> BridgeResponse {
         try await mutationCoordinator.runMutation {
             try await self.send(

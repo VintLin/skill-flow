@@ -41,6 +41,9 @@
     "set-project-skill-override",
     "save-skill-document",
     "create-local-skill",
-    "save-settings"
+    "save-settings",
+    "agent-effective-view",
+    "copy-agent-configuration",
+    "bulk-source-operation"
   ]
 }

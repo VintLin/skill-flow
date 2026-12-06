@@ -1538,6 +1538,38 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
         await groupOperations.enqueueBulkUpdate(sourceIds: sourceIds)
     }
 
+    func updateSelectedHomeGroups(_ sourceIds: [String]) async {
+        let normalized = sourceIds.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        guard !normalized.isEmpty else { return }
+        _ = try? await sourceManagement.checkUpdates(sourceIds: normalized)
+        await groupOperations.enqueueBulkUpdate(sourceIds: normalized)
+    }
+
+    func setTargetsForHomeGroups(_ sourceIds: [String], targetIds: [String]) async {
+        guard !sourceIds.isEmpty else { return }
+        do {
+            let response = try await bridgeClient.bulkSourceOperation(
+                operation: "set-targets",
+                sourceIds: sourceIds,
+                targetIds: targetIds,
+                scope: currentProjectScope()
+            )
+            if response.ok {
+                await synchronizeState(refreshDoctor: false)
+            } else {
+                showBridgeCommandFailure(response)
+            }
+        } catch {
+            showOperationFailureToast(fallbackKey: "toast.save.failed", fallbackArgument: error.localizedDescription, error: error)
+        }
+    }
+
+    func deleteSelectedHomeGroups(_ sourceIds: [String]) async {
+        for sourceId in sourceIds where !Self.isCollectionSourceKind(sourceManagement.summary(for: sourceId)?.sourceKind ?? "") {
+            await deleteSource(sourceId: sourceId)
+        }
+    }
+
     func updateCurrentGroup() async {
         await updateSource(selectedSourceId ?? "")
     }
@@ -1956,6 +1988,8 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
         }
 
         let didInitializeProjectDrafts = groupConfiguration.ensureProjectScopeInitializedIfNeeded(for: normalizedScope)
+        routeState?.view.selectedHomeSourceIds.removeAll()
+        routeState?.view.isHomeBulkSelectionMode = false
         cachedSelectedProjectScope = normalizedScope
         routeState?.settings.selectedProjectScope = normalizedScope
         persistProjectScopeSettingsIfNeeded()

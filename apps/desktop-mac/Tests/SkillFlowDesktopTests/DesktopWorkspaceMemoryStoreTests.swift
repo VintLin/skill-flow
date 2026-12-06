@@ -85,6 +85,40 @@ final class DesktopWorkspaceMemoryStoreTests: XCTestCase {
         try? FileManager.default.removeItem(at: root)
     }
 
+    func testStateRootStorePersistsViewPreferencesAndKeepsUnknownTopLevelFields() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent(uniqueName("desktop-view-preferences-root"), isDirectory: true)
+        let suite = UserDefaults(suiteName: uniqueName("desktop-view-preferences-suite"))!
+        let store = DesktopWorkspaceMemoryStore(
+            stateRootURL: root,
+            suiteUserDefaults: suite,
+            legacyDomainNames: []
+        )
+        store.ensureMigratedFromLegacyDomains()
+
+        let fileURL = root.appendingPathComponent("desktop.json")
+        var file = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(contentsOf: fileURL)) as? [String: Any])
+        file["parallelSpec07"] = ["retained": true]
+        try JSONSerialization.data(withJSONObject: file).write(to: fileURL, options: .atomic)
+
+        XCTAssertEqual(store.loadViewPreferences(), .default)
+        store.saveViewPreferences(
+            DesktopViewPreferences(
+                homeLayout: .listMatrix,
+                lastAgentViewId: "codex",
+                collapsedMatrixGroupIds: ["source:alpha"],
+                isHomeBulkSelectionMode: true
+            )
+        )
+
+        let saved = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(contentsOf: fileURL)) as? [String: Any])
+        XCTAssertEqual((saved["parallelSpec07"] as? [String: Bool])?["retained"], true)
+        XCTAssertEqual(store.loadViewPreferences().homeLayout, .listMatrix)
+        XCTAssertEqual(store.loadViewPreferences().collapsedMatrixGroupIds, ["source:alpha"])
+        XCTAssertFalse(store.loadViewPreferences().isHomeBulkSelectionMode)
+        try? FileManager.default.removeItem(at: root)
+    }
+
     func testEmptySuiteMigratesVisibilityAndTagsFromRichLegacyDomain() throws {
         let suiteName = uniqueName("migrate-rich")
         let suite = UserDefaults(suiteName: suiteName)!

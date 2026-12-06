@@ -339,6 +339,12 @@ final class HomeScreenContainer {
         return result
     }
 
+    func addCustomTag(_ title: String, toSourceIds sourceIds: [String], locale: Locale) {
+        for sourceId in sourceIds {
+            _ = addCustomTag(title, accent: nil, toSourceId: sourceId, locale: locale)
+        }
+    }
+
     func removeCustomTag(_ tagID: String, fromSourceId sourceId: String, locale: Locale) {
         let result = groupTagController.removeCustomTag(tagID, fromSourceId: sourceId, locale: locale)
         if let message = result.toastMessage(locale: locale) {

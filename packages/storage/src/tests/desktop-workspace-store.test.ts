@@ -60,6 +60,11 @@ describe("DesktopWorkspaceStore", () => {
         orderingMode: "defaultCount",
       },
       privateNotesByKey: {},
+      viewPreferences: {
+        homeLayout: "cards",
+        collapsedMatrixGroupIds: [],
+        isHomeBulkSelectionMode: false,
+      },
     });
     expect(file.migrationGeneration).toMatch(/^mg_/);
     expect(JSON.parse(await fs.readFile(store.filePath, "utf8"))).toEqual(file);
@@ -188,5 +193,29 @@ describe("DesktopWorkspaceStore", () => {
     const raw = JSON.parse(await fs.readFile(store.filePath, "utf8")) as Record<string, unknown>;
     expect(raw.futureSpec06).toEqual({ viewPreferences: { mode: "list" } });
     expect(raw.externalCandidateDispositions).toMatchObject({ "candidate:test": { disposition: "ignored" } });
+  });
+
+  test("persists view preferences and preserves unknown top-level fields", async () => {
+    const store = new DesktopWorkspaceStore(stateRoot);
+    await store.ensureMigrated([]);
+    const current = JSON.parse(await fs.readFile(store.filePath, "utf8")) as Record<string, unknown>;
+    current.parallelSpec07 = { retained: true };
+    await fs.writeFile(store.filePath, JSON.stringify(current), "utf8");
+
+    await store.updateViewPreferences({
+      homeLayout: "listMatrix",
+      lastAgentViewId: "codex",
+      collapsedMatrixGroupIds: ["source:alpha"],
+      isHomeBulkSelectionMode: true,
+    });
+
+    const persisted = JSON.parse(await fs.readFile(store.filePath, "utf8")) as Record<string, any>;
+    expect(persisted.parallelSpec07).toEqual({ retained: true });
+    expect(persisted.viewPreferences).toEqual({
+      homeLayout: "listMatrix",
+      lastAgentViewId: "codex",
+      collapsedMatrixGroupIds: ["source:alpha"],
+      isHomeBulkSelectionMode: true,
+    });
   });
 });

@@ -652,3 +652,13 @@
 "group.update.status.changed-here" = "本地已修改";
 "group.update.status.upstream-removed" = "上游已移除";
 "group.update.status.check-failed" = "检查失败";
+"home.layout.cards" = "卡片";
+"home.layout.list_matrix" = "列表矩阵";
+"home.bulk.selected" = "已选择 %@ 项";
+"home.bulk.change_targets" = "修改目标";
+"home.bulk.add_tags" = "添加标签";
+"home.bulk.update" = "更新";
+"home.bulk.uninstall" = "卸载";
+"home.agent.drawer" = "Agent 视角";
+"home.agent.estimated_tokens" = "预估 Token";
+"home.agent.tokens_unavailable" = "无法估算";

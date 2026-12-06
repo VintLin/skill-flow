@@ -61,6 +61,9 @@ describe("bridge protocol", () => {
       "save-skill-document",
       "create-local-skill",
       "save-settings",
+      "agent-effective-view",
+      "copy-agent-configuration",
+      "bulk-source-operation",
     ]);
 
     for (const command of BRIDGE_COMMAND_NAMES) {

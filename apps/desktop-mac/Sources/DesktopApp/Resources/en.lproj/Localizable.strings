@@ -654,3 +654,13 @@
 "group.update.status.changed-here" = "Changed here";
 "group.update.status.upstream-removed" = "Upstream removed";
 "group.update.status.check-failed" = "Check failed";
+"home.layout.cards" = "Cards";
+"home.layout.list_matrix" = "List matrix";
+"home.bulk.selected" = "%@ selected";
+"home.bulk.change_targets" = "Change targets";
+"home.bulk.add_tags" = "Add tags";
+"home.bulk.update" = "Update";
+"home.bulk.uninstall" = "Uninstall";
+"home.agent.drawer" = "Agent view";
+"home.agent.estimated_tokens" = "Estimated tokens";
+"home.agent.tokens_unavailable" = "Unable to estimate";

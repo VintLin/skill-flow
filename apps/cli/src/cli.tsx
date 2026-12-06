@@ -639,6 +639,64 @@ program
   });
 
 program
+  .command("agent-effective-view")
+  .argument("<agentId>", "Deployment target id")
+  .option("--project <projectId>", "Use a project scope")
+  .option("--source <sourceId>", "Limit the view to a source group", collectOption, [])
+  .option("--json", "Print the projection as JSON")
+  .action(async (agentId: string, options: { project?: string; source?: string[]; json?: boolean }) => {
+    const result = await app.getAgentEffectiveView({
+      agentId,
+      scope: options.project ? { kind: "project", projectId: options.project } : { kind: "global" },
+      ...(options.source?.length ? { sourceIds: options.source } : {}),
+    });
+    if (!result.ok) {
+      printErrors(result.errors);
+      process.exitCode = 1;
+      return;
+    }
+    if (options.json) {
+      console.log(JSON.stringify(result.data, null, 2));
+      return;
+    }
+    console.log(`${result.data.label}: ${result.data.enabledGroupIds.length} group(s), ${result.data.skills.length} skill(s)`);
+    console.log(`Tokens: ${result.data.incompleteTokenEstimate ? "unavailable" : result.data.estimatedTokenCount ?? 0}`);
+    for (const skill of result.data.skills) console.log(`  ${skill.groupTitle} / ${skill.skillTitle}`);
+  });
+
+program
+  .command("copy-agent-configuration")
+  .argument("<fromAgentId>", "Source deployment target id")
+  .argument("<toAgentId>", "Target deployment target id")
+  .option("--project <projectId>", "Use a project scope")
+  .option("--source <sourceId>", "Limit the copy to a source group", collectOption, [])
+  .option("--replace", "Replace target agent bindings instead of filling empty groups")
+  .option("--json", "Print the result as JSON")
+  .action(async (
+    fromAgentId: string,
+    toAgentId: string,
+    options: { project?: string; source?: string[]; replace?: boolean; json?: boolean },
+  ) => {
+    const result = await app.copyAgentConfiguration({
+      fromAgentId,
+      toAgentId,
+      scope: options.project ? { kind: "project", projectId: options.project } : { kind: "global" },
+      conflictPolicy: options.replace ? "replace-target-agent" : "only-fill-empty",
+      ...(options.source?.length ? { sourceIds: options.source } : {}),
+    });
+    if (!result.ok) {
+      printErrors(result.errors);
+      process.exitCode = 1;
+      return;
+    }
+    if (options.json) {
+      console.log(JSON.stringify(result.data, null, 2));
+      return;
+    }
+    console.log(`Changed: ${result.data.changedSourceIds.length}; skipped: ${result.data.skippedSourceIds.length}; conflicts: ${result.data.conflicts.length}`);
+  });
+
+program
   .command("remove")
   .argument("<sourceIds...>", "Skills group ids to unregister")
   .action(async (sourceIds: string[]) => {

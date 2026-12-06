@@ -159,6 +159,57 @@ export type ProjectScope =
   | { kind: "global" }
   | { kind: "project"; projectId: string };
 
+export type AgentEffectiveSkill = {
+  sourceId: SourceId;
+  leafId: SkillLeafId;
+  groupTitle: string;
+  skillTitle: string;
+  estimatedTokens?: number;
+};
+
+export type AgentEffectiveView = {
+  agentId: DeploymentTargetId;
+  label: string;
+  scope: ProjectScope;
+  enabledGroupIds: SourceId[];
+  skills: AgentEffectiveSkill[];
+  estimatedTokenCount?: number;
+  incompleteTokenEstimate: boolean;
+};
+
+export type CopyAgentConfigurationInput = {
+  fromAgentId: DeploymentTargetId;
+  toAgentId: DeploymentTargetId;
+  scope: ProjectScope;
+  sourceIds?: SourceId[];
+  conflictPolicy: "replace-target-agent" | "only-fill-empty";
+};
+
+export type CopyAgentConfigurationResult = {
+  scope: ProjectScope;
+  affectedSourceIds: SourceId[];
+  changedSourceIds: SourceId[];
+  skippedSourceIds: SourceId[];
+  conflicts: Array<{ sourceId: SourceId; reason: string }>;
+};
+
+export type BulkSourceOperation = {
+  sourceIds: SourceId[];
+  operation: "set-targets" | "add-tags" | "update" | "uninstall";
+  targetIds?: DeploymentTargetId[];
+  tagIds?: string[];
+  scope?: ProjectScope;
+};
+
+export type BulkSourceOperationResult = {
+  operation: BulkSourceOperation["operation"];
+  results: Array<{
+    sourceId: SourceId;
+    status: "changed" | "skipped" | "failed";
+    message?: string;
+  }>;
+};
+
 export type ProjectGitRepositoryKind =
   | "none"
   | "repository"

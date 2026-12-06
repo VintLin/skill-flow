@@ -39,6 +39,13 @@ export type SharedRootPresentation = {
   showInheritanceHint: boolean;
 };
 
+export type DesktopViewPreferences = {
+  homeLayout: "cards" | "listMatrix";
+  lastAgentViewId?: string;
+  collapsedMatrixGroupIds: string[];
+  isHomeBulkSelectionMode: boolean;
+};
+
 export type DesktopWorkspaceFile = {
   schemaVersion: typeof DESKTOP_WORKSPACE_SCHEMA_VERSION;
   migrationGeneration: string;
@@ -47,6 +54,7 @@ export type DesktopWorkspaceFile = {
   privateNotesByKey: Record<string, PrivateNote>;
   externalCandidateDispositions?: Record<string, ExternalCandidateDisposition>;
   sharedRootPresentations?: Record<string, SharedRootPresentation>;
+  viewPreferences?: DesktopViewPreferences;
 };
 
 export type DesktopWorkspaceLegacyAgentPreference = {
@@ -166,6 +174,23 @@ export class DesktopWorkspaceStore {
     }));
   }
 
+  async updateViewPreferences(
+    changes: Partial<DesktopViewPreferences>,
+  ): Promise<DesktopWorkspaceFile> {
+    return this.update((current) => {
+      const preferences = normalizeViewPreferences(current.viewPreferences);
+      return {
+        ...current,
+        viewPreferences: normalizeViewPreferences({
+          ...preferences,
+          ...changes,
+          // Selection mode is transient and must never be restored as active on launch.
+          isHomeBulkSelectionMode: changes.isHomeBulkSelectionMode ?? false,
+        }),
+      };
+    });
+  }
+
   /**
    * Creates the canonical file from read-only UserDefaults snapshots.
    * Existing valid desktop.json always wins and is returned unchanged.
@@ -253,6 +278,11 @@ function createEmptyDesktopWorkspaceFile(): DesktopWorkspaceFile {
       orderingMode: "defaultCount",
     },
     privateNotesByKey: {},
+    viewPreferences: {
+      homeLayout: "cards",
+      collapsedMatrixGroupIds: [],
+      isHomeBulkSelectionMode: false,
+    },
   };
 }
 
@@ -261,6 +291,7 @@ function migrateDesktopWorkspaceFile(value: Record<string, any>): DesktopWorkspa
     ...value,
     schemaVersion: DESKTOP_WORKSPACE_SCHEMA_VERSION,
     privateNotesByKey: isRecord(value.privateNotesByKey) ? value.privateNotesByKey : {},
+    viewPreferences: normalizeViewPreferences(value.viewPreferences),
   } as DesktopWorkspaceFile;
 }
 
@@ -381,6 +412,45 @@ function validateDesktopWorkspaceFile(
         invalid(filePath, "shared root acknowledgedAt must be a string");
       }
     }
+  }
+  if (value.viewPreferences !== undefined) {
+    validateViewPreferences(value.viewPreferences, filePath);
+  }
+}
+
+function normalizeViewPreferences(value: unknown): DesktopViewPreferences {
+  if (!isRecord(value)) {
+    return {
+      homeLayout: "cards",
+      collapsedMatrixGroupIds: [],
+      isHomeBulkSelectionMode: false,
+    };
+  }
+  return {
+    homeLayout: value.homeLayout === "listMatrix" ? "listMatrix" : "cards",
+    ...(typeof value.lastAgentViewId === "string" && value.lastAgentViewId.length > 0
+      ? { lastAgentViewId: value.lastAgentViewId }
+      : {}),
+    collapsedMatrixGroupIds: Array.isArray(value.collapsedMatrixGroupIds)
+      ? value.collapsedMatrixGroupIds.filter((id): id is string => typeof id === "string")
+      : [],
+    isHomeBulkSelectionMode: value.isHomeBulkSelectionMode === true,
+  };
+}
+
+function validateViewPreferences(value: unknown, filePath: string): asserts value is DesktopViewPreferences {
+  if (!isRecord(value)) invalid(filePath, "viewPreferences must be an object");
+  if (value.homeLayout !== "cards" && value.homeLayout !== "listMatrix") {
+    invalid(filePath, "viewPreferences.homeLayout is unsupported");
+  }
+  if (value.lastAgentViewId !== undefined && typeof value.lastAgentViewId !== "string") {
+    invalid(filePath, "viewPreferences.lastAgentViewId must be a string");
+  }
+  if (!Array.isArray(value.collapsedMatrixGroupIds) || !value.collapsedMatrixGroupIds.every((id) => typeof id === "string")) {
+    invalid(filePath, "viewPreferences.collapsedMatrixGroupIds must be an array of strings");
+  }
+  if (typeof value.isHomeBulkSelectionMode !== "boolean") {
+    invalid(filePath, "viewPreferences.isHomeBulkSelectionMode must be a boolean");
   }
 }
 

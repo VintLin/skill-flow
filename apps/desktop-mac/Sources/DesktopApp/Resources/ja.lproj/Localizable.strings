@@ -652,3 +652,13 @@
 "group.update.status.changed-here" = "ここで変更済み";
 "group.update.status.upstream-removed" = "上流で削除済み";
 "group.update.status.check-failed" = "チェックに失敗";
+"home.layout.cards" = "カード";
+"home.layout.list_matrix" = "リストマトリックス";
+"home.bulk.selected" = "%@ 件を選択";
+"home.bulk.change_targets" = "対象を変更";
+"home.bulk.add_tags" = "タグを追加";
+"home.bulk.update" = "更新";
+"home.bulk.uninstall" = "アンインストール";
+"home.agent.drawer" = "Agent ビュー";
+"home.agent.estimated_tokens" = "推定 Token";
+"home.agent.tokens_unavailable" = "推定できません";

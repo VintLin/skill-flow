@@ -42,6 +42,9 @@ export const BRIDGE_COMMAND_NAMES = [
   "save-skill-document",
   "create-local-skill",
   "save-settings",
+  "agent-effective-view",
+  "copy-agent-configuration",
+  "bulk-source-operation",
 ] as const;
 
 const BRIDGE_COMMAND_NAME_SET = new Set<string>(BRIDGE_COMMAND_NAMES);

@@ -7,4 +7,9 @@ struct ViewState {
     var selectedHomeStatusFilterId: String = "all"
     var selectedHomeSourceTypeFilterId: String = "all"
     var expandedHomeSidebarSectionIds: Set<String> = []
+    var homeLayout: HomeLayoutMode = .cards
+    var lastAgentViewId: String?
+    var collapsedMatrixGroupIds: Set<String> = []
+    var isHomeBulkSelectionMode = false
+    var selectedHomeSourceIds: Set<String> = []
 }
