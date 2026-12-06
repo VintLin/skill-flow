@@ -606,3 +606,17 @@
 "security.scan.warning_count" = "%@ warnings";
 "security.scan.note_count" = "%@ notes";
 "security.scan.finding" = "%@: %@";
+"detail.document.edit" = "Edit";
+"detail.document.save" = "Save";
+"detail.document.discard" = "Discard";
+"detail.document.saved" = "Saved and synchronized";
+"detail.skill.create_title" = "New local skill";
+"detail.skill.name" = "Name";
+"detail.skill.description" = "Description";
+"detail.skill.targets" = "Initial agents";
+"detail.skill.create" = "Create skill";
+"detail.skill.created" = "Local skill created";
+"detail.skill.create_failed" = "Skill creation failed: %@";
+"detail.note.title" = "Private note";
+"detail.note.private" = "Stored in this desktop workspace";
+"detail.note.save" = "Save note";

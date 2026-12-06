@@ -67,6 +67,24 @@ final class DesktopWorkspaceMemoryStoreTests: XCTestCase {
         try? FileManager.default.removeItem(at: root)
     }
 
+    func testStateRootStorePersistsAndDeletesPrivateNotesUnderWorkspaceLock() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent(uniqueName("desktop-notes-root"), isDirectory: true)
+        let suite = UserDefaults(suiteName: uniqueName("desktop-notes-suite"))!
+        let store = DesktopWorkspaceMemoryStore(
+            stateRootURL: root,
+            suiteUserDefaults: suite,
+            legacyDomainNames: []
+        )
+        store.ensureMigratedFromLegacyDomains()
+
+        XCTAssertTrue(store.savePrivateNote("Remember the local review", for: "source:review"))
+        XCTAssertEqual(store.privateNote(for: "source:review")?.text, "Remember the local review")
+        XCTAssertTrue(store.savePrivateNote("", for: "source:review"))
+        XCTAssertNil(store.privateNote(for: "source:review"))
+        try? FileManager.default.removeItem(at: root)
+    }
+
     func testEmptySuiteMigratesVisibilityAndTagsFromRichLegacyDomain() throws {
         let suiteName = uniqueName("migrate-rich")
         let suite = UserDefaults(suiteName: suiteName)!

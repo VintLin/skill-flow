@@ -1312,6 +1312,48 @@ export type SourceLockRecord = {
   };
 };
 
+export type SkillDocumentRef = {
+  sourceId: SourceId;
+  leafId: SkillLeafId;
+  relativePath: RepoPath;
+  openedContentHash: string;
+};
+
+export type SaveSkillDocumentInput = SkillDocumentRef & {
+  content: string;
+};
+
+export type SaveSkillDocumentResult = SkillDocumentRef & {
+  previousContentHash: string;
+  contentHash: string;
+  revision: SourceRevision;
+  reconciledProjections: Array<{
+    target: DeploymentTargetId;
+    strategy: DeploymentStrategy;
+    targetPath: string;
+    status: "updated" | "unchanged" | "blocked";
+  }>;
+};
+
+export type CreateLocalSkillInput = {
+  name: string;
+  description: string;
+  enabledTargets: DeploymentTargetId[];
+  path?: string;
+};
+
+export type CreateLocalSkillResult = {
+  sourceId: SourceId;
+  skillId: SkillLeafId;
+  sourcePath: string;
+  targetPaths: Array<{
+    target: DeploymentTargetId;
+    path: string;
+    strategy: DeploymentStrategy;
+  }>;
+  revision: SourceRevision;
+};
+
 export interface LockFile {
   schemaVersion: SchemaVersion;
   migrationGeneration: MigrationGeneration;

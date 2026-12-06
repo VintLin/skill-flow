@@ -18,6 +18,11 @@ final class DetailScreenState {
     var detailDocumentSelectionTokenBySkill: [String: UInt64] = [:]
     var detailDocumentLoadRevision: UInt64 = 0
     var securityScanStateByLeafId: [String: SecurityScanViewState] = [:]
+    var editingDocumentId: String?
+    var editingDocumentDraft = ""
+    var editingDocumentOpenedHash: String?
+    var editingDocumentError: String?
+    var isSavingDocument = false
 }
 
 @MainActor
@@ -38,6 +43,8 @@ final class DetailScreenContainer {
     private let setTargetEnabledAction: (String, Bool, Bool, String) async -> Void
     private let retryConfigurationAction: (String) -> Void
     private let securityScanProvider: (String, String, Bool) async -> SecurityScanViewState
+    private let saveSkillDocumentAction: (String, String, String, String, String) async throws -> BridgeResponse
+    private let workspaceMemoryStore = DesktopWorkspaceMemoryStore.makeShared()
     private var cachedDetailSourceId: String?
     private var cachedDetailRevision: String?
     var onRenameGroup: ((String, String, String) -> Void)?
@@ -74,6 +81,7 @@ final class DetailScreenContainer {
         setTargetEnabled: @escaping (String, Bool, Bool, String) async -> Void = { _, _, _, _ in },
         retryConfiguration: @escaping (String) -> Void = { _ in },
         securityScanProvider: @escaping (String, String, Bool) async -> SecurityScanViewState = { _, _, _ in .unavailable },
+        saveSkillDocument: @escaping (String, String, String, String, String) async throws -> BridgeResponse = { _, _, _, _, _ in throw BridgeClientError.invalidResponse },
         onRenameGroup: ((String, String, String) -> Void)? = nil
     ) {
         self.state = state
@@ -92,6 +100,7 @@ final class DetailScreenContainer {
         self.setTargetEnabledAction = setTargetEnabled
         self.retryConfigurationAction = retryConfiguration
         self.securityScanProvider = securityScanProvider
+        self.saveSkillDocumentAction = saveSkillDocument
         self.onRenameGroup = onRenameGroup
     }
 
@@ -111,6 +120,7 @@ final class DetailScreenContainer {
         setTargetEnabled: @escaping (String, Bool, Bool, String) async -> Void = { _, _, _, _ in },
         retryConfiguration: @escaping (String) -> Void = { _ in },
         securityScanProvider: @escaping (String, String, Bool) async -> SecurityScanViewState = { _, _, _ in .unavailable },
+        saveSkillDocument: @escaping (String, String, String, String, String) async throws -> BridgeResponse = { _, _, _, _, _ in throw BridgeClientError.invalidResponse },
         onRenameGroup: ((String, String, String) -> Void)? = nil
     ) {
         self.init(
@@ -129,7 +139,9 @@ final class DetailScreenContainer {
             toggleAllTargets: toggleAllTargets,
             setTargetEnabled: setTargetEnabled,
             retryConfiguration: retryConfiguration,
-            securityScanProvider: securityScanProvider
+            securityScanProvider: securityScanProvider,
+            saveSkillDocument: saveSkillDocument,
+            onRenameGroup: onRenameGroup
         )
     }
 
@@ -151,6 +163,78 @@ final class DetailScreenContainer {
 
     func retrySkillSecurity(sourceId: String, leafId: String) async {
         await inspectSkillSecurity(sourceId: sourceId, leafId: leafId, refresh: true)
+    }
+
+    func privateNote(sourceId: String, leafId: String? = nil) -> String {
+        let key = leafId.map { "skill:\(sourceId)\u{0}\($0)" } ?? "source:\(sourceId)"
+        return workspaceMemoryStore.privateNote(for: key)?.text ?? ""
+    }
+
+    func savePrivateNote(_ text: String, sourceId: String, leafId: String? = nil) {
+        let key = leafId.map { "skill:\(sourceId)\u{0}\($0)" } ?? "source:\(sourceId)"
+        _ = workspaceMemoryStore.savePrivateNote(text, for: key)
+    }
+
+    func beginEditing(_ document: DocumentTab) {
+        guard document.isEditable, document.title == "SKILL.md", document.isLoaded else { return }
+        screenState.editingDocumentId = document.id
+        screenState.editingDocumentDraft = document.content
+        screenState.editingDocumentOpenedHash = document.contentHash
+        screenState.editingDocumentError = nil
+    }
+
+    func discardEditing() {
+        screenState.editingDocumentId = nil
+        screenState.editingDocumentDraft = ""
+        screenState.editingDocumentOpenedHash = nil
+        screenState.editingDocumentError = nil
+    }
+
+    func isEditing(_ document: DocumentTab) -> Bool {
+        screenState.editingDocumentId == document.id
+    }
+
+    func updateEditingDraft(_ content: String) {
+        screenState.editingDocumentDraft = content
+    }
+
+    func editingDraft(for document: DocumentTab) -> String {
+        isEditing(document) ? screenState.editingDocumentDraft : document.content
+    }
+
+    func saveEditingDocument(sourceId: String, leafId: String, document: DocumentTab) async {
+        guard isEditing(document), let openedHash = screenState.editingDocumentOpenedHash,
+              let groupPath = viewModel?.groupPath else { return }
+        let rootPath = URL(fileURLWithPath: groupPath).standardizedFileURL.path
+        let documentPath = URL(fileURLWithPath: document.path).standardizedFileURL.path
+        let prefix = rootPath.hasSuffix("/") ? rootPath : rootPath + "/"
+        guard documentPath.hasPrefix(prefix) else {
+            screenState.editingDocumentError = "The document path is outside the managed source."
+            return
+        }
+        let relativePath = String(documentPath.dropFirst(prefix.count))
+        screenState.isSavingDocument = true
+        screenState.editingDocumentError = nil
+        do {
+            let response = try await saveSkillDocumentAction(
+                sourceId,
+                leafId,
+                relativePath,
+                openedHash,
+                screenState.editingDocumentDraft
+            )
+            guard response.ok else {
+                throw BridgeClientError.commandFailed(
+                    response.errors.map(\.message).joined(separator: "\n"),
+                    response: response
+                )
+            }
+            toastPresenter(.success, L10n.string("detail.document.saved", locale: .current))
+            discardEditing()
+        } catch {
+            screenState.editingDocumentError = error.localizedDescription
+        }
+        screenState.isSavingDocument = false
     }
 
     var fallbackRow: SourceRow? {

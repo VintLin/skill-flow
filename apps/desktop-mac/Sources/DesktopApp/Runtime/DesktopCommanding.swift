@@ -14,6 +14,11 @@ protocol DesktopSourceApplying: Sendable {
     func apply(sourceId: String, scope: ProjectScopeSelection, selectedLeafIds: [String], enabledTargets: [String], expectedUpdatedAt: String?) async throws -> BridgeResponse
 }
 
+protocol DesktopSkillDocumentCommanding: Sendable {
+    func saveSkillDocument(sourceId: String, leafId: String, relativePath: String, openedContentHash: String, content: String) async throws -> BridgeResponse
+    func createLocalSkill(name: String, description: String, enabledTargets: [String], path: String?) async throws -> BridgeResponse
+}
+
 protocol DesktopProjectCommanding: Sendable {
     func forgetProject(projectId: String) async throws -> BridgeResponse
     func selectProjectScope(_ scope: ProjectScopeSelection) async throws -> BridgeResponse
@@ -41,7 +46,7 @@ protocol DesktopCollectionCommanding: Sendable {
 
 /// Composition-root transport. Feature modules depend only on their own
 /// command interface above.
-protocol DesktopCommandTransporting: DesktopSettingsCommanding, DesktopSourceMutationCommanding, DesktopSourceApplying, DesktopProjectCommanding, DesktopImportCommanding, DesktopCollectionCommanding {}
+protocol DesktopCommandTransporting: DesktopSettingsCommanding, DesktopSourceMutationCommanding, DesktopSourceApplying, DesktopSkillDocumentCommanding, DesktopProjectCommanding, DesktopImportCommanding, DesktopCollectionCommanding {}
 
 extension DesktopSettingsCommanding {
     func saveSettings(customTargets: [[String: String]], agentDisplayOrder: [String]) async throws -> BridgeResponse {
@@ -59,6 +64,11 @@ extension DesktopSourceApplying {
     func apply(sourceId: String, scope: ProjectScopeSelection, selectedLeafIds: [String], enabledTargets: [String], expectedUpdatedAt: String?) async throws -> BridgeResponse {
         throw BridgeClientError.invalidResponse
     }
+}
+
+extension DesktopSkillDocumentCommanding {
+    func saveSkillDocument(sourceId: String, leafId: String, relativePath: String, openedContentHash: String, content: String) async throws -> BridgeResponse { throw BridgeClientError.invalidResponse }
+    func createLocalSkill(name: String, description: String, enabledTargets: [String], path: String?) async throws -> BridgeResponse { throw BridgeClientError.invalidResponse }
 }
 
 extension DesktopProjectCommanding {

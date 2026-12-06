@@ -604,3 +604,17 @@
 "security.scan.warning_count" = "警告 %@ 件";
 "security.scan.note_count" = "メモ %@ 件";
 "security.scan.finding" = "%@：%@";
+"detail.document.edit" = "編集";
+"detail.document.save" = "保存";
+"detail.document.discard" = "変更を破棄";
+"detail.document.saved" = "保存して同期しました";
+"detail.skill.create_title" = "ローカル Skill を新規作成";
+"detail.skill.name" = "名前";
+"detail.skill.description" = "説明";
+"detail.skill.targets" = "初期 Agent";
+"detail.skill.create" = "Skill を作成";
+"detail.skill.created" = "ローカル Skill を作成しました";
+"detail.skill.create_failed" = "Skill の作成に失敗しました：%@";
+"detail.note.title" = "プライベートメモ";
+"detail.note.private" = "このデスクトップワークスペースに保存";
+"detail.note.save" = "メモを保存";

@@ -604,3 +604,17 @@
 "security.scan.warning_count" = "%@ 个警告";
 "security.scan.note_count" = "%@ 个提示";
 "security.scan.finding" = "%@：%@";
+"detail.document.edit" = "编辑";
+"detail.document.save" = "保存";
+"detail.document.discard" = "放弃修改";
+"detail.document.saved" = "已保存并同步";
+"detail.skill.create_title" = "新建本地 Skill";
+"detail.skill.name" = "名称";
+"detail.skill.description" = "描述";
+"detail.skill.targets" = "初始 Agent";
+"detail.skill.create" = "创建 Skill";
+"detail.skill.created" = "本地 Skill 已创建";
+"detail.skill.create_failed" = "创建 Skill 失败：%@";
+"detail.note.title" = "私有备注";
+"detail.note.private" = "保存在此桌面工作区";
+"detail.note.save" = "保存备注";

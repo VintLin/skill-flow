@@ -35,6 +35,8 @@ enum BridgeCommand: String, Codable, Sendable, CaseIterable {
     case projectScopeStatus = "project-scope-status"
     case syncProjectScope = "sync-project-scope"
     case setProjectSkillOverride = "set-project-skill-override"
+    case saveSkillDocument = "save-skill-document"
+    case createLocalSkill = "create-local-skill"
     case saveSettings = "save-settings"
 }
 
@@ -61,6 +63,8 @@ extension BridgeCommand {
              .update,
              .syncProjectScope,
              .setProjectSkillOverride:
+            return .durableMutation
+        case .saveSkillDocument, .createLocalSkill:
             return .durableMutation
         case .prepareImportSource:
             return .preparation
@@ -115,6 +119,8 @@ extension BridgeCommand {
              .projectScopeStatus,
              .syncProjectScope,
              .setProjectSkillOverride,
+             .saveSkillDocument,
+             .createLocalSkill,
              .saveSettings:
             return false
         }

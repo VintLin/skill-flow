@@ -10,11 +10,17 @@ private final class DesktopFileMigrationState {
 }
 
 private struct DesktopWorkspaceFile: Codable {
-    static let currentSchemaVersion = 1
+    static let currentSchemaVersion = 2
     var schemaVersion: Int = Self.currentSchemaVersion
     var migrationGeneration: String
     var agentDisplayVisibility: [String: Bool]
     var groupTags: GroupTagCollection
+    var privateNotesByKey: [String: PrivateNote] = [:]
+}
+
+struct PrivateNote: Codable, Equatable, Sendable {
+    let text: String
+    let updatedAt: String
 }
 
 /// Durable desktop-only organization state.
@@ -187,6 +193,32 @@ struct DesktopWorkspaceMemoryStore {
         tagCollectionSnapshot.value = merged
     }
 
+    func privateNote(for key: String) -> PrivateNote? {
+        guard !key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        return readDesktopFile()?.privateNotesByKey[key]
+    }
+
+    @discardableResult
+    func savePrivateNote(_ text: String, for key: String, updatedAt: String = ISO8601DateFormatter().string(from: Date())) -> Bool {
+        let normalizedKey = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalizedText = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !normalizedKey.isEmpty, normalizedText.unicodeScalars.count <= 4_000 else { return false }
+        if stateRootURL == nil { return false }
+        return updateDesktopFile { file in
+            var next = file
+            if normalizedText.isEmpty {
+                next.privateNotesByKey.removeValue(forKey: normalizedKey)
+            } else {
+                next.privateNotesByKey[normalizedKey] = PrivateNote(text: normalizedText, updatedAt: updatedAt)
+            }
+            return next
+        } != nil
+    }
+
+    var privateNotes: [String: PrivateNote] {
+        readDesktopFile()?.privateNotesByKey ?? [:]
+    }
+
     /// Creates `desktop.json` from read-only UserDefaults snapshots.
     /// A malformed new file is backed up and left in place, so this path cannot replace it with empty state.
     func ensureMigratedFromLegacyDomains() {
@@ -216,15 +248,29 @@ struct DesktopWorkspaceMemoryStore {
         guard let stateRootURL else { return nil }
         guard !fileMigrationState.blocked else { return nil }
         let fileURL = desktopFileURL(for: stateRootURL)
-        guard let data = try? Data(contentsOf: fileURL),
-              let file = try? decoder.decode(DesktopWorkspaceFile.self, from: data),
-              file.schemaVersion == DesktopWorkspaceFile.currentSchemaVersion,
-              file.migrationGeneration.hasPrefix("mg_"),
-              file.groupTags.schemaVersion <= GroupTagCollection.currentSchemaVersion else {
+        guard let data = try? Data(contentsOf: fileURL) else {
             if FileManager.default.fileExists(atPath: fileURL.path) { backupInvalidDesktopFile(fileURL, stateRootURL: stateRootURL) }
             return nil
         }
-        return file
+        if let file = try? decoder.decode(DesktopWorkspaceFile.self, from: data),
+           file.schemaVersion == DesktopWorkspaceFile.currentSchemaVersion,
+           file.migrationGeneration.hasPrefix("mg_"),
+           file.groupTags.schemaVersion <= GroupTagCollection.currentSchemaVersion {
+            return file
+        }
+        if var legacy = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+           (legacy["schemaVersion"] as? Int) == 1 {
+            legacy["schemaVersion"] = DesktopWorkspaceFile.currentSchemaVersion
+            legacy["privateNotesByKey"] = [String: Any]()
+            if let migratedData = try? JSONSerialization.data(withJSONObject: legacy),
+               let migrated = try? decoder.decode(DesktopWorkspaceFile.self, from: migratedData),
+               migrated.migrationGeneration.hasPrefix("mg_") {
+                try? migratedData.write(to: fileURL, options: .atomic)
+                return migrated
+            }
+        }
+        if FileManager.default.fileExists(atPath: fileURL.path) { backupInvalidDesktopFile(fileURL, stateRootURL: stateRootURL) }
+        return nil
     }
 
     private func writeDesktopFile(_ file: DesktopWorkspaceFile) {
@@ -332,7 +378,8 @@ struct DesktopWorkspaceMemoryStore {
                 tagsByGroupKey: tagsByGroupKey,
                 orderedTagKeys: orderedTagKeys,
                 orderingMode: orderingMode
-            )
+            ),
+            privateNotesByKey: [:]
         )
     }
 

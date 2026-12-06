@@ -86,19 +86,22 @@ struct DetailContentCatalog: Sendable {
         let fileTreeTitle: String
         let skills: [SkillContext]
         let gitHubRepo: GitHubRepo?
+        let editableSkillDocuments: Bool
 
         init(
             sourceId: String,
             groupPath: String?,
             fileTreeTitle: String,
             skills: [SkillContext],
-            gitHubRepo: GitHubRepo?
+            gitHubRepo: GitHubRepo?,
+            editableSkillDocuments: Bool = false
         ) {
             self.sourceId = sourceId
             self.groupPath = groupPath
             self.fileTreeTitle = fileTreeTitle
             self.skills = skills
             self.gitHubRepo = gitHubRepo
+            self.editableSkillDocuments = editableSkillDocuments
         }
     }
 
@@ -171,7 +174,8 @@ struct DetailContentCatalog: Sendable {
             documentPlaceholderTabs(
                 for: path,
                 groupPath: context.groupPath,
-                gitHubRepo: context.gitHubRepo
+                gitHubRepo: context.gitHubRepo,
+                isEditable: context.editableSkillDocuments
             )
         } ?? [
             DocumentTab(
@@ -208,7 +212,8 @@ struct DetailContentCatalog: Sendable {
     private func documentPlaceholderTabs(
         for skillFilePath: String,
         groupPath: String?,
-        gitHubRepo: GitHubRepo?
+        gitHubRepo: GitHubRepo?,
+        isEditable: Bool = false
     ) -> [DocumentTab] {
         var tabs: [DocumentTab] = [
             placeholderDocumentTab(
@@ -216,7 +221,8 @@ struct DetailContentCatalog: Sendable {
                 title: "SKILL.md",
                 path: skillFilePath,
                 groupPath: groupPath,
-                gitHubRepo: gitHubRepo
+                gitHubRepo: gitHubRepo,
+                isEditable: isEditable
             )
         ]
 
@@ -264,7 +270,8 @@ struct DetailContentCatalog: Sendable {
         title: String,
         path: String,
         groupPath: String?,
-        gitHubRepo: GitHubRepo?
+        gitHubRepo: GitHubRepo?,
+        isEditable: Bool = false
     ) -> DocumentTab {
         DocumentTab(
             id: id,
@@ -274,7 +281,9 @@ struct DetailContentCatalog: Sendable {
             content: "",
             renderCacheKey: files.renderCacheKey(for: path),
             externalURL: gitHubDocumentURL(path: path, groupPath: groupPath, gitHubRepo: gitHubRepo),
-            isLoaded: false
+            isLoaded: false,
+            isEditable: isEditable && title == "SKILL.md",
+            readOnlyReason: isEditable ? nil : "Only managed local SKILL.md files can be edited."
         )
     }
 

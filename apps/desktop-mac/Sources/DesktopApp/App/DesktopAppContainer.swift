@@ -129,6 +129,15 @@ final class DesktopAppContainer {
                 await mainViewModel?.inspectSkillSecurity(sourceId: sourceId, leafId: leafId, refresh: refresh)
                     ?? .unavailable
             },
+            saveSkillDocument: { sourceId, leafId, relativePath, openedContentHash, content in
+                try await resolvedCommandFacade.saveSkillDocument(
+                    sourceId: sourceId,
+                    leafId: leafId,
+                    relativePath: relativePath,
+                    openedContentHash: openedContentHash,
+                    content: content
+                )
+            },
             onRenameGroup: { [weak mainViewModel] sourceId, title, originalDisplayName in
                 mainViewModel?.pendingDetailRename = PendingDetailRename(
                     sourceId: sourceId,

@@ -408,6 +408,10 @@ struct MainView: View {
     @State private var renameDraft = ""
     @State private var renameOriginalDisplayName = ""
     @State private var isGroupEditorPresented = false
+    @State private var isNewLocalSkillPresented = false
+    @State private var newLocalSkillName = ""
+    @State private var newLocalSkillDescription = ""
+    @State private var newLocalSkillTargets = Set<String>()
     @State private var isUpdateDetailPresented = false
     @State private var groupEditorTab: GroupEditorTab = .create
     @State private var groupEditorName = ""
@@ -597,6 +601,25 @@ struct MainView: View {
             )
             .environment(\.locale, locale)
         }
+        .sheet(isPresented: $isNewLocalSkillPresented) {
+            NewLocalSkillSheet(
+                name: $newLocalSkillName,
+                description: $newLocalSkillDescription,
+                enabledTargets: $newLocalSkillTargets,
+                targetIds: viewModel.visibleTargetIds(),
+                theme: theme,
+                accent: accent,
+                onCancel: { closeNewLocalSkillSheet() },
+                onCreate: {
+                    let name = newLocalSkillName
+                    let description = newLocalSkillDescription
+                    let targets = Array(newLocalSkillTargets)
+                    closeNewLocalSkillSheet()
+                    Task { await viewModel.createLocalSkill(name: name, description: description, enabledTargets: targets) }
+                },
+                t: { L10n.string($0, locale: settingsViewModel.selectedLocale) }
+            )
+        }
         .confirmationDialog(
             t("project_scope.forget.confirm.title"),
             isPresented: Binding(
@@ -655,6 +678,7 @@ struct MainView: View {
                         searchField
                         importButton
                         usageButton
+                        newLocalSkillButton
                         groupEditorButton
                         homeUpdateButton
                         settingsButton
@@ -671,6 +695,7 @@ struct MainView: View {
                     Spacer(minLength: 0)
                     importButton
                     usageButton
+                    newLocalSkillButton
                     groupEditorButton
                     homeUpdateButton
                     settingsButton
@@ -1018,6 +1043,19 @@ struct MainView: View {
         toolbarIconButton(.groupEditor) {
             openGroupEditor()
         }
+    }
+
+    private var newLocalSkillButton: some View {
+        toolbarIconButton(.plus) {
+            newLocalSkillName = ""
+            newLocalSkillDescription = ""
+            newLocalSkillTargets = []
+            isNewLocalSkillPresented = true
+        }
+    }
+
+    private func closeNewLocalSkillSheet() {
+        isNewLocalSkillPresented = false
     }
 
     @ViewBuilder
@@ -1407,6 +1445,7 @@ struct MainView: View {
             applicationUpdateIndicator
             importButton
             usageButton
+            newLocalSkillButton
             groupEditorButton
             homeUpdateButton
             settingsButton

@@ -79,9 +79,12 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
     private let groupConfiguration: GroupConfiguration
     private let importLogic: ImportLogic
     private let settingsStore: DesktopSettingsStore
+    private let workspaceMemoryStore: DesktopWorkspaceMemoryStore
+    private var privateNotesByKey: [String: PrivateNote]
     @ObservationIgnored private lazy var detailLogic = DetailLogic()
     private let collectionLogic: CollectionLogic
     let bridgeClient: BridgeClient
+    private let skillDocumentCommanding: any DesktopSkillDocumentCommanding
     private let projectCommanding: any DesktopProjectCommanding
     private let detailEnrichmentQuery: any DesktopDetailEnrichmentQuerying
     private let usageQuery: any DesktopUsageQuerying
@@ -233,10 +236,14 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
 
         self.stateManager = AppStateManager()
         self.bridgeClient = bridgeClient
+        self.skillDocumentCommanding = resolvedCommandFacade
         self.projectCommanding = resolvedProjectCommanding
         self.detailEnrichmentQuery = resolvedQueryFacade
         self.usageQuery = resolvedQueryFacade
         self.settingsStore = settingsStore
+        let workspaceMemoryStore = DesktopWorkspaceMemoryStore.makeShared()
+        self.workspaceMemoryStore = workspaceMemoryStore
+        self.privateNotesByKey = workspaceMemoryStore.privateNotes
         self.groupConfiguration = GroupConfiguration(commandFacade: resolvedMutationCoordinator)
         self.sourceManagement = SourceManagement(
             bridgeClient: bridgeClient,
@@ -564,9 +571,11 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
                     || summary.sourceLocator.lowercased().contains(query)
                     || summary.sourceKind.lowercased().contains(query)
                     || summary.health.lowercased().contains(query)
+                    || privateNote(forSourceId: summary.sourceId)?.localizedCaseInsensitiveContains(query) == true
                     || summary.leafs.contains(where: { leaf in
                         leaf.name.lowercased().contains(query)
                             || leaf.linkName.lowercased().contains(query)
+                            || privateNote(forSkillId: leaf.id, sourceId: summary.sourceId)?.localizedCaseInsensitiveContains(query) == true
                     })
             }
         let rows = summaries.map { summary in
@@ -582,6 +591,30 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
             )
         }
         return sortedSourceRows(rows)
+    }
+
+    func privateNote(forSourceId sourceId: String) -> String? {
+        privateNotesByKey["source:\(sourceId)"]?.text
+    }
+
+    func privateNote(forSkillId leafId: String, sourceId: String) -> String? {
+        privateNotesByKey["skill:\(sourceId)\u{0}\(leafId)"]?.text
+    }
+
+    @discardableResult
+    func savePrivateNote(_ text: String, forSourceId sourceId: String) -> Bool {
+        let key = "source:\(sourceId)"
+        let saved = workspaceMemoryStore.savePrivateNote(text, for: key)
+        if saved { privateNotesByKey = workspaceMemoryStore.privateNotes }
+        return saved
+    }
+
+    @discardableResult
+    func savePrivateNote(_ text: String, forSkillId leafId: String, sourceId: String) -> Bool {
+        let key = "skill:\(sourceId)\u{0}\(leafId)"
+        let saved = workspaceMemoryStore.savePrivateNote(text, for: key)
+        if saved { privateNotesByKey = workspaceMemoryStore.privateNotes }
+        return saved
     }
 
     var groupCards: [GroupCardModel] {
@@ -891,6 +924,42 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
 
     func createCollection(displayName: String, skills: [CollectionSkillRef], enabledTargets: [String]) async {
         await collectionLogic.createCollection(displayName: displayName, skills: skills, enabledTargets: enabledTargets)
+    }
+
+    func saveSkillDocument(sourceId: String, leafId: String, relativePath: String, openedContentHash: String, content: String) async throws -> BridgeResponse {
+        let response = try await skillDocumentCommanding.saveSkillDocument(
+            sourceId: sourceId,
+            leafId: leafId,
+            relativePath: relativePath,
+            openedContentHash: openedContentHash,
+            content: content
+        )
+        guard response.ok else {
+            throw BridgeClientError.commandFailed(response.errors.map(\.message).joined(separator: "\n"), response: response)
+        }
+        await synchronizeAfterMutation(response, inspectSourceId: sourceId)
+        return response
+    }
+
+    func createLocalSkill(name: String, description: String, enabledTargets: [String]) async -> BridgeResponse? {
+        do {
+            let response = try await skillDocumentCommanding.createLocalSkill(
+                name: name,
+                description: description,
+                enabledTargets: enabledTargets,
+                path: nil
+            )
+            guard response.ok else {
+                showBridgeCommandFailure(response)
+                return response
+            }
+            await synchronizeAfterMutation(response)
+            showToast(style: .success, text: localizedText("detail.skill.created"))
+            return response
+        } catch {
+            showOperationFailureToast(fallbackKey: "detail.skill.create_failed", fallbackArgument: firstErrorLine(from: error), error: error)
+            return nil
+        }
     }
 
     func mergeGroups(displayName: String, sourceIds: [String], enabledTargets: [String]) async {

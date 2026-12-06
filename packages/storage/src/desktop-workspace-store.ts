@@ -4,7 +4,7 @@ import path from "node:path";
 import { getStateRoot } from "@skill-flow/integration/utils/constants";
 import { withFileLock, writeJsonFile } from "@skill-flow/integration/utils/fs";
 
-const DESKTOP_WORKSPACE_SCHEMA_VERSION = 1 as const;
+const DESKTOP_WORKSPACE_SCHEMA_VERSION = 2 as const;
 const GROUP_TAG_SCHEMA_VERSION = 3 as const;
 
 export type DesktopTagPreference = {
@@ -20,11 +20,17 @@ export type DesktopGroupTags = {
   orderingMode: "legacy" | "defaultCount" | "custom";
 };
 
+export type PrivateNote = {
+  text: string;
+  updatedAt: string;
+};
+
 export type DesktopWorkspaceFile = {
   schemaVersion: typeof DESKTOP_WORKSPACE_SCHEMA_VERSION;
   migrationGeneration: string;
   agentDisplayVisibility: Record<string, boolean>;
   groupTags: DesktopGroupTags;
+  privateNotesByKey: Record<string, PrivateNote>;
 };
 
 export type DesktopWorkspaceLegacyAgentPreference = {
@@ -89,6 +95,37 @@ export class DesktopWorkspaceStore {
     });
   }
 
+  async readNote(key: string): Promise<PrivateNote | undefined> {
+    const file = await this.read();
+    return file?.privateNotesByKey[key];
+  }
+
+  async updateNote(key: string, text: string, updatedAt = new Date().toISOString()): Promise<DesktopWorkspaceFile> {
+    const normalizedKey = key.trim();
+    if (!normalizedKey) throw new Error("Private note key cannot be empty.");
+    const normalizedText = text.trim();
+    if ([...normalizedText].length > 4_000) {
+      throw new Error("Private notes are limited to 4,000 characters.");
+    }
+    return this.update((current) => {
+      const privateNotesByKey = { ...current.privateNotesByKey };
+      if (normalizedText.length === 0) {
+        delete privateNotesByKey[normalizedKey];
+      } else {
+        privateNotesByKey[normalizedKey] = { text: normalizedText, updatedAt };
+      }
+      return { ...current, privateNotesByKey };
+    });
+  }
+
+  async deleteNote(key: string): Promise<DesktopWorkspaceFile> {
+    return this.update((current) => {
+      const privateNotesByKey = { ...current.privateNotesByKey };
+      delete privateNotesByKey[key];
+      return { ...current, privateNotesByKey };
+    });
+  }
+
   /**
    * Creates the canonical file from read-only UserDefaults snapshots.
    * Existing valid desktop.json always wins and is returned unchanged.
@@ -129,6 +166,12 @@ export class DesktopWorkspaceStore {
     }
 
     try {
+      if (isRecord(parsed) && parsed.schemaVersion === 1) {
+        const migrated = migrateDesktopWorkspaceFile(parsed);
+        validateDesktopWorkspaceFile(migrated, this.filePath);
+        await writeJsonFile(this.filePath, migrated);
+        return migrated;
+      }
       validateDesktopWorkspaceFile(parsed, this.filePath);
     } catch (error) {
       await this.backupInvalidFile();
@@ -169,7 +212,16 @@ function createEmptyDesktopWorkspaceFile(): DesktopWorkspaceFile {
       orderedTagKeys: [],
       orderingMode: "defaultCount",
     },
+    privateNotesByKey: {},
   };
+}
+
+function migrateDesktopWorkspaceFile(value: Record<string, any>): DesktopWorkspaceFile {
+  return {
+    ...value,
+    schemaVersion: DESKTOP_WORKSPACE_SCHEMA_VERSION,
+    privateNotesByKey: isRecord(value.privateNotesByKey) ? value.privateNotesByKey : {},
+  } as DesktopWorkspaceFile;
 }
 
 function migrateLegacyCandidates(
@@ -254,6 +306,15 @@ function validateDesktopWorkspaceFile(
       if (tag.tagId !== undefined && tag.tagId !== null && typeof tag.tagId !== "string") {
         invalid(filePath, "group tag tagId must be a string or null");
       }
+    }
+  }
+  if (!isRecord(value.privateNotesByKey)) invalid(filePath, "privateNotesByKey must be an object");
+  for (const [key, note] of Object.entries(value.privateNotesByKey)) {
+    if (!key || !isRecord(note) || typeof note.text !== "string" || typeof note.updatedAt !== "string") {
+      invalid(filePath, "private note entries are invalid");
+    }
+    if ([...(note.text as string)].length > 4_000) {
+      invalid(filePath, "private note text exceeds 4,000 characters");
     }
   }
 }

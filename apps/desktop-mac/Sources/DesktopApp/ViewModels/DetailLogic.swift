@@ -338,7 +338,10 @@ final class DetailLogic {
                 metadata: loaded.metadata,
                 content: loaded.content,
                 renderCacheKey: loaded.renderCacheKey,
-                externalURL: descriptor.externalURL
+                externalURL: descriptor.externalURL,
+                isEditable: descriptor.isEditable,
+                readOnlyReason: descriptor.readOnlyReason,
+                contentHash: loaded.contentHash
             )
         } catch {
             return DocumentTab(
@@ -475,7 +478,9 @@ final class DetailLogic {
             },
             gitHubRepo: input.gitHubRepoContext.map {
                 .init(owner: $0.owner, repo: $0.repo, revision: $0.revision)
-            }
+            },
+            editableSkillDocuments: input.summary.sourceKind.lowercased() == "local"
+                && input.summary.ownership.lowercased() == "managed"
         )
         let catalogSnapshot = DetailContentCatalog().snapshot(for: catalogContext)
         var skillsByLeafId: [String: PreparedDetailSkillContent] = [:]

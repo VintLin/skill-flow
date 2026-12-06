@@ -148,6 +148,8 @@ enum DetailRouteBootstrap {
 struct DetailScreen: View {
     @Environment(\.locale) private var locale
     @State private var isEditingTags = false
+    @State private var noteDraft = ""
+    @State private var noteKey = ""
 
     private let detailHeaderMinHeight: CGFloat = DetailSidebarLayout.headerMinHeight
     private let detailToggleWidth: CGFloat = 34
@@ -439,6 +441,7 @@ struct DetailScreen: View {
     ) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             detailTagRail(groupId: groupId)
+            detailNoteSection(sourceId: groupId)
             detailAgentRail(
                 groupId: groupId,
                 detail: detail,
@@ -460,6 +463,7 @@ struct DetailScreen: View {
         _ = screenState.detailDocumentLoadRevision
 
         return VStack(alignment: .leading, spacing: 12) {
+            detailNoteSection(sourceId: groupId, leafId: skill.id)
             VStack(alignment: .leading, spacing: 10) {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
@@ -480,7 +484,57 @@ struct DetailScreen: View {
                         detailDocumentLoadingPlaceholder()
                     } else if let document = selectedSkillDocument {
                         if let resolvedDocument = resolvedSkillDocument(sourceId: groupId, document: document) {
-                            detailDocumentContent(document: resolvedDocument)
+                            if container.isEditing(resolvedDocument) {
+                                VStack(alignment: .leading, spacing: 8) {
+                                    TextEditor(text: Binding(
+                                        get: { container.editingDraft(for: resolvedDocument) },
+                                        set: { container.updateEditingDraft($0) }
+                                    ))
+                                    .font(.system(size: 11, design: .monospaced))
+                                    .frame(minHeight: 280)
+                                    .textSelection(.enabled)
+
+                                    HStack {
+                                        if let error = screenState.editingDocumentError {
+                                            Text(error)
+                                                .font(.system(size: 11))
+                                                .foregroundStyle(Color.red)
+                                                .lineLimit(2)
+                                        }
+                                        Spacer()
+                                        Button(t("detail.document.discard")) {
+                                            container.discardEditing()
+                                        }
+                                        .disabled(screenState.isSavingDocument)
+                                        Button(t("detail.document.save")) {
+                                            Task {
+                                                await container.saveEditingDocument(
+                                                    sourceId: groupId,
+                                                    leafId: skill.id,
+                                                    document: resolvedDocument
+                                                )
+                                            }
+                                        }
+                                        .keyboardShortcut("s", modifiers: .command)
+                                        .disabled(screenState.isSavingDocument)
+                                    }
+                                }
+                            } else {
+                                VStack(alignment: .leading, spacing: 8) {
+                                    detailDocumentContent(document: resolvedDocument)
+                                    if resolvedDocument.isEditable {
+                                        Button(t("detail.document.edit")) {
+                                            container.beginEditing(resolvedDocument)
+                                        }
+                                        .keyboardShortcut("e", modifiers: .command)
+                                        .disabled(screenState.isSavingDocument)
+                                    } else if let reason = resolvedDocument.readOnlyReason {
+                                        Text(reason)
+                                            .font(.system(size: 11))
+                                            .foregroundStyle(AppTheme.textMuted(for: theme))
+                                    }
+                                }
+                            }
                         } else {
                             detailDocumentLoadingPlaceholder()
                         }
@@ -503,6 +557,46 @@ struct DetailScreen: View {
                 documentId: selectedSkillDocument.id,
                 renderCacheKey: selectedSkillDocument.renderCacheKey
             )
+        }
+    }
+
+    private func detailNoteSection(sourceId: String, leafId: String? = nil) -> some View {
+        let key = leafId.map { "skill:\(sourceId)\u{0}\($0)" } ?? "source:\(sourceId)"
+        return VStack(alignment: .leading, spacing: 8) {
+            Text(t("detail.note.title"))
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(AppTheme.textMuted(for: theme))
+                .textCase(.uppercase)
+            TextEditor(text: Binding(
+                get: {
+                    if noteKey != key { return container.privateNote(sourceId: sourceId, leafId: leafId) }
+                    return noteDraft
+                },
+                set: {
+                    noteKey = key
+                    noteDraft = String($0.prefix(4_000))
+                }
+            ))
+            .font(.system(size: 11))
+            .frame(minHeight: 52, maxHeight: 100)
+            .padding(4)
+            .background(AppTheme.documentBlock(for: theme))
+            .clipShape(RoundedRectangle(cornerRadius: 8))
+            HStack {
+                Text(t("detail.note.private"))
+                    .font(.system(size: 10))
+                    .foregroundStyle(AppTheme.textMuted(for: theme))
+                Spacer()
+                Button(t("detail.note.save")) {
+                    container.savePrivateNote(noteDraft, sourceId: sourceId, leafId: leafId)
+                }
+                .controlSize(.small)
+            }
+        }
+        .onAppear {
+            guard noteKey != key else { return }
+            noteKey = key
+            noteDraft = container.privateNote(sourceId: sourceId, leafId: leafId)
         }
     }
 

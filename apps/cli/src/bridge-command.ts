@@ -401,6 +401,34 @@ const bridgeCommandHandlers = {
       ...(expectedPolicyUpdatedAt !== undefined ? { expectedPolicyUpdatedAt } : {}),
     }));
   },
+  "save-skill-document": async (app, request) => {
+    const payload = expectObjectPayload(request.payload, "save-skill-document");
+    const sourceId = expectString(payload.sourceId, "sourceId", "save-skill-document");
+    const leafId = expectString(payload.leafId, "leafId", "save-skill-document");
+    const relativePath = expectString(payload.relativePath, "relativePath", "save-skill-document");
+    const openedContentHash = expectString(payload.openedContentHash, "openedContentHash", "save-skill-document");
+    const content = expectString(payload.content, "content", "save-skill-document");
+    return runBridgeMutationWithWorkspace(app, request, () => app.saveSkillDocument({
+      sourceId,
+      leafId,
+      relativePath,
+      openedContentHash,
+      content,
+    }));
+  },
+  "create-local-skill": async (app, request) => {
+    const payload = expectObjectPayload(request.payload, "create-local-skill");
+    const name = expectString(payload.name, "name", "create-local-skill");
+    const description = expectString(payload.description, "description", "create-local-skill");
+    const enabledTargets = parseOptionalStringArray(payload.enabledTargets, "create-local-skill.enabledTargets") ?? [];
+    const sourcePath = expectOptionalString(payload.path, "path", "create-local-skill");
+    return runBridgeMutationWithWorkspace(app, request, () => app.createLocalSkill({
+      name,
+      description,
+      enabledTargets,
+      ...(sourcePath === undefined ? {} : { path: sourcePath }),
+    }));
+  },
   "save-settings": async (app, request) => {
     const payload = expectObjectPayload(request.payload, "save-settings");
     const customTargets = expectCustomTargets(payload.customTargets);

@@ -648,6 +648,31 @@ struct DocumentDescriptor: Identifiable, Equatable, Sendable {
     let metadata: [MetadataEntry]
     let renderCacheKey: String
     let externalURL: String?
+    let isEditable: Bool
+    let readOnlyReason: String?
+    let contentHash: String?
+
+    init(
+        id: String,
+        title: String,
+        path: String,
+        metadata: [MetadataEntry],
+        renderCacheKey: String,
+        externalURL: String?,
+        isEditable: Bool = false,
+        readOnlyReason: String? = nil,
+        contentHash: String? = nil
+    ) {
+        self.id = id
+        self.title = title
+        self.path = path
+        self.metadata = metadata
+        self.renderCacheKey = renderCacheKey
+        self.externalURL = externalURL
+        self.isEditable = isEditable
+        self.readOnlyReason = readOnlyReason
+        self.contentHash = contentHash
+    }
 
     var placeholderTab: DocumentTab {
         DocumentTab(
@@ -658,7 +683,10 @@ struct DocumentDescriptor: Identifiable, Equatable, Sendable {
             content: "",
             renderCacheKey: renderCacheKey,
             externalURL: externalURL,
-            isLoaded: false
+            isLoaded: false,
+            isEditable: isEditable,
+            readOnlyReason: readOnlyReason,
+            contentHash: contentHash
         )
     }
 }
@@ -672,6 +700,9 @@ struct DocumentTab: Identifiable, Equatable, Sendable {
     let renderCacheKey: String
     let externalURL: String?
     let isLoaded: Bool
+    let isEditable: Bool
+    let readOnlyReason: String?
+    let contentHash: String?
 
     init(
         id: String,
@@ -681,7 +712,10 @@ struct DocumentTab: Identifiable, Equatable, Sendable {
         content: String,
         renderCacheKey: String,
         externalURL: String?,
-        isLoaded: Bool = true
+        isLoaded: Bool = true,
+        isEditable: Bool = false,
+        readOnlyReason: String? = nil,
+        contentHash: String? = nil
     ) {
         self.id = id
         self.title = title
@@ -691,6 +725,9 @@ struct DocumentTab: Identifiable, Equatable, Sendable {
         self.renderCacheKey = renderCacheKey
         self.externalURL = externalURL
         self.isLoaded = isLoaded
+        self.isEditable = isEditable
+        self.readOnlyReason = readOnlyReason
+        self.contentHash = contentHash
     }
 
     var descriptor: DocumentDescriptor {
@@ -700,7 +737,10 @@ struct DocumentTab: Identifiable, Equatable, Sendable {
             path: path,
             metadata: metadata,
             renderCacheKey: renderCacheKey,
-            externalURL: externalURL
+            externalURL: externalURL,
+            isEditable: isEditable,
+            readOnlyReason: readOnlyReason,
+            contentHash: contentHash
         )
     }
 }

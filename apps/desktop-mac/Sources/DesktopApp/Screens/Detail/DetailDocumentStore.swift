@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 @MainActor
@@ -7,6 +8,7 @@ final class DetailDocumentStore {
         let metadata: [MetadataEntry]
         let content: String
         let renderCacheKey: String
+        let contentHash: String
     }
 
     private struct InFlightLoad {
@@ -72,6 +74,18 @@ final class DetailDocumentStore {
         loadCountsByPath[path, default: 0]
     }
 
+    func readRawDocument(at path: String) throws -> (content: String, contentHash: String) {
+        let content = try fileReader(path)
+        let hash = SHA256.hash(data: Data(content.utf8))
+            .compactMap { String(format: "%02x", $0) }
+            .joined()
+        return (content, hash)
+    }
+
+    func invalidate(renderCacheKey: String) {
+        cache.removeValue(forKey: renderCacheKey)
+    }
+
     nonisolated private static func defaultFileReader(path: String) throws -> String {
         try String(contentsOfFile: path, encoding: .utf8)
     }
@@ -118,7 +132,8 @@ final class DetailDocumentStore {
                         id: descriptor.id,
                         metadata: [],
                         content: Self.yamlFencedContent(raw),
-                        renderCacheKey: descriptor.renderCacheKey
+                        renderCacheKey: descriptor.renderCacheKey,
+                        contentHash: Self.hash(raw)
                     )
                 }
                 let parsed = DetailDocumentParser.parse(raw)
@@ -127,7 +142,8 @@ final class DetailDocumentStore {
                     id: descriptor.id,
                     metadata: parsed.metadata,
                     content: parsed.body,
-                    renderCacheKey: descriptor.renderCacheKey
+                    renderCacheKey: descriptor.renderCacheKey,
+                    contentHash: Self.hash(raw)
                 )
             }
 
@@ -137,6 +153,10 @@ final class DetailDocumentStore {
             group.cancelAll()
             return loaded
         }
+    }
+
+    nonisolated private static func hash(_ content: String) -> String {
+        SHA256.hash(data: Data(content.utf8)).compactMap { String(format: "%02x", $0) }.joined()
     }
 
     nonisolated private static func isYAMLDocumentPath(_ path: String) -> Bool {

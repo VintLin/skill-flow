@@ -551,6 +551,36 @@ final class BridgeClient: @unchecked Sendable {
         }
     }
 
+    func saveSkillDocument(
+        sourceId: String,
+        leafId: String,
+        relativePath: String,
+        openedContentHash: String,
+        content: String
+    ) async throws -> BridgeResponse {
+        try await mutationCoordinator.runMutation {
+            try await self.send(command: .saveSkillDocument, payload: [
+                "sourceId": AnyCodable(sourceId),
+                "leafId": AnyCodable(leafId),
+                "relativePath": AnyCodable(relativePath),
+                "openedContentHash": AnyCodable(openedContentHash),
+                "content": AnyCodable(content),
+            ])
+        }
+    }
+
+    func createLocalSkill(name: String, description: String, enabledTargets: [String], path: String? = nil) async throws -> BridgeResponse {
+        try await mutationCoordinator.runMutation {
+            var payload: [String: AnyCodable] = [
+                "name": AnyCodable(name),
+                "description": AnyCodable(description),
+                "enabledTargets": AnyCodable(enabledTargets),
+            ]
+            if let path { payload["path"] = AnyCodable(path) }
+            return try await self.send(command: .createLocalSkill, payload: payload)
+        }
+    }
+
     func togglePinnedSource(sourceId: String) async throws -> BridgeResponse {
         try await mutationCoordinator.runMutation {
             try await self.send(command: .togglePin, payload: ["sourceId": AnyCodable(sourceId)])

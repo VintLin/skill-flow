@@ -50,7 +50,7 @@ describe("DesktopWorkspaceStore", () => {
     const file = await store.ensureMigrated([]);
 
     expect(file).toEqual({
-      schemaVersion: 1,
+      schemaVersion: 2,
       migrationGeneration: file.migrationGeneration,
       agentDisplayVisibility: {},
       groupTags: {
@@ -59,6 +59,7 @@ describe("DesktopWorkspaceStore", () => {
         orderedTagKeys: [],
         orderingMode: "defaultCount",
       },
+      privateNotesByKey: {},
     });
     expect(file.migrationGeneration).toMatch(/^mg_/);
     expect(JSON.parse(await fs.readFile(store.filePath, "utf8"))).toEqual(file);
@@ -141,5 +142,30 @@ describe("DesktopWorkspaceStore", () => {
     expect(backup).toBeDefined();
     expect(await fs.readFile(path.join(stateRoot, backup ?? ""), "utf8")).toBe("{broken");
     await expect(fs.access(store.filePath)).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  test("migrates schema 1 files and preserves notes through locked updates", async () => {
+    const store = new DesktopWorkspaceStore(stateRoot);
+    await fs.writeFile(store.filePath, JSON.stringify({
+      schemaVersion: 1,
+      migrationGeneration: "mg_legacy",
+      agentDisplayVisibility: { codex: true },
+      groupTags: tags("legacy"),
+    }), "utf8");
+
+    const migrated = await store.read();
+    expect(migrated?.schemaVersion).toBe(2);
+    expect(migrated?.privateNotesByKey).toEqual({});
+
+    await Promise.all([
+      store.updateNote("source:alpha", "first"),
+      store.updateNote("source:beta", "second"),
+    ]);
+    expect((await store.read())?.privateNotesByKey).toEqual(expect.objectContaining({
+      "source:alpha": expect.objectContaining({ text: "first" }),
+      "source:beta": expect.objectContaining({ text: "second" }),
+    }));
+    await store.updateNote("source:alpha", "   ");
+    expect((await store.read())?.privateNotesByKey["source:alpha"]).toBeUndefined();
   });
 });

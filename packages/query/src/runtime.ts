@@ -6,6 +6,8 @@ import { fileURLToPath } from "node:url";
 import { createChannelAdapters, type ChannelAdapter } from "@skill-flow/integration/adapters/channel-adapters";
 import type {
   CollectionsFile,
+  CreateLocalSkillInput,
+  CreateLocalSkillResult,
   DeploymentTargetId,
   Diagnostic,
   DraftBinding,
@@ -41,6 +43,9 @@ import type {
   ProjectionRecord,
   RecentProject,
   Result,
+  SaveSkillDocumentInput,
+  SaveSkillDocumentResult,
+  SourceRevision,
   ScopedSourceDrafts,
   SkillCollectionRecord,
   SkillCandidate,
@@ -86,6 +91,7 @@ import {
   removePath,
   withFileLock,
   writeJsonFile,
+  slugify,
 } from "@skill-flow/integration/utils/fs";
 import { getBuiltinGitSources } from "@skill-flow/integration/utils/builtin-git-sources";
 import { fetchGitHubSkillPaths } from "@skill-flow/integration/utils/github-catalog";
@@ -166,6 +172,7 @@ import {
   type LocalSkillScanResult,
 } from "@skill-flow/core-engine/services/workspace-bootstrap-service";
 import { parseSkillFrontmatter } from "@skill-flow/core-engine/services/skill-frontmatter";
+import { parseSkillFile } from "@skill-flow/core-engine/services/inventory-service";
 import { DeploymentReconciler } from "./deployment-reconciler.js";
 import {
   SourceLifecycle,
@@ -188,6 +195,10 @@ const BUILT_IN_SKILL_SOURCES = [
   { id: "edit-skill", displayName: "edit-skill" },
   { id: "ask-skill", displayName: "ask-skill" },
 ] as const;
+
+function hashText(content: string): string {
+  return crypto.createHash("sha256").update(content, "utf8").digest("hex");
+}
 
 export type SkillFlowAppOptions = {
   builtInSkillsRoot?: string;
@@ -893,6 +904,240 @@ export class SkillFlowApp {
       },
       () => this.addSourceImpl(locator, options),
     );
+  }
+
+  async saveSkillDocument(
+    input: SaveSkillDocumentInput,
+  ): Promise<Result<SaveSkillDocumentResult>> {
+    return this.runSerializedMutation(() => this.saveSkillDocumentImpl(input));
+  }
+
+  private async saveSkillDocumentImpl(
+    input: SaveSkillDocumentInput,
+  ): Promise<Result<SaveSkillDocumentResult>> {
+    const state = await this.stateStore.readState();
+    const source = state.manifest.sources.find((candidate) => candidate.id === input.sourceId);
+    const sourceLock = state.lockFile.sources[input.sourceId];
+    if (!source || !sourceLock) {
+      return fail({ code: "SOURCE_NOT_FOUND", message: `Skills group id '${input.sourceId}' is not registered.` });
+    }
+    if (source.ownership === "external" || sourceLock.ownership === "external") {
+      return fail({
+        code: "SOURCE_EXTERNAL_READ_ONLY",
+        message: `Source '${input.sourceId}' is owned by an external installer and is read-only.`,
+      });
+    }
+    if (source.kind !== "local") {
+      return fail({
+        code: "SOURCE_KIND_READ_ONLY",
+        message: `Only managed local sources can be edited in the desktop workspace.`,
+      });
+    }
+
+    const leaf = state.lockFile.leafInventory.find(
+      (candidate) => candidate.id === input.leafId && candidate.sourceId === input.sourceId,
+    );
+    if (!leaf || !sourceLock.leafIds.includes(input.leafId)) {
+      return fail({ code: "SKILL_NOT_FOUND", message: `Skill '${input.leafId}' is not part of source '${input.sourceId}'.` });
+    }
+
+    const relativePath = input.relativePath.replaceAll("\\", "/").trim();
+    const documentPath = path.resolve(sourceLock.localPath, relativePath);
+    const expectedSkillPath = path.resolve(leaf.skillFilePath);
+    if (
+      !relativePath ||
+      relativePath === "." ||
+      path.isAbsolute(input.relativePath) ||
+      !isPathInside(sourceLock.localPath, documentPath) ||
+      documentPath !== expectedSkillPath ||
+      path.basename(documentPath) !== "SKILL.md"
+    ) {
+      return fail({
+        code: "DOCUMENT_PATH_INVALID",
+        message: `Document path '${input.relativePath}' is outside the registered skill file.`,
+      });
+    }
+
+    let currentContent: string;
+    try {
+      currentContent = await fs.readFile(documentPath, "utf8");
+    } catch (error) {
+      return fail({ code: "DOCUMENT_NOT_FOUND", message: `Unable to read ${relativePath}: ${String(error)}` });
+    }
+    const previousContentHash = hashText(currentContent);
+    if (previousContentHash !== input.openedContentHash) {
+      return fail({
+        code: "DOCUMENT_CONFLICT",
+        message: `The document changed on disk after it was opened.`,
+      });
+    }
+
+    const parsed = parseSkillFile(input.content, path.basename(path.dirname(documentPath)));
+    if (!parsed.valid) {
+      return fail({
+        code: "DOCUMENT_INVALID",
+        message: parsed.reason,
+      });
+    }
+
+    const tempPath = `${documentPath}.${process.pid}.${crypto.randomUUID()}.tmp`;
+    const originalMode = await fs.stat(documentPath).then((stats) => stats.mode).catch(() => undefined);
+    try {
+      await fs.writeFile(tempPath, input.content, "utf8");
+      if (originalMode !== undefined) await fs.chmod(tempPath, originalMode);
+      await fs.rename(tempPath, documentPath);
+    } catch (error) {
+      await fs.rm(tempPath, { force: true }).catch(() => {});
+      return fail({ code: "DOCUMENT_WRITE_FAILED", message: `Unable to save ${relativePath}: ${String(error)}` });
+    }
+
+    const scanned = await this.inventoryService.scanSource(input.sourceId, sourceLock.localPath, source.displayName);
+    const nextLeaf = scanned.leafs.find((candidate) => candidate.id === input.leafId);
+    if (!nextLeaf || nextLeaf.skillFilePath !== expectedSkillPath) {
+      await this.restoreSkillDocument(documentPath, currentContent);
+      return fail({ code: "DOCUMENT_INVALID", message: "Saved content no longer matches the registered skill inventory." });
+    }
+
+    const nextManifest = this.cloneAuthorityManifest(state.manifest);
+    const nextLockFile = this.cloneLockFile(state.lockFile);
+    nextLockFile.leafInventory = [
+      ...nextLockFile.leafInventory.filter((candidate) => candidate.sourceId !== input.sourceId),
+      ...scanned.leafs,
+    ];
+    const contentHash = await hashDirectory(sourceLock.localPath);
+    const revision: SourceRevision = {
+      provider: "local",
+      contentHash,
+      capturedAt: new Date().toISOString(),
+    };
+    const nextSourceLock = {
+      ...sourceLock,
+      revision,
+      contentHash,
+      leafIds: scanned.leafs.map((candidate) => candidate.id),
+    };
+    nextLockFile.sources[input.sourceId] = nextSourceLock;
+    const nextSource = nextManifest.sources.find((candidate) => candidate.id === input.sourceId);
+    if (nextSource) nextSource.updatedAt = new Date().toISOString();
+
+    const reconciled = await this.deploymentReconciler.reconcile({
+      manifest: nextManifest,
+      lockFile: nextLockFile,
+      sourceIds: [input.sourceId],
+      adapters: this.createAdaptersForPreferences(state.preferences),
+    });
+    if (!reconciled.ok) {
+      await this.restoreSkillDocument(documentPath, currentContent);
+      return fail(reconciled.errors, reconciled.warnings);
+    }
+
+    await this.stateStore.writeState({
+      ...state,
+      manifest: nextManifest,
+      lockFile: nextLockFile,
+    });
+
+    const reconciledProjections = reconciled.data.actions.map((action) => ({
+      target: action.target,
+      strategy: action.strategy,
+      targetPath: action.targetPath,
+      status: action.kind === "blocked"
+        ? "blocked" as const
+        : action.kind === "noop"
+          ? "unchanged" as const
+          : "updated" as const,
+    }));
+    const resultRevision = nextSourceLock.revision;
+    return ok({
+      sourceId: input.sourceId,
+      leafId: input.leafId,
+      relativePath: input.relativePath,
+      openedContentHash: input.openedContentHash,
+      previousContentHash,
+      contentHash: hashText(input.content),
+      revision: resultRevision,
+      reconciledProjections,
+    }, reconciled.warnings);
+  }
+
+  private async restoreSkillDocument(documentPath: string, content: string): Promise<void> {
+    const tempPath = `${documentPath}.${process.pid}.${crypto.randomUUID()}.restore`;
+    await fs.writeFile(tempPath, content, "utf8");
+    await fs.rename(tempPath, documentPath);
+  }
+
+  async createLocalSkill(
+    input: CreateLocalSkillInput,
+  ): Promise<Result<CreateLocalSkillResult>> {
+    return this.runSerializedMutation(() => this.createLocalSkillImpl(input));
+  }
+
+  private async createLocalSkillImpl(
+    input: CreateLocalSkillInput,
+  ): Promise<Result<CreateLocalSkillResult>> {
+    const name = input.name.trim();
+    const description = input.description.trim();
+    const sourceId = slugify(name);
+    if (!name || !description) {
+      return fail({ code: "LOCAL_SKILL_FIELDS_REQUIRED", message: "Skill name and description are required." });
+    }
+    if (!sourceId) {
+      return fail({ code: "LOCAL_SKILL_NAME_INVALID", message: "Skill name must contain letters or numbers." });
+    }
+    if (description.length > 1_024) {
+      return fail({ code: "LOCAL_SKILL_DESCRIPTION_TOO_LONG", message: "Skill description must be 1,024 characters or fewer." });
+    }
+    const state = await this.stateStore.readState();
+    if (state.manifest.sources.some((source) => source.id === sourceId)) {
+      return fail({ code: "SOURCE_EXISTS", message: `Skills group id '${sourceId}' is already registered.` });
+    }
+    const localRoot = path.resolve(input.path?.trim() || path.join(this.stateStore.rootPath, "source", "local"));
+    const managedLocalRoot = path.resolve(path.join(this.stateStore.rootPath, "source", "local"));
+    if (localRoot !== managedLocalRoot) {
+      return fail({ code: "SOURCE_CHECKOUT_PATH_INVALID", message: "New local skills must be created inside the managed local source root." });
+    }
+    const targetSourcePath = path.join(localRoot, sourceId);
+    if (await pathExists(targetSourcePath)) {
+      return fail({ code: "SOURCE_CHECKOUT_PATH_EXISTS", message: `A local skill already exists at ${targetSourcePath}.` });
+    }
+
+    const temporarySourcePath = path.join(this.stateStore.rootPath, `.create-local-${crypto.randomUUID()}`);
+    const skillContent = `---\nname: ${sourceId}\ndescription: |\n  ${description.replaceAll("\n", "\n  ")}\n---\n\n# ${name}\n\n${description}\n`;
+    try {
+      await ensureDir(temporarySourcePath);
+      await fs.writeFile(path.join(temporarySourcePath, "SKILL.md"), skillContent, "utf8");
+      const added = await this.sourceAuthorityService.addSource(temporarySourcePath, {
+        sourceIdOverride: sourceId,
+        displayNameOverride: name,
+      });
+      if (!added.ok) return fail(added.errors, added.warnings);
+      const draft: DraftBinding = {
+        selectedLeafIds: added.data.leafs.map((leaf) => leaf.id),
+        enabledTargets: [...new Set(input.enabledTargets)],
+      };
+      const applied = await this.applyDraftImpl(sourceId, draft, { kind: "global" });
+      if (!applied.ok) {
+        return fail(applied.errors, [
+          ...added.warnings,
+          ...applied.warnings,
+          { code: "LOCAL_SKILL_CREATED_UNDEPLOYED", message: `Skill '${name}' was created at ${targetSourcePath} and can be deployed after the issue is fixed.` },
+        ]);
+      }
+      const finalState = await this.stateStore.readState();
+      const finalLock = finalState.lockFile.sources[sourceId];
+      const revision: SourceRevision = finalLock?.revision ?? { provider: "local", capturedAt: new Date().toISOString() };
+      return ok({
+        sourceId,
+        skillId: added.data.leafs[0]?.id ?? `${sourceId}:.`,
+        sourcePath: finalLock?.localPath ?? targetSourcePath,
+        targetPaths: finalState.lockFile.projections
+          .filter((projection) => projection.sourceId === sourceId && projection.status === "active")
+          .map((projection) => ({ target: projection.target, path: projection.targetPath, strategy: projection.strategy })),
+        revision,
+      }, [...added.warnings, ...applied.warnings]);
+    } finally {
+      await fs.rm(temporarySourcePath, { recursive: true, force: true }).catch(() => {});
+    }
   }
 
   async prepareAddSource(

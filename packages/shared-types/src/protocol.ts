@@ -35,6 +35,8 @@ export const BRIDGE_COMMAND_NAMES = [
   "project-scope-status",
   "sync-project-scope",
   "set-project-skill-override",
+  "save-skill-document",
+  "create-local-skill",
   "save-settings",
 ] as const;
 
