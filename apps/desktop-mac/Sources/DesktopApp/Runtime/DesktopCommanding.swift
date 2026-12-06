@@ -2,10 +2,12 @@ import Foundation
 
 protocol DesktopSettingsCommanding: Sendable {
     func saveSettings(customTargets: [[String: String]], agentDisplayOrder: [String]) async throws -> BridgeResponse
+    func saveSkillUpdateAutomation(enabled: Bool, mode: String, intervalMinutes: Int, updateRemovedSkills: Bool, updateChangedHere: Bool) async throws -> BridgeResponse
 }
 
 protocol DesktopSourceMutationCommanding: DesktopSourceApplying {
     func togglePinnedSource(sourceId: String) async throws -> BridgeResponse
+    func checkUpdates(sourceIds: [String]?, projectIds: [String]?, forceScan: Bool) async throws -> BridgeResponse
     func updateSources(_ sourceIds: [String]?, onProgress: UpdateProgressHandler?) async throws -> BridgeResponse
     func renameSource(sourceId: String, displayName: String) async throws -> BridgeResponse
 }
@@ -52,10 +54,14 @@ extension DesktopSettingsCommanding {
     func saveSettings(customTargets: [[String: String]], agentDisplayOrder: [String]) async throws -> BridgeResponse {
         throw BridgeClientError.invalidResponse
     }
+    func saveSkillUpdateAutomation(enabled: Bool, mode: String, intervalMinutes: Int, updateRemovedSkills: Bool, updateChangedHere: Bool) async throws -> BridgeResponse {
+        throw BridgeClientError.invalidResponse
+    }
 }
 
 extension DesktopSourceMutationCommanding {
     func togglePinnedSource(sourceId: String) async throws -> BridgeResponse { throw BridgeClientError.invalidResponse }
+    func checkUpdates(sourceIds: [String]?, projectIds: [String]?, forceScan: Bool) async throws -> BridgeResponse { throw BridgeClientError.invalidResponse }
     func updateSources(_ sourceIds: [String]?, onProgress: UpdateProgressHandler?) async throws -> BridgeResponse { throw BridgeClientError.invalidResponse }
     func renameSource(sourceId: String, displayName: String) async throws -> BridgeResponse { throw BridgeClientError.invalidResponse }
 }

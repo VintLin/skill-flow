@@ -40,7 +40,10 @@ struct DesktopSettingsStore {
             selectedProjectScope: loadSelectedProjectScope(),
             recentProjectScopes: loadRecentProjectScopes(),
             agentDisplayPreferences: AgentDisplayCatalog.normalize(loadAgentDisplayPreferences(), customAgents: loadCustomAgents()),
-            customAgents: loadCustomAgents()
+            customAgents: loadCustomAgents(),
+            skillUpdateEnabled: userDefaults.object(forKey: SettingsViewModel.skillUpdateEnabledKey) as? Bool ?? false,
+            skillUpdateMode: userDefaults.string(forKey: SettingsViewModel.skillUpdateModeKey) ?? "check-only",
+            skillUpdateIntervalMinutes: userDefaults.object(forKey: SettingsViewModel.skillUpdateIntervalKey) as? Int ?? 60
         )
     }
 
@@ -53,6 +56,9 @@ struct DesktopSettingsStore {
         userDefaults.set(state.themeAccentRawValue, forKey: SettingsViewModel.themeAccentKey)
         userDefaults.set(state.homeCardDensityRawValue, forKey: SettingsViewModel.homeCardDensityKey)
         userDefaults.set(state.menuCardDensityRawValue, forKey: SettingsViewModel.menuCardDensityKey)
+        userDefaults.set(state.skillUpdateEnabled, forKey: SettingsViewModel.skillUpdateEnabledKey)
+        userDefaults.set(state.skillUpdateMode, forKey: SettingsViewModel.skillUpdateModeKey)
+        userDefaults.set(state.skillUpdateIntervalMinutes, forKey: SettingsViewModel.skillUpdateIntervalKey)
         let encodedProjectScope = try? encoder.encode(state.selectedProjectScope)
         userDefaults.set(encodedProjectScope, forKey: SettingsViewModel.selectedProjectScopeKey)
         let encodedRecentProjectScopes = try? encoder.encode(state.recentProjectScopes)

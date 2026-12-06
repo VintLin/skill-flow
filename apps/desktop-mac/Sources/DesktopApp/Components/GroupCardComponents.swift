@@ -749,6 +749,12 @@ struct SharedGroupCard: View {
                     .foregroundStyle(AppTheme.statusError(for: theme))
                     .fixedSize()
                 }
+                if let updateStatus = card.updateStatus {
+                    Text(t("group.update.status.\(updateStatus)"))
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(updateStatusColor(updateStatus))
+                        .lineLimit(1)
+                }
                 if Self.showsOriginalNameIndicator(title: card.title, originalDisplayName: card.originalDisplayName) {
                     OriginalNameInfoIcon(text: originalNameHelpText ?? "", theme: theme)
                 }
@@ -762,6 +768,17 @@ struct SharedGroupCard: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
+        }
+    }
+
+    private func updateStatusColor(_ status: String) -> Color {
+        switch status {
+        case "changed-here", "upstream-removed", "check-failed":
+            return AppTheme.statusWarning(for: theme)
+        case "update-available", "skill-added":
+            return AppTheme.brand(for: accent, in: theme)
+        default:
+            return AppTheme.statusSuccess(for: theme)
         }
     }
 

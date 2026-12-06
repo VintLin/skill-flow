@@ -47,6 +47,7 @@ describe("bridge protocol", () => {
       "usage-snapshot",
       "add",
       "apply",
+      "check-updates",
       "update",
       "uninstall",
       "forget-project",

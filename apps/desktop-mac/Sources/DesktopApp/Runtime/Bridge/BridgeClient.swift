@@ -581,6 +581,23 @@ final class BridgeClient: @unchecked Sendable {
         }
     }
 
+    func saveSkillUpdateAutomation(enabled: Bool, mode: String, intervalMinutes: Int, updateRemovedSkills: Bool, updateChangedHere: Bool) async throws -> BridgeResponse {
+        try await mutationCoordinator.runMutation {
+            try await self.send(
+                command: .saveSettings,
+                payload: [
+                    "skillUpdateAutomation": AnyCodable([
+                        "enabled": enabled,
+                        "mode": mode,
+                        "intervalMinutes": intervalMinutes,
+                        "updateRemovedSkills": updateRemovedSkills,
+                        "updateChangedHere": updateChangedHere,
+                    ])
+                ]
+            )
+        }
+    }
+
     func togglePinnedSource(sourceId: String) async throws -> BridgeResponse {
         try await mutationCoordinator.runMutation {
             try await self.send(command: .togglePin, payload: ["sourceId": AnyCodable(sourceId)])
@@ -595,6 +612,13 @@ final class BridgeClient: @unchecked Sendable {
 
     func updateAll() async throws -> BridgeResponse {
         try await updateSources(nil)
+    }
+
+    func checkUpdates(sourceIds: [String]?, projectIds: [String]? = nil, forceScan: Bool = false) async throws -> BridgeResponse {
+        var payload: [String: AnyCodable] = ["forceScan": AnyCodable(forceScan)]
+        if let sourceIds { payload["sourceIds"] = AnyCodable(sourceIds) }
+        if let projectIds { payload["projectIds"] = AnyCodable(projectIds) }
+        return try await send(command: .checkUpdates, payload: payload)
     }
 
     func updateSources(_ sourceIds: [String]?, onProgress: UpdateProgressHandler? = nil) async throws -> BridgeResponse {

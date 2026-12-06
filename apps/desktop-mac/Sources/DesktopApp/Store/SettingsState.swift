@@ -44,4 +44,7 @@ struct SettingsState: Equatable {
     var recentProjectScopes: [RecentProjectScopeItem] = []
     var agentDisplayPreferences: [AgentDisplayPreference] = []
     var customAgents: [CustomAgentDefinition] = []
+    var skillUpdateEnabled: Bool = false
+    var skillUpdateMode: String = "check-only"
+    var skillUpdateIntervalMinutes: Int = 60
 }

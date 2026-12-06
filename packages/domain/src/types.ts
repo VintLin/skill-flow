@@ -1410,6 +1410,7 @@ export type PreferencesFile = {
   customTargets: CustomTargetDefinition[];
   agentDisplayOrder: DeploymentTargetId[];
   projectScopePolicies?: Record<string, ProjectScopePolicy>;
+  skillUpdateAutomation?: SkillUpdateAutomationPolicy;
 };
 
 export type SkillCollectionMemberOrigin = {
@@ -1580,6 +1581,106 @@ export type SourceUpdateResult = {
   precheckFallbackSourceIds?: SourceId[];
   diffs?: SourceUpdateDiff[];
   diagnostics?: Diagnostic[];
+  decisionsRequired?: Array<{
+    sourceId: SourceId;
+    leafId: SkillLeafId;
+    reason: "changed-here" | "upstream-removed" | "invalidated";
+    path?: string;
+  }>;
+  backups?: BackupRecord[];
+};
+
+export type UpdateCheckChangeKind =
+  | "none"
+  | "content-changed"
+  | "skill-added"
+  | "skill-removed"
+  | "skill-moved"
+  | "skill-invalidated"
+  | "changed-here"
+  | "blocked"
+  | "unknown";
+
+export type LocalChangeEvidence = {
+  scope: "global-target" | "project-target" | "source-checkout";
+  path: string;
+  baselineHash: string;
+  currentHash?: string;
+  sourceId: SourceId;
+  leafId: SkillLeafId;
+  target?: DeploymentTargetId;
+  detectedAt: string;
+};
+
+export type UpdateCheckItem = {
+  sourceId: SourceId;
+  status:
+    | "up-to-date"
+    | "update-available"
+    | "changed-here"
+    | "upstream-removed"
+    | "check-failed"
+    | "unsupported";
+  currentRevision?: SourceRevision;
+  upstreamRevision?: SourceRevision;
+  added: SourceUpdateDiff[];
+  removed: SourceUpdateDiff[];
+  changed: SourceUpdateDiff[];
+  localChanges: LocalChangeEvidence[];
+  affectedProjections: Array<{
+    projectId?: string;
+    target: DeploymentTargetId;
+    targetPath: string;
+    strategy: DeploymentStrategy;
+  }>;
+  preparationId?: string;
+  checkedAt: string;
+  diagnostics: Diagnostic[];
+};
+
+export type UpdateCheckResult = {
+  checkedAt: string;
+  status: "up-to-date" | "updates-available" | "partial" | "failed";
+  items: UpdateCheckItem[];
+  warnings: Warning[];
+};
+
+export type UpdateResolution =
+  | { sourceId: SourceId; leafId: SkillLeafId; action: "use-upstream" }
+  | { sourceId: SourceId; leafId: SkillLeafId; action: "keep-local" }
+  | { sourceId: SourceId; leafId: SkillLeafId; action: "defer" };
+
+export type BackupRecord = {
+  backupId: string;
+  sourceId: SourceId;
+  leafId?: SkillLeafId;
+  scope: "source-checkout" | "global-target" | "project-target";
+  originalPath: string;
+  backupPath: string;
+  originalContentHash?: string;
+  archivedAt: string;
+  reason: "pre-update" | "upstream-removed" | "changed-here" | "recovery-retention";
+  transactionId: string;
+  manifestPath: string;
+};
+
+export type BackupManifest = {
+  schemaVersion: 1;
+  backupId: string;
+  transactionId: string;
+  sourceId: string;
+  createdAt: string;
+  records: BackupRecord[];
+  retentionClass: "normal" | "pinned";
+};
+
+export type SkillUpdateAutomationPolicy = {
+  enabled: boolean;
+  mode: "check-only" | "safe-auto-update";
+  intervalMinutes: number;
+  updateRemovedSkills: boolean;
+  updateChangedHere: boolean;
+  lastScheduledCheckAt?: string;
 };
 
 export type RepairTargetsResult = {

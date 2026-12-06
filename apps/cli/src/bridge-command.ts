@@ -18,6 +18,8 @@ import {
   type UsageRefreshTrigger,
   type UsageSnapshotFilters,
   type SourceUpdateProgress,
+  type UpdateResolution,
+  type SkillUpdateAutomationPolicy,
 } from "@skill-flow/domain/types";
 import type {
   SkillFlowApp,
@@ -346,7 +348,29 @@ const bridgeCommandHandlers = {
   update: async (app, request, onUpdateProgress) => {
     const payload = expectOptionalObject(request.payload, "update");
     const sourceIds = parseOptionalStringArray(payload?.sourceIds, "update.sourceIds");
-    return runBridgeMutationWithWorkspace(app, request, () => app.updateSources(sourceIds, onUpdateProgress));
+    const mode = parseOptionalUpdateMode(payload?.mode, "update.mode");
+    const archive = parseOptionalArchiveMode(payload?.archive, "update.archive");
+    const resolutions = parseOptionalUpdateResolutions(payload?.resolutions, "update.resolutions");
+    const checkToken = expectOptionalString(payload?.checkToken, "checkToken", "update");
+    return runBridgeMutationWithWorkspace(app, request, () => app.updateSources(sourceIds, onUpdateProgress, {
+      ...(mode ? { mode } : {}),
+      ...(archive ? { archive } : {}),
+      ...(resolutions ? { resolutions } : {}),
+      ...(checkToken ? { checkToken } : {}),
+    }));
+  },
+  "check-updates": async (app, request) => {
+    const payload = expectOptionalObject(request.payload, "check-updates");
+    const sourceIds = parseOptionalStringArray(payload?.sourceIds, "check-updates.sourceIds");
+    const projectIds = parseOptionalStringArray(payload?.projectIds, "check-updates.projectIds");
+    const includeExternal = expectOptionalBoolean(payload?.includeExternal, "includeExternal", "check-updates");
+    const forceScan = expectOptionalBoolean(payload?.forceScan, "forceScan", "check-updates");
+    return runBridgeResult(request, () => app.checkUpdates({
+      ...(sourceIds ? { sourceIds } : {}),
+      ...(projectIds ? { projectIds } : {}),
+      ...(includeExternal !== undefined ? { includeExternal } : {}),
+      ...(forceScan !== undefined ? { forceScan } : {}),
+    }));
   },
   uninstall: async (app, request) => {
     const payload = expectObjectPayload(request.payload, "uninstall");
@@ -431,12 +455,20 @@ const bridgeCommandHandlers = {
   },
   "save-settings": async (app, request) => {
     const payload = expectObjectPayload(request.payload, "save-settings");
-    const customTargets = expectCustomTargets(payload.customTargets);
+    const customTargets = payload.customTargets === undefined ? undefined : expectCustomTargets(payload.customTargets);
     const agentDisplayOrder = parseOptionalStringArray(
       payload.agentDisplayOrder,
       "save-settings.agentDisplayOrder",
-    ) ?? [];
-    return runBridgeResult(request, () => app.saveSettings({ customTargets, agentDisplayOrder }));
+    );
+    const skillUpdateAutomation = parseOptionalSkillUpdateAutomation(
+      payload.skillUpdateAutomation,
+      "save-settings.skillUpdateAutomation",
+    );
+    return runBridgeResult(request, () => app.saveSettings({
+      ...(customTargets ? { customTargets } : {}),
+      ...(agentDisplayOrder ? { agentDisplayOrder } : {}),
+      ...(skillUpdateAutomation ? { skillUpdateAutomation } : {}),
+    }));
   },
 } satisfies BridgeCommandHandlerMap;
 
@@ -584,6 +616,13 @@ function expectOptionalBoolean(
   }
   if (typeof value !== "boolean") {
     throw new Error(`Bridge command '${command}' requires boolean field '${field}' when provided.`);
+  }
+  return value;
+}
+
+function expectBoolean(value: JsonValue | undefined, field: string, command: string): boolean {
+  if (typeof value !== "boolean") {
+    throw new Error(`Bridge command '${command}' requires boolean field '${field}'.`);
   }
   return value;
 }
@@ -793,6 +832,61 @@ function expectCustomTargets(value: JsonValue | undefined) {
       updatedAt: expectString(entry.updatedAt, `customTargets[${index}].updatedAt`, "save-settings"),
     };
   });
+}
+
+function parseOptionalUpdateMode(value: JsonValue | undefined, field: string): "apply" | "apply-safe" | undefined {
+  if (value === undefined) return undefined;
+  if (value === "apply" || value === "apply-safe") return value;
+  throw new Error(`Field '${field}' must be 'apply' or 'apply-safe'.`);
+}
+
+function parseOptionalArchiveMode(value: JsonValue | undefined, field: string): "required" | "best-effort" | undefined {
+  if (value === undefined) return undefined;
+  if (value === "required" || value === "best-effort") return value;
+  throw new Error(`Field '${field}' must be 'required' or 'best-effort'.`);
+}
+
+function parseOptionalUpdateResolutions(value: JsonValue | undefined, field: string): UpdateResolution[] | undefined {
+  if (value === undefined) return undefined;
+  if (!Array.isArray(value)) throw new Error(`Field '${field}' must be an array.`);
+  return value.map((entry, index) => {
+    if (!isJsonObject(entry)) throw new Error(`Field '${field}[${index}]' must be an object.`);
+    const action = entry.action;
+    if (action !== "use-upstream" && action !== "keep-local" && action !== "defer") {
+      throw new Error(`Field '${field}[${index}].action' is invalid.`);
+    }
+    return {
+      sourceId: expectString(entry.sourceId, `${field}[${index}].sourceId`, "update"),
+      leafId: expectString(entry.leafId, `${field}[${index}].leafId`, "update"),
+      action,
+    } as UpdateResolution;
+  });
+}
+
+function parseOptionalSkillUpdateAutomation(
+  value: JsonValue | undefined,
+  field: string,
+): SkillUpdateAutomationPolicy | undefined {
+  if (value === undefined) return undefined;
+  if (!isJsonObject(value)) throw new Error(`Field '${field}' must be an object.`);
+  const mode = value.mode;
+  if (mode !== "check-only" && mode !== "safe-auto-update") {
+    throw new Error(`Field '${field}.mode' is invalid.`);
+  }
+  const intervalMinutes = value.intervalMinutes;
+  if (typeof intervalMinutes !== "number" || !Number.isInteger(intervalMinutes) || ![15, 30, 60, 180].includes(intervalMinutes)) {
+    throw new Error(`Field '${field}.intervalMinutes' must be one of 15, 30, 60, or 180.`);
+  }
+  return {
+    enabled: expectBoolean(value.enabled, `${field}.enabled`, "save-settings"),
+    mode,
+    intervalMinutes,
+    updateRemovedSkills: expectBoolean(value.updateRemovedSkills, `${field}.updateRemovedSkills`, "save-settings"),
+    updateChangedHere: expectBoolean(value.updateChangedHere, `${field}.updateChangedHere`, "save-settings"),
+    ...(value.lastScheduledCheckAt !== undefined
+      ? { lastScheduledCheckAt: expectString(value.lastScheduledCheckAt, `${field}.lastScheduledCheckAt`, "save-settings") }
+      : {}),
+  };
 }
 
 function expectProjectScope(value: JsonValue | undefined): ProjectScope {

@@ -27,6 +27,7 @@ final class BridgeProtocolCatalogTests: XCTestCase {
             "import-source",
             "external-update",
             "add",
+            "check-updates",
             "update",
         ])
     }

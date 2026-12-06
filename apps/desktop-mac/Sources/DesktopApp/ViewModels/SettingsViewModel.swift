@@ -35,6 +35,9 @@ final class SettingsViewModel {
     nonisolated static let recentProjectScopesKey = "desktop.recentProjectScopes"
     nonisolated static let agentDisplayPreferencesKey = DesktopWorkspaceMemoryStore.agentDisplayPreferencesKey
     nonisolated static let customAgentsKey = "desktop.customAgents"
+    nonisolated static let skillUpdateEnabledKey = "desktop.skillUpdate.enabled"
+    nonisolated static let skillUpdateModeKey = "desktop.skillUpdate.mode"
+    nonisolated static let skillUpdateIntervalKey = "desktop.skillUpdate.intervalMinutes"
     private let state: DesktopAppState
     private let store: DesktopSettingsStore
     private let commandFacade: (any DesktopSettingsCommanding)?
@@ -43,6 +46,21 @@ final class SettingsViewModel {
 
     var updateSnapshot: AppUpdateSnapshot { updater.snapshot }
     var currentVersion: String { updater.snapshot.currentVersion }
+
+    var skillUpdateEnabled: Bool {
+        get { state.settings.skillUpdateEnabled }
+        set { state.settings.skillUpdateEnabled = newValue; store.save(state.settings); syncSharedSettings() }
+    }
+
+    var skillUpdateMode: String {
+        get { state.settings.skillUpdateMode }
+        set { state.settings.skillUpdateMode = newValue; store.save(state.settings); syncSharedSettings() }
+    }
+
+    var skillUpdateIntervalMinutes: Int {
+        get { state.settings.skillUpdateIntervalMinutes }
+        set { state.settings.skillUpdateIntervalMinutes = newValue; store.save(state.settings); syncSharedSettings() }
+    }
 
     var autoLaunch: Bool {
         get { state.settings.autoLaunch }
@@ -416,6 +434,13 @@ final class SettingsViewModel {
             _ = try? await commandFacade.saveSettings(
                 customTargets: customTargets,
                 agentDisplayOrder: order
+            )
+            _ = try? await commandFacade.saveSkillUpdateAutomation(
+                enabled: state.settings.skillUpdateEnabled,
+                mode: state.settings.skillUpdateMode,
+                intervalMinutes: state.settings.skillUpdateIntervalMinutes,
+                updateRemovedSkills: false,
+                updateChangedHere: false
             )
         }
     }

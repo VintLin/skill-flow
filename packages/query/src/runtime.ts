@@ -58,6 +58,9 @@ import type {
   SourceBinding,
   SourceUpdateResult,
   SourceUpdateProgress,
+  UpdateCheckResult,
+  UpdateResolution,
+  SkillUpdateAutomationPolicy,
   UnifiedSourceSnapshot,
   CollectionViewRecord,
   CollectionSkillRef,
@@ -73,6 +76,7 @@ import { StateStore } from "@skill-flow/storage/state-store";
 import { UsageStore } from "@skill-flow/storage/usage-store";
 import { ImportPreparationCacheStore } from "@skill-flow/storage/import-preparation-cache-store";
 import { SecurityScanCacheStore } from "@skill-flow/storage/security-scan-cache-store";
+import { UpdateCheckCacheStore } from "@skill-flow/storage/update-check-cache-store";
 import {
   isImportDataCacheExpired,
 } from "@skill-flow/storage/import-data-cache";
@@ -153,6 +157,8 @@ import { RecentProjectService } from "@skill-flow/core-engine/services/recent-pr
 import { SkillUsageService } from "@skill-flow/core-engine/services/skill-usage-service";
 import { SourceAuthorityService } from "@skill-flow/core-engine/services/source-authority-service";
 import { SourceCheckoutService } from "@skill-flow/core-engine/services/source-checkout-service";
+import { SourceUpdateCheckService, type SourceUpdateCheckOptions } from "@skill-flow/core-engine/services/source-update-check-service";
+import { BackupStore } from "@skill-flow/core-engine/services/backup-store";
 import {
   StateMigrationService,
   StateMigrationError,
@@ -294,6 +300,12 @@ type SourceTargetUpdateResult = {
 type SourceTargetUpdateOptions = {
   allSkills?: boolean;
 };
+type UpdateSourcesOptions = {
+  checkToken?: string;
+  resolutions?: UpdateResolution[];
+  mode?: "apply" | "apply-safe";
+  archive?: "required" | "best-effort";
+};
 export type ImportManifestOptions = {
   sources: Array<{
     source: string;
@@ -383,6 +395,25 @@ function normalizePreferencesFile(preferences: PreferencesFile): PreferencesFile
     customTargets: preferences.customTargets.map((target) => ({ ...target })),
     agentDisplayOrder: [...preferences.agentDisplayOrder],
     projectScopePolicies: normalizeProjectScopePolicies(preferences.projectScopePolicies),
+    ...(preferences.skillUpdateAutomation ? {
+      skillUpdateAutomation: normalizeSkillUpdateAutomation(preferences.skillUpdateAutomation),
+    } : {}),
+  };
+}
+
+function normalizeSkillUpdateAutomation(
+  policy: SkillUpdateAutomationPolicy,
+): SkillUpdateAutomationPolicy {
+  const intervalMinutes = [15, 30, 60, 180].includes(policy.intervalMinutes)
+    ? policy.intervalMinutes
+    : 60;
+  return {
+    enabled: policy.enabled === true,
+    mode: policy.mode === "safe-auto-update" ? "safe-auto-update" : "check-only",
+    intervalMinutes,
+    updateRemovedSkills: policy.updateRemovedSkills === true,
+    updateChangedHere: policy.updateChangedHere === true,
+    ...(policy.lastScheduledCheckAt ? { lastScheduledCheckAt: policy.lastScheduledCheckAt } : {}),
   };
 }
 
@@ -492,6 +523,8 @@ export class SkillFlowApp {
   readonly inventoryService: InventoryService;
   readonly sourceCheckoutService: SourceCheckoutService;
   readonly sourceAuthorityService: SourceAuthorityService;
+  readonly sourceUpdateCheckService: SourceUpdateCheckService;
+  readonly backupStore: BackupStore;
   readonly externalSourceLifecycle: ExternalSourceLifecycle;
   readonly importPreparationService: ImportPreparationService;
   readonly securityScanner: SecurityScanner;
@@ -528,6 +561,12 @@ export class SkillFlowApp {
       sourceRoot: path.join(this.stateStore.rootPath, "source"),
       inventoryService: this.inventoryService,
     });
+    this.sourceUpdateCheckService = new SourceUpdateCheckService({
+      stateStore: this.stateStore,
+      checkoutService: this.sourceCheckoutService,
+      cacheStore: new UpdateCheckCacheStore(this.store.rootPath),
+    });
+    this.backupStore = new BackupStore();
     this.sourceAuthorityService = new SourceAuthorityService({
       stateStore: this.stateStore,
       checkoutService: this.sourceCheckoutService,
@@ -1986,23 +2025,27 @@ export class SkillFlowApp {
   }
 
   async saveSettings(input: {
-    customTargets: PreferencesFile["customTargets"];
-    agentDisplayOrder: PreferencesFile["agentDisplayOrder"];
+    customTargets?: PreferencesFile["customTargets"];
+    agentDisplayOrder?: PreferencesFile["agentDisplayOrder"];
+    skillUpdateAutomation?: SkillUpdateAutomationPolicy;
   }): Promise<Result<{
     customTargets: PreferencesFile["customTargets"];
     agentDisplayOrder: PreferencesFile["agentDisplayOrder"];
+    skillUpdateAutomation?: SkillUpdateAutomationPolicy;
   }>> {
     return this.runSerializedMutation(async () => {
       const preferences = (await this.readRuntimeAuthorityView()).preferences;
       const saved = await this.writePreferences({
         ...preferences,
-        customTargets: input.customTargets,
-        agentDisplayOrder: input.agentDisplayOrder,
+        ...(input.customTargets ? { customTargets: input.customTargets } : {}),
+        ...(input.agentDisplayOrder ? { agentDisplayOrder: input.agentDisplayOrder } : {}),
+        ...(input.skillUpdateAutomation ? { skillUpdateAutomation: input.skillUpdateAutomation } : {}),
       });
       this.adapters = this.createAdaptersForPreferences(saved);
       return ok({
         customTargets: saved.customTargets,
         agentDisplayOrder: saved.agentDisplayOrder,
+        ...(saved.skillUpdateAutomation ? { skillUpdateAutomation: saved.skillUpdateAutomation } : {}),
       });
     });
   }
@@ -4469,14 +4512,22 @@ export class SkillFlowApp {
     );
   }
 
-  async updateSources(sourceIds?: string[], onProgress?: (progress: SourceUpdateProgress) => void): Promise<
+  async checkUpdates(options: SourceUpdateCheckOptions = {}): Promise<Result<UpdateCheckResult>> {
+    return this.sourceUpdateCheckService.check(options);
+  }
+
+  async updateSources(
+    sourceIds?: string[],
+    onProgress?: (progress: SourceUpdateProgress) => void,
+    options: UpdateSourcesOptions = {},
+  ): Promise<
     Result<SourceUpdateResult>
   > {
     return this.runAuditedMutation(
       "update-sources",
       { sourceIds: sourceIds ?? [] },
       async () => {
-        const result = await this.updateSourcesImpl(sourceIds, onProgress);
+        const result = await this.updateSourcesImpl(sourceIds, onProgress, options);
         if (!result.ok) {
           return result;
         }
@@ -4499,8 +4550,101 @@ export class SkillFlowApp {
   private async updateSourcesImpl(
     sourceIds?: string[],
     onProgress?: (progress: SourceUpdateProgress) => void,
+    options: UpdateSourcesOptions = {},
   ): Promise<Result<SourceUpdateResult>> {
-    return this.sourceLifecycle.updateSources(sourceIds, onProgress);
+    const check = await this.sourceUpdateCheckService.check(sourceIds ? { sourceIds } : {});
+    if (!check.ok) return fail(check.errors, check.warnings);
+
+    const resolutions = new Map(
+      (options.resolutions ?? []).map((resolution) => [`${resolution.sourceId}\0${resolution.leafId}`, resolution.action]),
+    );
+    const decisionsRequired: NonNullable<SourceUpdateResult["decisionsRequired"]> = [];
+    const backups: NonNullable<SourceUpdateResult["backups"]> = [];
+    for (const item of check.data.items) {
+      if (item.status === "check-failed" || item.status === "unsupported") continue;
+      const changed = item.localChanges.filter((change) => resolutions.get(`${item.sourceId}\0${change.leafId}`) !== "use-upstream");
+      for (const change of changed) {
+        decisionsRequired.push({
+          sourceId: item.sourceId,
+          leafId: change.leafId,
+          reason: "changed-here",
+          path: change.path,
+        });
+      }
+      for (const diff of item.removed) {
+        if (options.mode !== "apply-safe") continue;
+        if (resolutions.get(`${item.sourceId}\0${diff.leafId}`) !== "use-upstream") {
+          decisionsRequired.push({ sourceId: item.sourceId, leafId: diff.leafId, reason: "upstream-removed" });
+        }
+      }
+    }
+    if (decisionsRequired.length > 0) {
+      return fail({
+        code: "UPDATE_REQUIRES_DECISION",
+        message: "Update was paused because local changes or upstream removals require an explicit resolution.",
+      }, check.warnings, {
+        status: "partial",
+        updated: [],
+        decisionsRequired,
+      });
+    }
+
+    const transactionId = `update_${crypto.randomUUID()}`;
+    for (const item of check.data.items) {
+      for (const change of item.localChanges) {
+        const action = resolutions.get(`${item.sourceId}\0${change.leafId}`);
+        if (action !== "use-upstream") continue;
+        try {
+          const archived = await this.backupStore.archive({
+            sourceId: item.sourceId,
+            leafId: change.leafId,
+            scope: change.scope === "source-checkout"
+              ? "source-checkout"
+              : change.scope === "project-target" ? "project-target" : "global-target",
+            originalPath: change.path,
+            ...(change.currentHash ? { originalContentHash: change.currentHash } : {}),
+            reason: "changed-here",
+            transactionId,
+          });
+          backups.push(...archived.records);
+        } catch (error) {
+          if (options.archive === "best-effort") continue;
+          return fail({
+            code: "UPDATE_BACKUP_FAILED",
+            message: `Unable to archive local changes before updating '${item.sourceId}': ${String(error)}`,
+          }, check.warnings, { status: "failed", updated: [], backups });
+        }
+      }
+      for (const diff of item.removed) {
+        if (resolutions.get(`${item.sourceId}\0${diff.leafId}`) !== "use-upstream") continue;
+        for (const projection of item.affectedProjections.filter((candidate) => {
+          const lock = check.data.items.find((candidateItem) => candidateItem.sourceId === item.sourceId);
+          return lock !== undefined && candidate.targetPath.length > 0;
+        })) {
+          try {
+            const archived = await this.backupStore.archive({
+              sourceId: item.sourceId,
+              leafId: diff.leafId,
+              scope: projection.projectId ? "project-target" : "global-target",
+              originalPath: projection.targetPath,
+              reason: "upstream-removed",
+              transactionId,
+            });
+            backups.push(...archived.records);
+          } catch (error) {
+            if (options.archive === "best-effort") continue;
+            return fail({
+              code: "UPDATE_BACKUP_FAILED",
+              message: `Unable to archive removed skill '${diff.leafId}' before updating '${item.sourceId}': ${String(error)}`,
+            }, check.warnings, { status: "failed", updated: [], backups });
+          }
+        }
+      }
+    }
+
+    const updated = await this.sourceLifecycle.updateSources(sourceIds, onProgress);
+    if (!updated.ok) return updated;
+    return ok({ ...updated.data, ...(backups.length ? { backups } : {}) }, [...check.warnings, ...updated.warnings]);
   }
 
   async doctor(options: { projectPath?: string; includeProjectScope?: boolean } = {}): Promise<Result<DoctorReport>> {

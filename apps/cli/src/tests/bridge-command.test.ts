@@ -93,6 +93,36 @@ describe.sequential("bridge command dispatcher", () => {
     expect(response.data).toHaveProperty("pinnedSourceIds");
   });
 
+  test("dispatches check-updates as a read-only query with strict optional payload fields", async () => {
+    const app = {
+      checkUpdates: vi.fn(async () => ok({
+        checkedAt: "2026-12-07T00:00:00.000Z",
+        status: "up-to-date" as const,
+        items: [],
+        warnings: [],
+      })),
+    } as unknown as SkillFlowApp;
+
+    const response = await executeBridgeRequest(app, {
+      protocolVersion: PROTOCOL_VERSION,
+      command: "check-updates",
+      payload: {
+        sourceIds: ["source"],
+        projectIds: ["project"],
+        includeExternal: false,
+        forceScan: true,
+      },
+    });
+
+    expect(response.ok).toBe(true);
+    expect(app.checkUpdates).toHaveBeenCalledWith({
+      sourceIds: ["source"],
+      projectIds: ["project"],
+      includeExternal: false,
+      forceScan: true,
+    });
+  });
+
   test("returns a workspace snapshot with update mutations", async () => {
     const app = new SkillFlowApp();
     const response = await executeBridgeRequest(app, {

@@ -126,6 +126,7 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
     var projectScopeStatusByProjectId: [String: ProjectScopeStatusSummary] = [:]
 
     private let groupOperations = GroupOperationCoordinator()
+    @ObservationIgnored private var skillUpdateAutomationTask: Task<Void, Never>?
     var onProtectedOperationStateChanged: (() -> Void)?
     /// Published mirrors of the coordinator (single writer: GroupOperationCoordinator).
     private(set) var updateOperationPhases: [String: GroupOperationQueue.Phase] = [:]
@@ -764,6 +765,7 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
                 health: row.status,
                 warningCount: row.warningCount,
                 errorCount: row.errorCount,
+                updateStatus: sourceManagement.updateStatus(for: row.id),
                 skillSelection: skillSelection,
                 targetSelection: targetSelection,
                 stats: metadata.stats,
@@ -1335,6 +1337,7 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
                 guard let self else { return }
                 _ = try? await self.usageQuery.refreshUsage(trigger: "bootstrap")
             }
+            startSkillUpdateAutomationIfNeeded()
         } catch {
             do {
                 let response = try await sourceManagement.refreshList()
@@ -1350,6 +1353,45 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
             } catch {
                 stateManager.setLoadState(.failed(error.localizedDescription))
                 stateManager.setHealthStatus(.error)
+            }
+        }
+    }
+
+    private func startSkillUpdateAutomationIfNeeded() {
+        skillUpdateAutomationTask?.cancel()
+        let settings = settingsStore.load()
+        guard settings.skillUpdateEnabled else { return }
+        let interval = max(15, settings.skillUpdateIntervalMinutes) * 60
+        let mode = settings.skillUpdateMode
+        skillUpdateAutomationTask = Task { [weak self] in
+            guard let self else { return }
+            do {
+                try await Task.sleep(for: .seconds(120))
+            } catch {
+                return
+            }
+            while !Task.isCancelled {
+                do {
+                    let response = try await self.bridgeClient.checkUpdates(sourceIds: nil, projectIds: nil, forceScan: false)
+                    if mode == "safe-auto-update", let data = response.data?.value as? [String: Any], let items = data["items"] as? [[String: Any]] {
+                        let safeSourceIds = items.compactMap { item -> String? in
+                            guard item["status"] as? String == "update-available",
+                                  (item["localChanges"] as? [[String: Any]])?.isEmpty != false,
+                                  (item["removed"] as? [[String: Any]])?.isEmpty != false else { return nil }
+                            return item["sourceId"] as? String
+                        }
+                        if !safeSourceIds.isEmpty {
+                            await self.groupOperations.enqueueBulkUpdate(sourceIds: safeSourceIds)
+                        }
+                    }
+                } catch {
+                    // Automatic work remains best-effort. The next interval retries.
+                }
+                do {
+                    try await Task.sleep(for: .seconds(interval))
+                } catch {
+                    return
+                }
             }
         }
     }
@@ -1471,6 +1513,7 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
             showToast(style: .neutral, text: localizedText("toast.update.none"))
             return
         }
+        _ = try? await sourceManagement.checkUpdates(sourceIds: sourceIds)
         await groupOperations.enqueueBulkUpdate(sourceIds: sourceIds)
     }
 
@@ -1492,6 +1535,7 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
             showToast(style: .error, text: localizedText("toast.update.no_group_selected"))
             return
         }
+        _ = try? await sourceManagement.checkUpdates(sourceIds: [normalized])
         await groupOperations.enqueueUpdate(sourceId: normalized)
     }
 

@@ -28,6 +28,7 @@ export const BRIDGE_COMMAND_NAMES = [
   "usage-snapshot",
   "add",
   "apply",
+  "check-updates",
   "update",
   "uninstall",
   "forget-project",
@@ -78,6 +79,14 @@ export type BridgeUpdateProgress = {
   command: "update";
   sourceId: string;
   phase: "checking" | "queued" | "updating" | "completed" | "unchanged" | "failed";
+};
+
+export type BridgeUpdateCheckProgress = {
+  protocolVersion: typeof PROTOCOL_VERSION;
+  requestId: string;
+  command: "check-updates";
+  sourceId: string;
+  phase: "checking" | "preparing" | "completed" | "unchanged" | "failed";
 };
 
 export function parseBridgeRequest(input: unknown): BridgeRequest {

@@ -554,6 +554,7 @@ struct GroupCardModel: Identifiable, Equatable {
     let health: String
     let warningCount: Int
     let errorCount: Int
+    let updateStatus: String?
     let skillSelection: SelectionState
     let targetSelection: SelectionState
     let stats: GroupCardStats
@@ -577,6 +578,7 @@ struct GroupCardModel: Identifiable, Equatable {
         health: String,
         warningCount: Int,
         errorCount: Int,
+        updateStatus: String? = nil,
         skillSelection: SelectionState,
         targetSelection: SelectionState,
         stats: GroupCardStats,
@@ -599,6 +601,7 @@ struct GroupCardModel: Identifiable, Equatable {
         self.health = health
         self.warningCount = warningCount
         self.errorCount = errorCount
+        self.updateStatus = updateStatus
         self.skillSelection = skillSelection
         self.targetSelection = targetSelection
         self.stats = stats

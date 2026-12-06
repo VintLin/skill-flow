@@ -119,6 +119,7 @@ final class SourceManagement {
     @ObservationIgnored private var summariesById: [String: WorkflowSummary] = [:]
     private var detectedTargets: Set<String> = []
     private var recentlyUpdatedSourceKeys: Set<ScopedSourceKey> = []
+    private var updateStatusesBySourceId: [String: String] = [:]
     private var renamedSourceDisplayNameOverridesBySourceId: [String: String] = [:]
     private var renamedSourceOriginalDisplayNameOverridesBySourceId: [String: String] = [:]
 
@@ -168,6 +169,29 @@ final class SourceManagement {
 
     func detectedTargetIds() -> Set<String> {
         detectedTargets
+    }
+
+    func updateStatus(for sourceId: String) -> String? {
+        updateStatusesBySourceId[sourceId]
+    }
+
+    @discardableResult
+    func checkUpdates(sourceIds: [String]? = nil, forceScan: Bool = false) async throws -> BridgeResponse {
+        let response = try await bridgeClient.checkUpdates(sourceIds: sourceIds, projectIds: nil, forceScan: forceScan)
+        guard let items = response.data?.value as? [String: Any],
+              let rawItems = items["items"] as? [[String: Any]] else {
+            return response
+        }
+        for item in rawItems {
+            guard let sourceId = item["sourceId"] as? String,
+                  let status = item["status"] as? String else { continue }
+            let hasAddedSkills = (item["added"] as? [[String: Any]])?.isEmpty == false
+            let hasChangedSkills = (item["changed"] as? [[String: Any]])?.isEmpty == false
+            updateStatusesBySourceId[sourceId] = status == "update-available" && hasAddedSkills && !hasChangedSkills
+                ? "skill-added"
+                : status
+        }
+        return response
     }
 
     func recentlyUpdatedSourceIds(scope: ProjectScopeSelection) -> Set<String> {

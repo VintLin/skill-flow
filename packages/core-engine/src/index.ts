@@ -13,3 +13,5 @@ export * from "./services/skill-usage-service.js";
 export * from "./services/state-migration-service.js";
 export * from "./services/source-types.js";
 export * from "./services/workspace-bootstrap-service.js";
+export * from "./services/backup-store.js";
+export * from "./services/source-update-check-service.js";

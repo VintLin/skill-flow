@@ -307,6 +307,57 @@ struct SettingsView: View {
                 .zIndex(applicationUpdateSectionZIndex)
 
                 settingsSection(
+                    title: t("settings.section.skill_source_updates"),
+                    rows: {
+                        settingsRow(
+                            title: t("settings.row.skill_updates.mode.title"),
+                            description: t("settings.row.skill_updates.mode.description")
+                        ) {
+                            Picker(t("settings.row.skill_updates.mode.title"), selection: $viewModel.skillUpdateMode) {
+                                Text(t("settings.option.skill_updates.check_only")).tag("check-only")
+                                Text(t("settings.option.skill_updates.safe_auto_update")).tag("safe-auto-update")
+                            }
+                            .labelsHidden()
+                            .pickerStyle(.segmented)
+                            .frame(width: controlColumnWidth, alignment: .trailing)
+                            .disabled(!viewModel.skillUpdateEnabled)
+                        }
+
+                        settingsRow(
+                            title: t("settings.row.skill_updates.enabled.title"),
+                            description: t("settings.row.skill_updates.enabled.description")
+                        ) {
+                            Toggle("", isOn: $viewModel.skillUpdateEnabled)
+                                .labelsHidden()
+                        }
+
+                        settingsRow(
+                            title: t("settings.row.skill_updates.interval.title"),
+                            description: t("settings.row.skill_updates.interval.description")
+                        ) {
+                            Picker(t("settings.row.skill_updates.interval.title"), selection: $viewModel.skillUpdateIntervalMinutes) {
+                                Text("15 min").tag(15)
+                                Text("30 min").tag(30)
+                                Text("60 min").tag(60)
+                                Text("180 min").tag(180)
+                            }
+                            .labelsHidden()
+                            .frame(width: dropdownControlWidth, alignment: .trailing)
+                            .disabled(!viewModel.skillUpdateEnabled)
+                        }
+
+                        settingsRow(
+                            title: t("settings.row.skill_updates.protection.title"),
+                            description: t("settings.row.skill_updates.protection.description")
+                        ) {
+                            Image(systemName: "lock.fill")
+                                .foregroundStyle(AppTheme.statusSuccess(for: theme))
+                                .accessibilityLabel(t("settings.row.skill_updates.protection.title"))
+                        }
+                    }
+                )
+
+                settingsSection(
                     title: t("settings.section.general"),
                     rows: {
                         settingsRow(title: t("settings.row.launch_at_login.title"), description: t("settings.row.launch_at_login.description")) {

@@ -28,6 +28,7 @@ enum BridgeCommand: String, Codable, Sendable, CaseIterable {
     case usageSnapshot = "usage-snapshot"
     case add
     case apply
+    case checkUpdates = "check-updates"
     case update
     case uninstall
     case forgetProject = "forget-project"
@@ -71,7 +72,8 @@ extension BridgeCommand {
         case .searchImportGroups,
              .scanLocalImportGroups,
              .inspectSkillSecurity,
-             .previewImportSource:
+             .previewImportSource,
+             .checkUpdates:
             return .disposableQuery
         case .projectScopeStatus:
             return .disposableQuery
@@ -92,6 +94,7 @@ extension BridgeCommand {
              .importSource,
              .externalUpdate,
              .add,
+             .checkUpdates,
              .update:
             return true
         case .bootstrap,
@@ -151,6 +154,18 @@ struct BridgeUpdateProgress: Decodable, Sendable {
             case .checking, .queued, .updating: false
             }
         }
+    }
+
+    let protocolVersion: String
+    let requestId: String
+    let command: BridgeCommand
+    let sourceId: String
+    let phase: Phase
+}
+
+struct BridgeUpdateCheckProgress: Decodable, Sendable {
+    enum Phase: String, Decodable, Sendable {
+        case checking, preparing, completed, unchanged, failed
     }
 
     let protocolVersion: String
