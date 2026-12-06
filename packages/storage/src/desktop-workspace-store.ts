@@ -25,12 +25,28 @@ export type PrivateNote = {
   updatedAt: string;
 };
 
+export type ExternalCandidateDisposition = {
+  candidateId: string;
+  realPath: string;
+  contentHash: string;
+  disposition: "observing" | "ignored";
+  updatedAt: string;
+};
+
+export type SharedRootPresentation = {
+  path: string;
+  acknowledgedAt?: string;
+  showInheritanceHint: boolean;
+};
+
 export type DesktopWorkspaceFile = {
   schemaVersion: typeof DESKTOP_WORKSPACE_SCHEMA_VERSION;
   migrationGeneration: string;
   agentDisplayVisibility: Record<string, boolean>;
   groupTags: DesktopGroupTags;
   privateNotesByKey: Record<string, PrivateNote>;
+  externalCandidateDispositions?: Record<string, ExternalCandidateDisposition>;
+  sharedRootPresentations?: Record<string, SharedRootPresentation>;
 };
 
 export type DesktopWorkspaceLegacyAgentPreference = {
@@ -124,6 +140,30 @@ export class DesktopWorkspaceStore {
       delete privateNotesByKey[key];
       return { ...current, privateNotesByKey };
     });
+  }
+
+  async setExternalCandidateDisposition(
+    disposition: ExternalCandidateDisposition,
+  ): Promise<DesktopWorkspaceFile> {
+    return this.update((current) => ({
+      ...current,
+      externalCandidateDispositions: {
+        ...(current.externalCandidateDispositions ?? {}),
+        [disposition.candidateId]: disposition,
+      },
+    }));
+  }
+
+  async setSharedRootPresentation(
+    presentation: SharedRootPresentation,
+  ): Promise<DesktopWorkspaceFile> {
+    return this.update((current) => ({
+      ...current,
+      sharedRootPresentations: {
+        ...(current.sharedRootPresentations ?? {}),
+        [presentation.path]: presentation,
+      },
+    }));
   }
 
   /**
@@ -315,6 +355,31 @@ function validateDesktopWorkspaceFile(
     }
     if ([...(note.text as string)].length > 4_000) {
       invalid(filePath, "private note text exceeds 4,000 characters");
+    }
+  }
+  if (value.externalCandidateDispositions !== undefined) {
+    if (!isRecord(value.externalCandidateDispositions)) invalid(filePath, "externalCandidateDispositions must be an object");
+    for (const [candidateId, disposition] of Object.entries(value.externalCandidateDispositions)) {
+      if (
+        !candidateId ||
+        !isRecord(disposition) ||
+        typeof disposition.candidateId !== "string" ||
+        typeof disposition.realPath !== "string" ||
+        typeof disposition.contentHash !== "string" ||
+        !(["observing", "ignored"] as const).includes(disposition.disposition as never) ||
+        typeof disposition.updatedAt !== "string"
+      ) invalid(filePath, "external candidate disposition is invalid");
+    }
+  }
+  if (value.sharedRootPresentations !== undefined) {
+    if (!isRecord(value.sharedRootPresentations)) invalid(filePath, "sharedRootPresentations must be an object");
+    for (const [rootPath, presentation] of Object.entries(value.sharedRootPresentations)) {
+      if (!rootPath || !isRecord(presentation) || typeof presentation.path !== "string" || typeof presentation.showInheritanceHint !== "boolean") {
+        invalid(filePath, "shared root presentation is invalid");
+      }
+      if (presentation.acknowledgedAt !== undefined && typeof presentation.acknowledgedAt !== "string") {
+        invalid(filePath, "shared root acknowledgedAt must be a string");
+      }
     }
   }
 }

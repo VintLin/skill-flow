@@ -2,6 +2,7 @@ export const PROTOCOL_VERSION = "1.0" as const;
 
 export const BRIDGE_COMMAND_NAMES = [
   "bootstrap",
+  "scan-external-candidates",
   "list",
   "inspect-state-migration",
   "migrate-state",
@@ -22,6 +23,7 @@ export const BRIDGE_COMMAND_NAMES = [
   "restore-collection-sources",
   "doctor",
   "adopt-external-source",
+  "migrate-external-skill",
   "configure-external-source",
   "external-status",
   "external-update",

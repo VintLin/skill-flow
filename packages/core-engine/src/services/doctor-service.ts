@@ -24,7 +24,11 @@ export class DoctorService {
   ): Promise<Result<DoctorReport>> {
     const issues: DoctorIssue[] = [];
     const adapters = createChannelAdapters(
-      getMergedTargetDefinitions(preferences.customTargets, preferences.agentDisplayOrder),
+      getMergedTargetDefinitions(
+        preferences.customTargets,
+        preferences.agentDisplayOrder,
+        preferences.targetStrategyOverrides,
+      ),
     );
     const detectionByTarget = new Map<string, Awaited<ReturnType<ChannelAdapter["detect"]>>>();
     const detectOnce = async (adapter: ChannelAdapter) => {

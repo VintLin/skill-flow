@@ -638,6 +638,16 @@
 "settings.row.skill_router.name.description" = "The generated aggregate Skill name.";
 "settings.row.skill_router.budget.title" = "Token budget";
 "settings.row.skill_router.budget.description" = "Maximum estimated tokens for the aggregate description.";
+"settings.agent.strategy.title" = "Target strategy";
+"settings.agent.strategy" = "Strategy: %@ · %@";
+"settings.agent.strategy.symlink" = "Link";
+"settings.agent.strategy.copy" = "Copy";
+"home.external_takeover.title" = "New external Skill: %@";
+"home.external_takeover.description" = "Observed by %d agents. Choose how Skill Flow should handle it.";
+"home.external_takeover.take_over" = "Take Over";
+"home.external_takeover.observe" = "Observe Only";
+"home.external_takeover.ignore" = "Ignore";
+"home.external_takeover.shared_root" = "Compatibility read shared root: %@";
 "group.update.status.up-to-date" = "Up to date";
 "group.update.status.update-available" = "Update available";
 "group.update.status.skill-added" = "New upstream Skill";

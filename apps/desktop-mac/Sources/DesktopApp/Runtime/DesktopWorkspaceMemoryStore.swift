@@ -16,6 +16,88 @@ private struct DesktopWorkspaceFile: Codable {
     var agentDisplayVisibility: [String: Bool]
     var groupTags: GroupTagCollection
     var privateNotesByKey: [String: PrivateNote] = [:]
+    var externalCandidateDispositions: [String: ExternalCandidateDisposition] = [:]
+    var sharedRootPresentations: [String: SharedRootPresentation] = [:]
+    private var unknownFields: [String: AnyCodable] = [:]
+
+    private enum CodingKeys: String, CodingKey, CaseIterable {
+        case schemaVersion, migrationGeneration, agentDisplayVisibility, groupTags, privateNotesByKey
+        case externalCandidateDispositions, sharedRootPresentations
+    }
+
+    init(
+        schemaVersion: Int = Self.currentSchemaVersion,
+        migrationGeneration: String,
+        agentDisplayVisibility: [String: Bool],
+        groupTags: GroupTagCollection,
+        privateNotesByKey: [String: PrivateNote] = [:],
+        externalCandidateDispositions: [String: ExternalCandidateDisposition] = [:],
+        sharedRootPresentations: [String: SharedRootPresentation] = [:],
+        unknownFields: [String: AnyCodable] = [:]
+    ) {
+        self.schemaVersion = schemaVersion
+        self.migrationGeneration = migrationGeneration
+        self.agentDisplayVisibility = agentDisplayVisibility
+        self.groupTags = groupTags
+        self.privateNotesByKey = privateNotesByKey
+        self.externalCandidateDispositions = externalCandidateDispositions
+        self.sharedRootPresentations = sharedRootPresentations
+        self.unknownFields = unknownFields
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        schemaVersion = try container.decode(Int.self, forKey: .schemaVersion)
+        migrationGeneration = try container.decode(String.self, forKey: .migrationGeneration)
+        agentDisplayVisibility = try container.decode([String: Bool].self, forKey: .agentDisplayVisibility)
+        groupTags = try container.decode(GroupTagCollection.self, forKey: .groupTags)
+        privateNotesByKey = try container.decodeIfPresent([String: PrivateNote].self, forKey: .privateNotesByKey) ?? [:]
+        externalCandidateDispositions = try container.decodeIfPresent([String: ExternalCandidateDisposition].self, forKey: .externalCandidateDispositions) ?? [:]
+        sharedRootPresentations = try container.decodeIfPresent([String: SharedRootPresentation].self, forKey: .sharedRootPresentations) ?? [:]
+        let all = try decoder.container(keyedBy: DynamicCodingKey.self)
+        var unknown: [String: AnyCodable] = [:]
+        for key in all.allKeys where CodingKeys(rawValue: key.stringValue) == nil {
+            unknown[key.stringValue] = try all.decode(AnyCodable.self, forKey: key)
+        }
+        unknownFields = unknown
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: DynamicCodingKey.self)
+        try container.encode(schemaVersion, forKey: DynamicCodingKey(CodingKeys.schemaVersion.rawValue))
+        try container.encode(migrationGeneration, forKey: DynamicCodingKey(CodingKeys.migrationGeneration.rawValue))
+        try container.encode(agentDisplayVisibility, forKey: DynamicCodingKey(CodingKeys.agentDisplayVisibility.rawValue))
+        try container.encode(groupTags, forKey: DynamicCodingKey(CodingKeys.groupTags.rawValue))
+        try container.encode(privateNotesByKey, forKey: DynamicCodingKey(CodingKeys.privateNotesByKey.rawValue))
+        try container.encode(externalCandidateDispositions, forKey: DynamicCodingKey(CodingKeys.externalCandidateDispositions.rawValue))
+        try container.encode(sharedRootPresentations, forKey: DynamicCodingKey(CodingKeys.sharedRootPresentations.rawValue))
+        for (key, value) in unknownFields where CodingKeys(rawValue: key) == nil {
+            try container.encode(value, forKey: DynamicCodingKey(key))
+        }
+    }
+}
+
+private struct DynamicCodingKey: CodingKey {
+    let stringValue: String
+    let intValue: Int? = nil
+
+    init(_ string: String) { stringValue = string }
+    init?(stringValue: String) { self.init(stringValue) }
+    init?(intValue: Int) { return nil }
+}
+
+struct ExternalCandidateDisposition: Codable, Equatable {
+    let candidateId: String
+    let realPath: String
+    let contentHash: String
+    let disposition: String
+    let updatedAt: String
+}
+
+struct SharedRootPresentation: Codable, Equatable {
+    let path: String
+    let acknowledgedAt: String?
+    let showInheritanceHint: Bool
 }
 
 struct PrivateNote: Codable, Equatable, Sendable {
@@ -217,6 +299,34 @@ struct DesktopWorkspaceMemoryStore {
 
     var privateNotes: [String: PrivateNote] {
         readDesktopFile()?.privateNotesByKey ?? [:]
+    }
+
+    var externalCandidateDispositions: [String: ExternalCandidateDisposition] {
+        readDesktopFile()?.externalCandidateDispositions ?? [:]
+    }
+
+    var sharedRootPresentations: [String: SharedRootPresentation] {
+        readDesktopFile()?.sharedRootPresentations ?? [:]
+    }
+
+    @discardableResult
+    func saveExternalCandidateDisposition(_ disposition: ExternalCandidateDisposition) -> Bool {
+        guard !disposition.candidateId.isEmpty, !disposition.realPath.isEmpty, !disposition.contentHash.isEmpty else { return false }
+        return updateDesktopFile { file in
+            var next = file
+            next.externalCandidateDispositions[disposition.candidateId] = disposition
+            return next
+        } != nil
+    }
+
+    @discardableResult
+    func saveSharedRootPresentation(_ presentation: SharedRootPresentation) -> Bool {
+        guard !presentation.path.isEmpty else { return false }
+        return updateDesktopFile { file in
+            var next = file
+            next.sharedRootPresentations[presentation.path] = presentation
+            return next
+        } != nil
     }
 
     /// Creates `desktop.json` from read-only UserDefaults snapshots.

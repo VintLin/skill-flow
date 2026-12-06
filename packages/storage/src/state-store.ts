@@ -648,6 +648,9 @@ function assertPreferencesFile(
   if (payload.skillRouter !== undefined) {
     assertRecordField(payload, filePath, "skillRouter");
   }
+  if (payload.targetStrategyOverrides !== undefined) {
+    assertRecordField(payload, filePath, "targetStrategyOverrides");
+  }
 }
 
 function assertCollectionsFile(

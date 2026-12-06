@@ -636,6 +636,16 @@
 "settings.row.skill_router.name.description" = "生成的聚合 Skill 名称。";
 "settings.row.skill_router.budget.title" = "Token 预算";
 "settings.row.skill_router.budget.description" = "聚合描述的最大估算 Token 数。";
+"settings.agent.strategy.title" = "目标策略";
+"settings.agent.strategy" = "策略：%@ · %@";
+"settings.agent.strategy.symlink" = "链接";
+"settings.agent.strategy.copy" = "复制";
+"home.external_takeover.title" = "发现外部 Skill：%@";
+"home.external_takeover.description" = "当前有 %d 个 Agent 读取它。请选择 Skill Flow 的处理方式。";
+"home.external_takeover.take_over" = "接管";
+"home.external_takeover.observe" = "仅观察";
+"home.external_takeover.ignore" = "忽略";
+"home.external_takeover.shared_root" = "兼容读取共享目录：%@";
 "group.update.status.up-to-date" = "已是最新";
 "group.update.status.update-available" = "有可用更新";
 "group.update.status.skill-added" = "上游新增 Skill";

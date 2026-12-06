@@ -14,6 +14,7 @@ import type {
   DeploymentAction,
   DeploymentPlan,
   DeploymentTargetName,
+  ExternalSkillCandidate,
   DeploymentSummaryRecord,
   DoctorIssue,
   DoctorReport,
@@ -315,6 +316,13 @@ type UpdateSourcesOptions = {
   mode?: "apply" | "apply-safe";
   archive?: "required" | "best-effort";
 };
+export type MigrateExternalSkillInput = {
+  candidateId: string;
+  destination: "managed-source";
+  targetIds: DeploymentTargetId[];
+  strategyByTarget?: Partial<Record<DeploymentTargetId, "symlink" | "copy">>;
+  expectedContentHash: string;
+};
 export type ImportManifestOptions = {
   sources: Array<{
     source: string;
@@ -403,6 +411,9 @@ function normalizePreferencesFile(preferences: PreferencesFile): PreferencesFile
     projectSourceDrafts: normalizeProjectSourceDrafts(preferences.projectSourceDrafts),
     customTargets: preferences.customTargets.map((target) => ({ ...target })),
     agentDisplayOrder: [...preferences.agentDisplayOrder],
+    ...(preferences.targetStrategyOverrides ? {
+      targetStrategyOverrides: normalizeTargetStrategyOverrides(preferences.targetStrategyOverrides),
+    } : {}),
     projectScopePolicies: normalizeProjectScopePolicies(preferences.projectScopePolicies),
     ...(preferences.skillUpdateAutomation ? {
       skillUpdateAutomation: normalizeSkillUpdateAutomation(preferences.skillUpdateAutomation),
@@ -414,6 +425,21 @@ function normalizePreferencesFile(preferences: PreferencesFile): PreferencesFile
       targets: preferences.skillRouter?.targets ?? {},
     },
   };
+}
+
+function normalizeTargetStrategyOverrides(
+  overrides: PreferencesFile["targetStrategyOverrides"],
+): NonNullable<PreferencesFile["targetStrategyOverrides"]> {
+  const normalized: NonNullable<PreferencesFile["targetStrategyOverrides"]> = {};
+  for (const [target, override] of Object.entries(overrides ?? {})) {
+    if (!target || !override || (override.strategy !== "symlink" && override.strategy !== "copy")) continue;
+    normalized[target] = {
+      strategy: override.strategy,
+      updatedAt: override.updatedAt || new Date(0).toISOString(),
+      reason: "user",
+    };
+  }
+  return normalized;
 }
 
 function effectiveSkillRouterPreferences(preferences: PreferencesFile): SkillRouterPreferences {
@@ -661,6 +687,23 @@ export class SkillFlowApp {
           return fail(result.errors, result.warnings);
         }
         return result;
+      },
+      scanExternalCandidates: async (manifest, lockFile) => {
+        const scanned = await this.workspaceBootstrapService.scanUnmanagedLocalSkills(manifest, lockFile);
+        return scanned.map((candidate) => ({
+          candidateId: candidate.candidateId,
+          path: candidate.path,
+          displayName: candidate.displayName,
+          title: candidate.title,
+          description: candidate.description,
+          contentHash: candidate.contentHash,
+          observedTargets: candidate.observedTargets.map((observed) => ({ ...observed })),
+          sharedRoots: candidate.sharedRoots.map((sharedRoot) => ({
+            ...sharedRoot,
+            targetIds: [...sharedRoot.targetIds],
+          })),
+          suggestedTargetIds: [...candidate.suggestedTargetIds],
+        }));
       },
     });
     this.deploymentReconciler = new DeploymentReconciler();
@@ -944,12 +987,15 @@ export class SkillFlowApp {
   }
 
   private createAdaptersForPreferences(
-    preferences: Pick<PreferencesFile, "customTargets" | "agentDisplayOrder">,
+    preferences: Pick<PreferencesFile, "customTargets" | "agentDisplayOrder"> & {
+      targetStrategyOverrides?: PreferencesFile["targetStrategyOverrides"];
+    },
   ): ChannelAdapter[] {
     return createChannelAdapters(
       getMergedTargetDefinitions(
         preferences.customTargets,
         preferences.agentDisplayOrder,
+        preferences.targetStrategyOverrides,
       ),
     );
   }
@@ -1937,6 +1983,101 @@ export class SkillFlowApp {
     );
   }
 
+  async scanExternalCandidates(): Promise<Result<{ candidates: ExternalSkillCandidate[]; scannedAt: string }>> {
+    return this.runSerializedMutation(async () => {
+      const state = await this.stateStore.readState();
+      const candidates = await this.workspaceBootstrapService.scanUnmanagedLocalSkills(
+        state.manifest,
+        state.lockFile,
+      );
+      return ok({
+        candidates: candidates.map((candidate) => ({ ...candidate, observedTargets: candidate.observedTargets.map((target) => ({ ...target })) })),
+        scannedAt: new Date().toISOString(),
+      });
+    });
+  }
+
+  async migrateExternalSkill(input: MigrateExternalSkillInput): Promise<Result<{
+    sourceId: string;
+    sourcePath: string;
+    targetPaths: Array<{ target: DeploymentTargetId; path: string; strategy: "symlink" | "copy" }>;
+  }>> {
+    return this.runAuditedMutation(
+      "add-source",
+      { candidateId: input.candidateId, targetIds: input.targetIds },
+      () => this.migrateExternalSkillImpl(input),
+    );
+  }
+
+  private async migrateExternalSkillImpl(input: MigrateExternalSkillInput): Promise<Result<{
+    sourceId: string;
+    sourcePath: string;
+    targetPaths: Array<{ target: DeploymentTargetId; path: string; strategy: "symlink" | "copy" }>;
+  }>> {
+    if (input.destination !== "managed-source") {
+      return fail({ code: "MIGRATION_DESTINATION_INVALID", message: "External skills can only migrate to a managed source." });
+    }
+    const state = await this.stateStore.readState();
+    const candidates = await this.workspaceBootstrapService.scanUnmanagedLocalSkills(state.manifest, state.lockFile);
+    const candidate = candidates.find((item) => item.candidateId === input.candidateId);
+    if (!candidate || candidate.contentHash !== input.expectedContentHash) {
+      return fail({ code: "CANDIDATE_STALE", message: "The external Skill changed before migration. Scan again and retry." });
+    }
+    const targetIds = [...new Set(input.targetIds)];
+    const availableTargets = new Set(await this.getAvailableTargets());
+    const unavailableTargets = targetIds.filter((target) => !availableTargets.has(target));
+    if (unavailableTargets.length > 0) {
+      return fail({ code: "TARGET_NOT_AVAILABLE", message: `Target(s) unavailable: ${unavailableTargets.join(", ")}.` });
+    }
+
+    const overrides = input.strategyByTarget ?? {};
+    const mergedTargets = getMergedTargetDefinitions(
+      state.preferences.customTargets,
+      state.preferences.agentDisplayOrder,
+      state.preferences.targetStrategyOverrides,
+    );
+    for (const [target, strategy] of Object.entries(overrides)) {
+      const definition = mergedTargets.find((item) => item.id === target);
+      if (!definition) return fail({ code: "TARGET_NOT_FOUND", message: `Unknown target '${target}'.` });
+      if (!definition.isStrategyMutable && strategy !== definition.strategy) {
+        return fail({ code: "TARGET_STRATEGY_LOCKED", message: `${target} requires ${definition.strategy}. ${definition.copyWhy ?? "Strategy cannot be changed."}` });
+      }
+    }
+    if (Object.keys(overrides).length > 0) {
+      const targetStrategyOverrides = { ...(state.preferences.targetStrategyOverrides ?? {}) };
+      for (const [target, strategy] of Object.entries(overrides)) {
+        if (strategy) targetStrategyOverrides[target] = { strategy, updatedAt: new Date().toISOString(), reason: "user" };
+      }
+      await this.writePreferences({ ...state.preferences, targetStrategyOverrides });
+    }
+
+    const prepared = await this.prepareAddSourceImpl(candidate.path, {
+      project: false,
+      enabledTargets: targetIds as DeploymentTargetName[],
+      displayNameOverride: candidate.displayName,
+    });
+    if (!prepared.ok) return fail(prepared.errors, prepared.warnings);
+    const copiedHash = await hashDirectory(prepared.data.lock.checkoutPath);
+    if (copiedHash !== input.expectedContentHash) {
+      await this.rollbackPreparedSourceInternal(prepared.data.sourceId);
+      return fail({ code: "MIGRATION_HASH_MISMATCH", message: "Managed source hash does not match the scanned external Skill." }, prepared.warnings);
+    }
+    const applied = await this.applyDraftImpl(
+      prepared.data.sourceId,
+      { ...prepared.data.draft, enabledTargets: targetIds },
+      { kind: "global" },
+    );
+    if (!applied.ok) return fail(applied.errors, [...prepared.warnings, ...applied.warnings]);
+    const finalState = await this.stateStore.readState();
+    return ok({
+      sourceId: prepared.data.sourceId,
+      sourcePath: finalState.lockFile.sources[prepared.data.sourceId]?.localPath ?? prepared.data.lock.checkoutPath,
+      targetPaths: finalState.lockFile.projections
+        .filter((projection) => projection.sourceId === prepared.data.sourceId && projection.status === "active")
+        .map((projection) => ({ target: projection.target, path: projection.targetPath, strategy: projection.strategy })),
+    }, [...prepared.warnings, ...applied.warnings]);
+  }
+
   async refreshExternalSource(sourceId: string): Promise<Result<ExternalSourceSnapshot>> {
     return this.runAuditedMutation(
       "refresh-external-source",
@@ -2066,11 +2207,13 @@ export class SkillFlowApp {
     agentDisplayOrder?: PreferencesFile["agentDisplayOrder"];
     skillUpdateAutomation?: SkillUpdateAutomationPolicy;
     skillRouter?: Partial<NonNullable<PreferencesFile["skillRouter"]>>;
+    targetStrategyOverrides?: PreferencesFile["targetStrategyOverrides"];
   }): Promise<Result<{
     customTargets: PreferencesFile["customTargets"];
     agentDisplayOrder: PreferencesFile["agentDisplayOrder"];
     skillUpdateAutomation?: SkillUpdateAutomationPolicy;
     skillRouter: NonNullable<PreferencesFile["skillRouter"]>;
+    targetStrategyOverrides: NonNullable<PreferencesFile["targetStrategyOverrides"]>;
   }>> {
     return this.runSerializedMutation(async () => {
       const preferences = (await this.readRuntimeAuthorityView()).preferences;
@@ -2096,6 +2239,12 @@ export class SkillFlowApp {
             },
           },
         } : {}),
+        ...(input.targetStrategyOverrides ? {
+          targetStrategyOverrides: {
+            ...(preferences.targetStrategyOverrides ?? {}),
+            ...input.targetStrategyOverrides,
+          },
+        } : {}),
       });
       this.adapters = this.createAdaptersForPreferences(saved);
       return ok({
@@ -2103,6 +2252,7 @@ export class SkillFlowApp {
         agentDisplayOrder: saved.agentDisplayOrder,
         ...(saved.skillUpdateAutomation ? { skillUpdateAutomation: saved.skillUpdateAutomation } : {}),
         skillRouter: saved.skillRouter!,
+        targetStrategyOverrides: saved.targetStrategyOverrides ?? {},
       });
     });
   }
@@ -2483,12 +2633,15 @@ export class SkillFlowApp {
     const displayName = path.basename(resolvedPath);
     const observedTargets = await this.detectLocalImportObservedTargets(resolvedPath);
     return [{
+      candidateId: `candidate:${crypto.createHash("sha256").update(`${resolvedPath}\n${await hashDirectory(resolvedPath, { symlinkPolicy: "preserve-safe" })}`, "utf8").digest("hex")}`,
       path: resolvedPath,
       displayName,
       sourceId: deriveSourceId(resolvedPath),
       contentHash: await hashDirectory(resolvedPath, { symlinkPolicy: "preserve-safe" }),
       importedFromTargets: observedTargets.map((target) => target.target),
       observedTargets,
+      sharedRoots: [],
+      suggestedTargetIds: [...new Set(observedTargets.map((target) => target.target))],
       title: metadata.title || displayName,
       description: metadata.description,
     }];
@@ -2525,6 +2678,7 @@ export class SkillFlowApp {
             target,
             rootPath,
             targetPath: skillPath,
+            rootKind: "write",
           });
         }
       }
@@ -3673,6 +3827,7 @@ export class SkillFlowApp {
       projectDrafts: ScopedSourceDrafts;
       customTargets: PreferencesFile["customTargets"];
       agentDisplayOrder: PreferencesFile["agentDisplayOrder"];
+      externalCandidates: ExternalSkillCandidate[];
       skillRouter: NonNullable<PreferencesFile["skillRouter"]>;
       groupCardEnrichmentBySourceId: Record<string, GroupCardEnrichmentSnapshot>;
       capabilities: { importDraftV2: true };
@@ -3711,6 +3866,7 @@ export class SkillFlowApp {
       projectDrafts: ScopedSourceDrafts;
       customTargets: PreferencesFile["customTargets"];
       agentDisplayOrder: PreferencesFile["agentDisplayOrder"];
+      externalCandidates: ExternalSkillCandidate[];
       skillRouter: NonNullable<PreferencesFile["skillRouter"]>;
       groupCardEnrichmentBySourceId: Record<string, GroupCardEnrichmentSnapshot>;
       capabilities: { importDraftV2: true };
@@ -3738,6 +3894,7 @@ export class SkillFlowApp {
       projectDrafts: this.projectDraftsForPreferences(preferences),
       customTargets: preferences.customTargets,
       agentDisplayOrder: preferences.agentDisplayOrder,
+      externalCandidates: boot.data.externalCandidates,
       skillRouter: effectiveSkillRouterPreferences(preferences),
       groupCardEnrichmentBySourceId,
       capabilities: { importDraftV2: true },
@@ -3988,6 +4145,7 @@ export class SkillFlowApp {
       getMergedTargetDefinitions(
         preferences.customTargets,
         preferences.agentDisplayOrder,
+        preferences.targetStrategyOverrides,
       ).map((target) => target.id),
     );
   }
@@ -4475,6 +4633,7 @@ export class SkillFlowApp {
         getMergedTargetDefinitions(
           preferences.customTargets,
           preferences.agentDisplayOrder,
+          preferences.targetStrategyOverrides,
         ).map((target) => target.id),
       );
       const unknownTargets = requestedTargets.filter((target) => !knownTargetIds.has(target));
@@ -6691,7 +6850,7 @@ export class SkillFlowApp {
   private async resolveProjectTargetRootOverrides(
     scope: Extract<ProjectScope, { kind: "project" }>,
     targets: DeploymentTargetId[],
-    preferences: Pick<PreferencesFile, "recentProjects" | "customTargets" | "agentDisplayOrder">,
+    preferences: Pick<PreferencesFile, "recentProjects" | "customTargets" | "agentDisplayOrder" | "targetStrategyOverrides">,
   ): Promise<Result<TargetRootOverrides>> {
     const projectPath = await resolveUsableProjectPath(preferences.recentProjects.find(
       (project) => project.projectId === scope.projectId,
@@ -6707,6 +6866,7 @@ export class SkillFlowApp {
     const mergedTargets = getMergedTargetDefinitions(
       preferences.customTargets,
       preferences.agentDisplayOrder,
+      preferences.targetStrategyOverrides,
     );
     for (const target of [...new Set(targets)]) {
       const mergedTarget = mergedTargets.find((candidate) => candidate.id === target);

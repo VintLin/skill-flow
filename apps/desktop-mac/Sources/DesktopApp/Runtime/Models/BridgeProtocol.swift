@@ -2,6 +2,7 @@ import Foundation
 
 enum BridgeCommand: String, Codable, Sendable, CaseIterable {
     case bootstrap
+    case scanExternalCandidates = "scan-external-candidates"
     case list
     case inspectStateMigration = "inspect-state-migration"
     case migrateState = "migrate-state"
@@ -22,6 +23,7 @@ enum BridgeCommand: String, Codable, Sendable, CaseIterable {
     case restoreCollectionSources = "restore-collection-sources"
     case doctor
     case adoptExternalSource = "adopt-external-source"
+    case migrateExternalSkill = "migrate-external-skill"
     case configureExternalSource = "configure-external-source"
     case externalStatus = "external-status"
     case externalUpdate = "external-update"
@@ -62,6 +64,7 @@ extension BridgeCommand {
         switch self {
         case .commitImportSource,
              .importSource,
+             .migrateExternalSkill,
              .update,
              .syncProjectScope,
              .setProjectSkillOverride:
@@ -75,6 +78,8 @@ extension BridgeCommand {
              .inspectSkillSecurity,
              .previewImportSource,
              .checkUpdates:
+            return .disposableQuery
+        case .scanExternalCandidates:
             return .disposableQuery
         case .projectScopeStatus:
             return .disposableQuery
@@ -99,6 +104,7 @@ extension BridgeCommand {
              .update:
             return true
         case .bootstrap,
+             .scanExternalCandidates,
              .list,
              .inspectStateMigration,
              .migrateState,
@@ -113,6 +119,7 @@ extension BridgeCommand {
              .togglePin,
              .doctor,
              .adoptExternalSource,
+             .migrateExternalSkill,
              .configureExternalSource,
              .externalStatus,
              .refreshUsage,

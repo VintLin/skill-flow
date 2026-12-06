@@ -13,6 +13,10 @@ final class SettingsViewModel {
         let projectPath: String?
         let isVisible: Bool
         let isBuiltIn: Bool
+        let strategy: String
+        let strategyOrigin: String
+        let isStrategyMutable: Bool
+        let copyWhy: String?
 
         var id: String { targetId }
     }
@@ -41,6 +45,7 @@ final class SettingsViewModel {
     nonisolated static let skillRouterEnabledKey = "desktop.skillRouter.enabled"
     nonisolated static let skillRouterNameKey = "desktop.skillRouter.name"
     nonisolated static let skillRouterBudgetKey = "desktop.skillRouter.budget"
+    nonisolated static let targetStrategyOverridesKey = "desktop.targetStrategyOverrides"
     private let state: DesktopAppState
     private let store: DesktopSettingsStore
     private let commandFacade: (any DesktopSettingsCommanding)?
@@ -213,9 +218,40 @@ final class SettingsViewModel {
                     mountPath: AgentDisplayCatalog.mountPath(for: preference.targetId, customAgents: state.settings.customAgents),
                     projectPath: AgentDisplayCatalog.projectPath(for: preference.targetId, customAgents: state.settings.customAgents),
                     isVisible: preference.isVisible,
-                    isBuiltIn: AgentDisplayCatalog.isBuiltIn(targetId: preference.targetId)
+                    isBuiltIn: AgentDisplayCatalog.isBuiltIn(targetId: preference.targetId),
+                    strategy: strategy(for: preference.targetId),
+                    strategyOrigin: strategyOrigin(for: preference.targetId),
+                    isStrategyMutable: isStrategyMutable(for: preference.targetId),
+                    copyWhy: copyWhy(for: preference.targetId)
                 )
             }
+    }
+
+    func strategy(for targetId: String) -> String {
+        if let custom = state.settings.customAgents.first(where: { $0.id == targetId }) { return custom.strategy }
+        if targetId == "openclaw" { return "copy" }
+        return state.settings.targetStrategyOverrides[targetId] ?? "symlink"
+    }
+
+    func strategyOrigin(for targetId: String) -> String {
+        state.settings.customAgents.contains(where: { $0.id == targetId })
+            ? "custom"
+            : (state.settings.targetStrategyOverrides[targetId] == nil ? "builtin-default" : "user-override")
+    }
+
+    func isStrategyMutable(for targetId: String) -> Bool {
+        targetId != "openclaw" && !state.settings.customAgents.contains(where: { $0.id == targetId })
+    }
+
+    func copyWhy(for targetId: String) -> String? {
+        targetId == "openclaw" ? "OpenClaw requires copied skill directories for runtime discovery." : nil
+    }
+
+    func setStrategy(targetId: String, strategy: String) {
+        guard isStrategyMutable(for: targetId), strategy == "symlink" || strategy == "copy" else { return }
+        state.settings.targetStrategyOverrides[targetId] = strategy
+        store.save(state.settings)
+        syncSharedSettings()
     }
 
     func customAgentDraft(editingId: String? = nil) -> CustomAgentDraft {
@@ -447,6 +483,13 @@ final class SettingsViewModel {
             ]
         }
         let order = normalizedAgentDisplayPreferences().map(\.targetId)
+        let strategyOverrides = Dictionary(uniqueKeysWithValues: state.settings.targetStrategyOverrides.map { target, strategy in
+            (target, [
+                "strategy": AnyCodable(strategy),
+                "updatedAt": AnyCodable(ISO8601DateFormatter().string(from: Date())),
+                "reason": AnyCodable("user"),
+            ])
+        })
 
         Task {
             _ = try? await commandFacade.saveSettings(
@@ -456,7 +499,8 @@ final class SettingsViewModel {
                     "enabled": AnyCodable(state.settings.skillRouterEnabled),
                     "name": AnyCodable(state.settings.skillRouterName),
                     "defaultTokenBudget": AnyCodable(state.settings.skillRouterBudget),
-                ]
+                ],
+                targetStrategyOverrides: strategyOverrides
             )
             _ = try? await commandFacade.saveSkillUpdateAutomation(
                 enabled: state.settings.skillUpdateEnabled,

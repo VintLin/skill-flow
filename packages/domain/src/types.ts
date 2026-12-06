@@ -28,6 +28,37 @@ export type ExternalObservedPath = {
   contentHash?: string;
 };
 
+export type ExternalSkillCandidateObservedTarget = {
+  target: DeploymentTargetId;
+  rootPath: string;
+  targetPath: string;
+  rootKind: "write" | "compatibility" | "shared";
+};
+
+export type ExternalSkillCandidateSharedRoot = {
+  path: string;
+  targetIds: DeploymentTargetId[];
+  inherited: true;
+};
+
+export type ExternalSkillCandidate = {
+  candidateId: string;
+  path: string;
+  displayName: string;
+  title: string;
+  description: string;
+  contentHash: string;
+  observedTargets: ExternalSkillCandidateObservedTarget[];
+  sharedRoots: ExternalSkillCandidateSharedRoot[];
+  suggestedTargetIds: DeploymentTargetId[];
+};
+
+export type TargetStrategyOverride = {
+  strategy: DeploymentStrategy;
+  updatedAt: string;
+  reason: "user";
+};
+
 export type ExternalCommandStep = {
   executable: string;
   args: string[];
@@ -96,6 +127,9 @@ export type MergedTargetDefinition = {
   id: string;
   label: string;
   strategy: DeploymentStrategy;
+  strategyOrigin?: "builtin-default" | "user-override" | "custom";
+  isStrategyMutable?: boolean;
+  copyWhy?: string;
   kind: TargetKind;
   isMutable: boolean;
   globalPath: string;
@@ -1510,6 +1544,7 @@ export type PreferencesFile = {
   projectScopePolicies?: Record<string, ProjectScopePolicy>;
   skillUpdateAutomation?: SkillUpdateAutomationPolicy;
   skillRouter?: SkillRouterPreferences;
+  targetStrategyOverrides?: Partial<Record<DeploymentTargetId, TargetStrategyOverride>>;
 };
 
 export type SkillCollectionMemberOrigin = {

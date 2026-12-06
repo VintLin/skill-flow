@@ -636,6 +636,16 @@
 "settings.row.skill_router.name.description" = "生成される集約 Skill の名前です。";
 "settings.row.skill_router.budget.title" = "Token 予算";
 "settings.row.skill_router.budget.description" = "集約説明の最大推定 Token 数です。";
+"settings.agent.strategy.title" = "ターゲット戦略";
+"settings.agent.strategy" = "戦略：%@ · %@";
+"settings.agent.strategy.symlink" = "リンク";
+"settings.agent.strategy.copy" = "コピー";
+"home.external_takeover.title" = "外部 Skill を検出：%@";
+"home.external_takeover.description" = "%d 個の Agent が読み取っています。Skill Flow の処理を選択してください。";
+"home.external_takeover.take_over" = "引き継ぐ";
+"home.external_takeover.observe" = "監視のみ";
+"home.external_takeover.ignore" = "無視";
+"home.external_takeover.shared_root" = "互換読み取り共有ルート：%@";
 "group.update.status.up-to-date" = "最新です";
 "group.update.status.update-available" = "更新があります";
 "group.update.status.skill-added" = "上流に新しい Skill";

@@ -2,6 +2,7 @@
   "protocolVersion": "1.0",
   "commands": [
     "bootstrap",
+    "scan-external-candidates",
     "list",
     "inspect-state-migration",
     "migrate-state",
@@ -22,6 +23,7 @@
     "restore-collection-sources",
     "doctor",
     "adopt-external-source",
+    "migrate-external-skill",
     "configure-external-source",
     "external-status",
     "external-update",

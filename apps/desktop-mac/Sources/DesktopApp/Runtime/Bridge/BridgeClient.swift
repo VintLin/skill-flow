@@ -288,7 +288,36 @@ final class BridgeClient: @unchecked Sendable {
 
     func bootstrap() async throws -> BridgeResponse {
         _ = try await migrateStateToV2()
-        return try await send(command: .bootstrap)
+        return try await send(command: .bootstrap, payload: ["includeExternalCandidates": AnyCodable(true)])
+    }
+
+    func scanExternalCandidates(refresh: Bool = true) async throws -> BridgeResponse {
+        try await send(command: .scanExternalCandidates, payload: ["refresh": AnyCodable(refresh)])
+    }
+
+    func adoptExternalSource(paths: [String], displayName: String? = nil) async throws -> BridgeResponse {
+        try await mutationCoordinator.runMutation {
+            var payload: [String: AnyCodable] = ["paths": AnyCodable(paths)]
+            if let displayName { payload["displayName"] = AnyCodable(displayName) }
+            return try await self.send(command: .adoptExternalSource, payload: payload)
+        }
+    }
+
+    func migrateExternalSkill(
+        candidateId: String,
+        targetIds: [String],
+        strategyByTarget: [String: String] = [:],
+        expectedContentHash: String
+    ) async throws -> BridgeResponse {
+        try await mutationCoordinator.runMutation {
+            try await self.send(command: .migrateExternalSkill, payload: [
+                "candidateId": AnyCodable(candidateId),
+                "destination": AnyCodable("managed-source"),
+                "targetIds": AnyCodable(targetIds),
+                "strategyByTarget": AnyCodable(strategyByTarget),
+                "expectedContentHash": AnyCodable(expectedContentHash),
+            ])
+        }
     }
 
     func list() async throws -> BridgeResponse {
@@ -558,6 +587,18 @@ final class BridgeClient: @unchecked Sendable {
                 "agentDisplayOrder": AnyCodable(agentDisplayOrder),
             ]
             if let skillRouter { payload["skillRouter"] = AnyCodable(skillRouter) }
+            return try await self.send(command: .saveSettings, payload: payload)
+        }
+    }
+
+    func saveSettings(customTargets: [[String: String]], agentDisplayOrder: [String], skillRouter: [String: AnyCodable]?, targetStrategyOverrides: [String: [String: AnyCodable]]?) async throws -> BridgeResponse {
+        try await mutationCoordinator.runMutation {
+            var payload: [String: AnyCodable] = [
+                "customTargets": AnyCodable(customTargets),
+                "agentDisplayOrder": AnyCodable(agentDisplayOrder),
+            ]
+            if let skillRouter { payload["skillRouter"] = AnyCodable(skillRouter) }
+            if let targetStrategyOverrides { payload["targetStrategyOverrides"] = AnyCodable(targetStrategyOverrides) }
             return try await self.send(command: .saveSettings, payload: payload)
         }
     }

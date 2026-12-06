@@ -85,7 +85,11 @@ export async function checkProjectHealth(requestedPath: string, store: StateStor
   if (baseline === "unavailable") issues.push({ sourceId: "project", path: projectPath, severity: "warning",
     code: "PROJECT_BASELINE_UNAVAILABLE", message: "No successful project application baseline; deployment completeness is unknown. Disk inspection continues." });
 
-  const definitions = getMergedTargetDefinitions(state?.preferences.customTargets ?? [], state?.preferences.agentDisplayOrder ?? []);
+  const definitions = getMergedTargetDefinitions(
+    state?.preferences.customTargets ?? [],
+    state?.preferences.agentDisplayOrder ?? [],
+    state?.preferences.targetStrategyOverrides,
+  );
   const rootsByIdentity = new Map<string, ProjectCheckRoot>();
   const rootForTarget = new Map<string, ProjectCheckRoot>();
   for (const definition of definitions) {

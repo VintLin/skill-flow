@@ -751,6 +751,17 @@ struct SettingsView: View {
                     .foregroundStyle(AppTheme.textMuted(for: theme))
                     .lineLimit(1)
                     .truncationMode(.middle)
+                if row.isBuiltIn {
+                    Text(t("settings.agent.strategy", row.strategy.capitalized, row.strategyOrigin))
+                        .font(.system(size: 10, weight: .regular))
+                        .foregroundStyle(AppTheme.textMuted(for: theme))
+                    if let copyWhy = row.copyWhy {
+                        Text(copyWhy)
+                            .font(.system(size: 10, weight: .regular))
+                            .foregroundStyle(AppTheme.textMuted(for: theme))
+                            .lineLimit(2)
+                    }
+                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .opacity(contentOpacity)
@@ -769,6 +780,20 @@ struct SettingsView: View {
                 }
                 .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(AppTheme.brand(for: currentAccent, in: theme))
+            }
+
+            if row.isBuiltIn {
+                Picker(t("settings.agent.strategy.title"), selection: Binding(
+                    get: { row.strategy },
+                    set: { viewModel.setStrategy(targetId: row.targetId, strategy: $0) }
+                )) {
+                    Text(t("settings.agent.strategy.symlink")).tag("symlink")
+                    Text(t("settings.agent.strategy.copy")).tag("copy")
+                }
+                .labelsHidden()
+                .pickerStyle(.segmented)
+                .frame(width: 118)
+                .disabled(!row.isStrategyMutable)
             }
 
             Toggle("", isOn: Binding(

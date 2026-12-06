@@ -3,10 +3,14 @@ import Foundation
 protocol DesktopSettingsCommanding: Sendable {
     func saveSettings(customTargets: [[String: String]], agentDisplayOrder: [String]) async throws -> BridgeResponse
     func saveSettings(customTargets: [[String: String]], agentDisplayOrder: [String], skillRouter: [String: AnyCodable]?) async throws -> BridgeResponse
+    func saveSettings(customTargets: [[String: String]], agentDisplayOrder: [String], skillRouter: [String: AnyCodable]?, targetStrategyOverrides: [String: [String: AnyCodable]]?) async throws -> BridgeResponse
     func saveSkillUpdateAutomation(enabled: Bool, mode: String, intervalMinutes: Int, updateRemovedSkills: Bool, updateChangedHere: Bool) async throws -> BridgeResponse
 }
 
 protocol DesktopSourceMutationCommanding: DesktopSourceApplying {
+    func adoptExternalSource(paths: [String], displayName: String?) async throws -> BridgeResponse
+    func scanExternalCandidates(refresh: Bool) async throws -> BridgeResponse
+    func migrateExternalSkill(candidateId: String, targetIds: [String], strategyByTarget: [String: String], expectedContentHash: String) async throws -> BridgeResponse
     func togglePinnedSource(sourceId: String) async throws -> BridgeResponse
     func checkUpdates(sourceIds: [String]?, projectIds: [String]?, forceScan: Bool) async throws -> BridgeResponse
     func updateSources(_ sourceIds: [String]?, onProgress: UpdateProgressHandler?) async throws -> BridgeResponse
@@ -59,12 +63,18 @@ extension DesktopSettingsCommanding {
     func saveSettings(customTargets: [[String: String]], agentDisplayOrder: [String], skillRouter: [String: AnyCodable]?) async throws -> BridgeResponse {
         try await saveSettings(customTargets: customTargets, agentDisplayOrder: agentDisplayOrder)
     }
+    func saveSettings(customTargets: [[String: String]], agentDisplayOrder: [String], skillRouter: [String: AnyCodable]?, targetStrategyOverrides: [String: [String: AnyCodable]]?) async throws -> BridgeResponse {
+        try await saveSettings(customTargets: customTargets, agentDisplayOrder: agentDisplayOrder, skillRouter: skillRouter)
+    }
     func saveSkillUpdateAutomation(enabled: Bool, mode: String, intervalMinutes: Int, updateRemovedSkills: Bool, updateChangedHere: Bool) async throws -> BridgeResponse {
         throw BridgeClientError.invalidResponse
     }
 }
 
 extension DesktopSourceMutationCommanding {
+    func adoptExternalSource(paths: [String], displayName: String?) async throws -> BridgeResponse { throw BridgeClientError.invalidResponse }
+    func scanExternalCandidates(refresh: Bool) async throws -> BridgeResponse { throw BridgeClientError.invalidResponse }
+    func migrateExternalSkill(candidateId: String, targetIds: [String], strategyByTarget: [String: String], expectedContentHash: String) async throws -> BridgeResponse { throw BridgeClientError.invalidResponse }
     func togglePinnedSource(sourceId: String) async throws -> BridgeResponse { throw BridgeClientError.invalidResponse }
     func checkUpdates(sourceIds: [String]?, projectIds: [String]?, forceScan: Bool) async throws -> BridgeResponse { throw BridgeClientError.invalidResponse }
     func updateSources(_ sourceIds: [String]?, onProgress: UpdateProgressHandler?) async throws -> BridgeResponse { throw BridgeClientError.invalidResponse }

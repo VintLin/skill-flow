@@ -2,6 +2,7 @@ import type {
   CollectionsFile,
   ConfigBootStatus,
   DeploymentTargetId,
+  ExternalSkillCandidate,
   DoctorReport,
   DraftBinding,
   LockFile,
@@ -46,6 +47,10 @@ type ConfigCoordinatorDeps = {
   getConfigData(): Promise<
     Result<{ manifest: ManifestFile; lockFile: LockFile; summaries: WorkflowSummary[] }>
   >;
+  scanExternalCandidates?(
+    manifest: ManifestFile,
+    lockFile: LockFile,
+  ): Promise<ExternalSkillCandidate[]>;
 };
 
 export type ConfigBootstrapData = {
@@ -59,6 +64,7 @@ export type ConfigBootstrapData = {
   recentProjects: RecentProject[];
   selectedProjectScope: ProjectScope;
   projectDrafts: ScopedSourceDrafts;
+  externalCandidates: ExternalSkillCandidate[];
 };
 
 export class ConfigCoordinator {
@@ -123,6 +129,9 @@ export class ConfigCoordinator {
       message: "Auditing current projections...",
     });
     const currentPreferences = await this.deps.store.readPreferences();
+    const externalCandidates = this.deps.scanExternalCandidates
+      ? await this.deps.scanExternalCandidates(configData.data.manifest, configData.data.lockFile)
+      : [];
     const audit = await this.deps.doctorService.run(
       configData.data.manifest,
       configData.data.lockFile,
@@ -168,6 +177,7 @@ export class ConfigCoordinator {
       recentProjects: currentPreferences.recentProjects,
       selectedProjectScope: currentPreferences.selectedProjectScope,
       projectDrafts: projectDraftsFromPreferences(currentPreferences),
+      externalCandidates,
     }, warnings);
   }
 }

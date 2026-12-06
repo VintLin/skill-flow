@@ -46,7 +46,8 @@ struct DesktopSettingsStore {
             skillUpdateIntervalMinutes: userDefaults.object(forKey: SettingsViewModel.skillUpdateIntervalKey) as? Int ?? 60,
             skillRouterEnabled: userDefaults.object(forKey: SettingsViewModel.skillRouterEnabledKey) as? Bool ?? false,
             skillRouterName: userDefaults.string(forKey: SettingsViewModel.skillRouterNameKey) ?? "skillflow-router",
-            skillRouterBudget: userDefaults.object(forKey: SettingsViewModel.skillRouterBudgetKey) as? Int ?? 2048
+            skillRouterBudget: userDefaults.object(forKey: SettingsViewModel.skillRouterBudgetKey) as? Int ?? 2048,
+            targetStrategyOverrides: userDefaults.dictionary(forKey: SettingsViewModel.targetStrategyOverridesKey) as? [String: String] ?? [:]
         )
     }
 
@@ -65,6 +66,7 @@ struct DesktopSettingsStore {
         userDefaults.set(state.skillRouterEnabled, forKey: SettingsViewModel.skillRouterEnabledKey)
         userDefaults.set(state.skillRouterName, forKey: SettingsViewModel.skillRouterNameKey)
         userDefaults.set(state.skillRouterBudget, forKey: SettingsViewModel.skillRouterBudgetKey)
+        userDefaults.set(state.targetStrategyOverrides, forKey: SettingsViewModel.targetStrategyOverridesKey)
         let encodedProjectScope = try? encoder.encode(state.selectedProjectScope)
         userDefaults.set(encodedProjectScope, forKey: SettingsViewModel.selectedProjectScopeKey)
         let encodedRecentProjectScopes = try? encoder.encode(state.recentProjectScopes)

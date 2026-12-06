@@ -4,6 +4,19 @@ import Observation
 @MainActor
 @Observable
 final class SourceManagement {
+    struct ExternalSkillCandidate: Identifiable, Equatable, Sendable {
+        let candidateId: String
+        let path: String
+        let displayName: String
+        let title: String
+        let description: String
+        let contentHash: String
+        let observedTargets: [String]
+        let sharedRoots: [String]
+        let suggestedTargetIds: [String]
+
+        var id: String { candidateId }
+    }
     private struct ScopedSourceKey: Hashable {
         let scope: ProjectScopeSelection
         let sourceId: String
@@ -118,6 +131,7 @@ final class SourceManagement {
     private var allSummaries: [WorkflowSummary] = []
     @ObservationIgnored private var summariesById: [String: WorkflowSummary] = [:]
     private var detectedTargets: Set<String> = []
+    private(set) var externalCandidates: [ExternalSkillCandidate] = []
     private var recentlyUpdatedSourceKeys: Set<ScopedSourceKey> = []
     private var updateStatusesBySourceId: [String: String] = [:]
     private var renamedSourceDisplayNameOverridesBySourceId: [String: String] = [:]
@@ -419,6 +433,7 @@ final class SourceManagement {
         if let agentDisplayOrder = data["agentDisplayOrder"] as? [String] {
             delegate?.applyAgentDisplayOrder(agentDisplayOrder)
         }
+        externalCandidates = parseExternalCandidates(data["externalCandidates"])
 
         if let initialDrafts = data["initialDrafts"] as? [String: Any] {
             for (sourceId, rawDraft) in initialDrafts {
@@ -449,6 +464,80 @@ final class SourceManagement {
         }
 
         delegate?.applyGroupConfigurationState(global: globalConfigurations, projects: projectConfigurations)
+    }
+
+    func observeExternalCandidate(_ candidate: ExternalSkillCandidate) async {
+        do {
+            let response = try await bridgeClient.adoptExternalSource(paths: [candidate.path], displayName: candidate.displayName)
+            guard response.ok else { return }
+        } catch {
+            return
+        }
+        _ = DesktopWorkspaceMemoryStore.makeShared().saveExternalCandidateDisposition(
+            ExternalCandidateDisposition(
+                candidateId: candidate.candidateId,
+                realPath: candidate.path,
+                contentHash: candidate.contentHash,
+                disposition: "observing",
+                updatedAt: ISO8601DateFormatter().string(from: Date())
+            )
+        )
+        externalCandidates.removeAll { $0.candidateId == candidate.candidateId }
+    }
+
+    func ignoreExternalCandidate(_ candidate: ExternalSkillCandidate) {
+        _ = DesktopWorkspaceMemoryStore.makeShared().saveExternalCandidateDisposition(
+            ExternalCandidateDisposition(
+                candidateId: candidate.candidateId,
+                realPath: candidate.path,
+                contentHash: candidate.contentHash,
+                disposition: "ignored",
+                updatedAt: ISO8601DateFormatter().string(from: Date())
+            )
+        )
+        externalCandidates.removeAll { $0.candidateId == candidate.candidateId }
+    }
+
+    func migrateExternalCandidate(_ candidate: ExternalSkillCandidate) async throws {
+        let response = try await bridgeClient.migrateExternalSkill(
+            candidateId: candidate.candidateId,
+            targetIds: candidate.suggestedTargetIds,
+            expectedContentHash: candidate.contentHash
+        )
+        guard response.ok else { throw BridgeClientError.commandFailed(response.errors.first?.message ?? "Migration failed.", response: response) }
+        externalCandidates.removeAll { $0.candidateId == candidate.candidateId }
+    }
+
+    private func parseExternalCandidates(_ value: Any?) -> [ExternalSkillCandidate] {
+        guard let entries = value as? [[String: Any]] else { return [] }
+        let dispositions = DesktopWorkspaceMemoryStore.makeShared().externalCandidateDispositions
+        return entries.compactMap { entry in
+            guard let candidateId = entry["candidateId"] as? String,
+                  let path = entry["path"] as? String,
+                  let displayName = entry["displayName"] as? String,
+                  let title = entry["title"] as? String,
+                  let description = entry["description"] as? String,
+                  let contentHash = entry["contentHash"] as? String else { return nil }
+            let observedTargets = (entry["observedTargets"] as? [[String: Any]] ?? []).compactMap { $0["target"] as? String }
+            let sharedRoots = (entry["sharedRoots"] as? [[String: Any]] ?? []).compactMap { $0["path"] as? String }
+            let candidate = ExternalSkillCandidate(
+                candidateId: candidateId,
+                path: path,
+                displayName: displayName,
+                title: title,
+                description: description,
+                contentHash: contentHash,
+                observedTargets: Array(Set(observedTargets)).sorted(),
+                sharedRoots: Array(Set(sharedRoots)).sorted(),
+                suggestedTargetIds: (entry["suggestedTargetIds"] as? [String] ?? []).sorted()
+            )
+            if let disposition = dispositions[candidateId],
+               disposition.realPath == candidate.path,
+               disposition.contentHash == candidate.contentHash {
+                return nil
+            }
+            return candidate
+        }
     }
 
     private func applyList(_ response: BridgeResponse) {

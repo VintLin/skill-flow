@@ -135,6 +135,14 @@ export class DeploymentApplier {
         }
 
         if (
+          action.kind === "update" &&
+          !action.relocateExternalToTargetPath &&
+          await pathExists(action.targetPath)
+        ) {
+          await removePath(action.targetPath);
+        }
+
+        if (
           action.strategy === "symlink" &&
           !action.relocateExternalToTargetPath &&
           (await this.isExactSymlink(action.targetPath, action.sourcePath))

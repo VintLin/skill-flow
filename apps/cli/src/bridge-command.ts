@@ -24,6 +24,7 @@ import {
 } from "@skill-flow/domain/types";
 import type {
   SkillFlowApp,
+  MigrateExternalSkillInput,
 } from "@skill-flow/query/runtime";
 
 type BridgeFailure = {
@@ -119,7 +120,23 @@ export function getBridgeCommandHandlerNames(): BridgeCommandName[] {
 }
 
 const bridgeCommandHandlers = {
-  bootstrap: (app, request) => runBridgeResult(request, () => app.bootstrapWorkspaceState()),
+  bootstrap: async (app, request) => {
+    const payload = expectOptionalObject(request.payload, "bootstrap");
+    const includeExternalCandidates = payload?.includeExternalCandidates === true;
+    const result = await app.bootstrapWorkspaceState();
+    if (!result.ok || includeExternalCandidates) {
+      return runBridgeResult(request, async () => result);
+    }
+    return runBridgeResult(request, async () => ({
+      ...result,
+      data: { ...result.data, externalCandidates: [] },
+    }));
+  },
+  "scan-external-candidates": async (app, request) => {
+    const payload = expectOptionalObject(request.payload, "scan-external-candidates");
+    if (payload?.refresh !== undefined) expectBoolean(payload.refresh, "refresh", "scan-external-candidates");
+    return runBridgeResult(request, () => app.scanExternalCandidates());
+  },
   list: (app, request) => runBridgeResult(request, () => app.listWorkflows()),
   "inspect-state-migration": (app, request) => runBridgeValue(request, () => app.inspectStateMigration()),
   "migrate-state": async (app, request) => {
@@ -290,6 +307,20 @@ const bridgeCommandHandlers = {
     return runBridgeResult(request, () => app.adoptExternalSource(paths, {
       ...(displayName !== undefined ? { displayName } : {}),
     }));
+  },
+  "migrate-external-skill": async (app, request) => {
+    const payload = expectObjectPayload(request.payload, "migrate-external-skill");
+    const targetIds = parseRequiredStringArray(payload.targetIds, "migrate-external-skill.targetIds");
+    const strategyByTarget = parseOptionalStrategyByTarget(payload.strategyByTarget, "migrate-external-skill.strategyByTarget");
+    const input: MigrateExternalSkillInput = {
+      candidateId: expectString(payload.candidateId, "candidateId", "migrate-external-skill"),
+      destination: expectString(payload.destination, "destination", "migrate-external-skill") as "managed-source",
+      targetIds,
+      ...(strategyByTarget ? { strategyByTarget } : {}),
+      expectedContentHash: expectString(payload.expectedContentHash, "expectedContentHash", "migrate-external-skill"),
+    };
+    if (input.destination !== "managed-source") throw new Error("Field 'destination' must be 'managed-source'.");
+    return runBridgeMutationWithWorkspace(app, request, () => app.migrateExternalSkill(input));
   },
   "configure-external-source": async (app, request) => {
     const payload = expectObjectPayload(request.payload, "configure-external-source");
@@ -475,11 +506,16 @@ const bridgeCommandHandlers = {
       "save-settings.skillUpdateAutomation",
     );
     const skillRouter = parseOptionalSkillRouterPreferences(payload.skillRouter, "save-settings.skillRouter");
+    const targetStrategyOverrides = parseOptionalTargetStrategyOverrides(
+      payload.targetStrategyOverrides,
+      "save-settings.targetStrategyOverrides",
+    );
     return runBridgeResult(request, () => app.saveSettings({
       ...(customTargets ? { customTargets } : {}),
       ...(agentDisplayOrder ? { agentDisplayOrder } : {}),
       ...(skillUpdateAutomation ? { skillUpdateAutomation } : {}),
       ...(skillRouter ? { skillRouter } : {}),
+      ...(targetStrategyOverrides ? { targetStrategyOverrides } : {}),
     }));
   },
 } satisfies BridgeCommandHandlerMap;
@@ -696,6 +732,42 @@ function parseOptionalStringArray(value: JsonValue | undefined, field: string): 
     throw new Error(`Field '${field}' must be a string array.`);
   }
   return value as string[];
+}
+
+function parseOptionalStrategyByTarget(
+  value: JsonValue | undefined,
+  field: string,
+): Partial<Record<string, "symlink" | "copy">> | undefined {
+  if (value === undefined) return undefined;
+  if (!isJsonObject(value)) throw new Error(`Field '${field}' must be an object.`);
+  const parsed: Partial<Record<string, "symlink" | "copy">> = {};
+  for (const [target, strategy] of Object.entries(value)) {
+    if (strategy !== "symlink" && strategy !== "copy") {
+      throw new Error(`Field '${field}.${target}' must be 'symlink' or 'copy'.`);
+    }
+    parsed[target] = strategy;
+  }
+  return parsed;
+}
+
+function parseOptionalTargetStrategyOverrides(
+  value: JsonValue | undefined,
+  field: string,
+): Record<string, { strategy: "symlink" | "copy"; updatedAt: string; reason: "user" }> | undefined {
+  if (value === undefined) return undefined;
+  if (!isJsonObject(value)) throw new Error(`Field '${field}' must be an object.`);
+  const parsed: Record<string, { strategy: "symlink" | "copy"; updatedAt: string; reason: "user" }> = {};
+  for (const [target, entry] of Object.entries(value)) {
+    if (!isJsonObject(entry)) throw new Error(`Field '${field}.${target}' must be an object.`);
+    const strategy = entry.strategy;
+    if (strategy !== "symlink" && strategy !== "copy") throw new Error(`Field '${field}.${target}.strategy' must be 'symlink' or 'copy'.`);
+    parsed[target] = {
+      strategy,
+      updatedAt: expectString(entry.updatedAt, `${field}.${target}.updatedAt`, "save-settings"),
+      reason: "user",
+    };
+  }
+  return parsed;
 }
 
 function parseExternalCommandSteps(value: JsonValue | undefined, field: string) {

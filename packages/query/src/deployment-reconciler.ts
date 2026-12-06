@@ -19,7 +19,7 @@ import {
   resolveProjectedSkillNames,
 } from "@skill-flow/integration/utils/naming";
 import { fail, ok } from "@skill-flow/integration/utils/result";
-import { isPathInside, pathExists, removePath } from "@skill-flow/integration/utils/fs";
+import { hashDirectory, isPathInside, pathExists, removePath } from "@skill-flow/integration/utils/fs";
 import {
   DeploymentApplier,
   type DeploymentApplierOptions,
@@ -151,12 +151,47 @@ export class DeploymentReconciler {
       warnings.push(...planned.warnings);
     }
 
+    const driftConflict = await this.findCopyToSymlinkDriftConflict(actions, scopedLockFile);
+    if (driftConflict) {
+      return fail(driftConflict, warnings);
+    }
+
     return ok({
       actions,
       warnings,
       blocked: actions.filter((action) => action.kind === "blocked"),
       ...(routerPlan ? { routerPlan } : {}),
     }, [...warnings, ...(routerPlan?.warnings ?? [])]);
+  }
+
+  private async findCopyToSymlinkDriftConflict(
+    actions: DeploymentAction[],
+    lockFile: LockFile,
+  ): Promise<{ code: "TARGET_DRIFT_CONFLICT"; message: string } | undefined> {
+    for (const action of actions) {
+      if (action.kind !== "update" || action.strategy !== "symlink") continue;
+      const existing = lockFile.projections.find((projection) =>
+        projection.sourceId === action.sourceId &&
+        projection.leafId === action.leafId &&
+        projection.target === action.target &&
+        projection.projectId === action.projectId,
+      );
+      if (!existing || existing.strategy !== "copy") continue;
+      try {
+        const stats = await fs.lstat(action.targetPath);
+        if (!stats.isDirectory() || stats.isSymbolicLink()) continue;
+        const targetHash = await hashDirectory(action.targetPath, { symlinkPolicy: "preserve-safe" });
+        if (targetHash !== action.contentHash) {
+          return {
+            code: "TARGET_DRIFT_CONFLICT",
+            message: `Refusing to replace drifted copy at ${action.targetPath} while switching to symlink. Choose keep, overwrite, or cancel explicitly.`,
+          };
+        }
+      } catch {
+        // A missing target will be recreated by the normal reconciler path.
+      }
+    }
+    return undefined;
   }
 
   async apply(input: DeploymentApplyInput) {

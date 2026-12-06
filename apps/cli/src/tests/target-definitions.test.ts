@@ -438,4 +438,23 @@ describe("target definitions", () => {
     });
     expect(getMergedTargetDefinitionById("missing", [customTarget])).toBeUndefined();
   });
+
+  test("resolves mutable built-in strategy overrides and locks OpenClaw to copy", () => {
+    const merged = getMergedTargetDefinitions([], undefined, {
+      codex: { strategy: "copy", updatedAt: "2026-12-07T00:00:00.000Z", reason: "user" },
+      openclaw: { strategy: "symlink", updatedAt: "2026-12-07T00:00:00.000Z", reason: "user" },
+    });
+
+    expect(merged.find((target) => target.id === "codex")).toMatchObject({
+      strategy: "copy",
+      strategyOrigin: "user-override",
+      isStrategyMutable: true,
+    });
+    expect(merged.find((target) => target.id === "openclaw")).toMatchObject({
+      strategy: "copy",
+      strategyOrigin: "builtin-default",
+      isStrategyMutable: false,
+      copyWhy: expect.any(String),
+    });
+  });
 });

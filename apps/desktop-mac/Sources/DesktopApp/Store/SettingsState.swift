@@ -50,4 +50,5 @@ struct SettingsState: Equatable {
     var skillRouterEnabled: Bool = false
     var skillRouterName: String = "skillflow-router"
     var skillRouterBudget: Int = 2048
+    var targetStrategyOverrides: [String: String] = [:]
 }

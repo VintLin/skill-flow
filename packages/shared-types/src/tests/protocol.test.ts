@@ -21,6 +21,7 @@ describe("bridge protocol", () => {
   test("derives supported bridge commands from one catalog", () => {
     expect(BRIDGE_COMMAND_NAMES).toEqual([
       "bootstrap",
+      "scan-external-candidates",
       "list",
       "inspect-state-migration",
       "migrate-state",
@@ -41,6 +42,7 @@ describe("bridge protocol", () => {
       "restore-collection-sources",
       "doctor",
       "adopt-external-source",
+      "migrate-external-skill",
       "configure-external-source",
       "external-status",
       "external-update",

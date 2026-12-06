@@ -1467,18 +1467,14 @@ struct MainView: View {
         visibleCards: [GroupCardModel],
         isSidebarVisible: Bool
     ) -> some View {
-        Group {
-            if visibleCards.isEmpty {
-                gridSection(
-                    layout: layout,
-                    homeTagSnapshot: homeTagSnapshot,
-                    groupCards: visibleCards,
-                    isSidebarVisible: isSidebarVisible
-                )
+        VStack(spacing: 0) {
+            if let candidate = viewModel.externalSkillCandidates.first {
+                externalTakeoverBanner(candidate)
                     .padding(.horizontal, 16)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
-            } else {
-                ScrollView {
+                    .padding(.top, 10)
+            }
+            Group {
+                if visibleCards.isEmpty {
                     gridSection(
                         layout: layout,
                         homeTagSnapshot: homeTagSnapshot,
@@ -1486,13 +1482,60 @@ struct MainView: View {
                         isSidebarVisible: isSidebarVisible
                     )
                         .padding(.horizontal, 16)
-                        .padding(.top, 16)
-                        .padding(.bottom, 24)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
+                } else {
+                    ScrollView {
+                        gridSection(
+                            layout: layout,
+                            homeTagSnapshot: homeTagSnapshot,
+                            groupCards: visibleCards,
+                            isSidebarVisible: isSidebarVisible
+                        )
+                            .padding(.horizontal, 16)
+                            .padding(.top, 16)
+                            .padding(.bottom, 24)
+                    }
                 }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(groupTagEditorDismissTapArea)
+    }
+
+    private func externalTakeoverBanner(_ candidate: SourceManagement.ExternalSkillCandidate) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: "arrow.down.circle")
+                .foregroundStyle(AppTheme.statusWarning(for: theme))
+            VStack(alignment: .leading, spacing: 2) {
+                Text(t("home.external_takeover.title", candidate.title))
+                    .font(.system(size: 12, weight: .semibold))
+                Text(t("home.external_takeover.description", candidate.observedTargets.count))
+                    .font(.system(size: 11))
+                    .foregroundStyle(AppTheme.textMuted(for: theme))
+                if let sharedRoot = candidate.sharedRoots.first {
+                    Text(t("home.external_takeover.shared_root", sharedRoot))
+                        .font(.system(size: 10))
+                        .foregroundStyle(AppTheme.textMuted(for: theme))
+                }
+            }
+            Spacer(minLength: 8)
+            Button(t("home.external_takeover.take_over")) {
+                Task { await viewModel.migrateExternalCandidate(candidate) }
+            }
+            .buttonStyle(.borderedProminent)
+            Button(t("home.external_takeover.observe")) {
+                Task { await viewModel.observeExternalCandidate(candidate) }
+            }
+            .buttonStyle(.plain)
+            Button(t("home.external_takeover.ignore")) {
+                viewModel.ignoreExternalCandidate(candidate)
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .background(RoundedRectangle(cornerRadius: 10).fill(AppTheme.surface(for: theme)))
+        .overlay(RoundedRectangle(cornerRadius: 10).stroke(AppTheme.cardBorder(for: theme), lineWidth: 0.5))
     }
 
     private var groupTagEditorDismissTapArea: some View {

@@ -125,6 +125,27 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
     private var cachedRecentProjectScopes: [RecentProjectScopeItem] = []
     var projectScopeStatusByProjectId: [String: ProjectScopeStatusSummary] = [:]
 
+    var externalSkillCandidates: [SourceManagement.ExternalSkillCandidate] {
+        sourceManagement.externalCandidates
+    }
+
+    func observeExternalCandidate(_ candidate: SourceManagement.ExternalSkillCandidate) async {
+        await sourceManagement.observeExternalCandidate(candidate)
+    }
+
+    func ignoreExternalCandidate(_ candidate: SourceManagement.ExternalSkillCandidate) {
+        sourceManagement.ignoreExternalCandidate(candidate)
+    }
+
+    func migrateExternalCandidate(_ candidate: SourceManagement.ExternalSkillCandidate) async {
+        do {
+            try await sourceManagement.migrateExternalCandidate(candidate)
+            _ = try? await sourceManagement.refreshList()
+        } catch {
+            // The next bootstrap keeps the candidate visible when migration fails.
+        }
+    }
+
     private let groupOperations = GroupOperationCoordinator()
     @ObservationIgnored private var skillUpdateAutomationTask: Task<Void, Never>?
     var onProtectedOperationStateChanged: (() -> Void)?

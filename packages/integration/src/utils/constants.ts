@@ -5,6 +5,7 @@ import type {
   DeploymentStrategy,
   DeploymentTargetName,
   MergedTargetDefinition,
+  TargetStrategyOverride,
 } from "@skill-flow/domain/types";
 
 export function getStateRoot(): string {
@@ -16,6 +17,8 @@ export function getStateRoot(): string {
 export type TargetDefinition = {
   label: string;
   strategy: DeploymentStrategy;
+  isStrategyMutable: boolean;
+  copyWhy?: string;
   envVar: string;
   writerKey: string;
   writeRootCandidates: string[];
@@ -73,6 +76,8 @@ function defineTarget(
   iconAssetName: string,
   options: {
     strategy?: DeploymentStrategy;
+    isStrategyMutable?: boolean;
+    copyWhy?: string;
     writerKey?: string;
     compatReadRootCandidates?: string[];
     detectionRootCandidates?: string[];
@@ -87,6 +92,8 @@ function defineTarget(
   return {
     label,
     strategy: options.strategy ?? "symlink",
+    isStrategyMutable: options.isStrategyMutable ?? options.strategy !== "copy",
+    ...(options.copyWhy ? { copyWhy: options.copyWhy } : {}),
     envVar: `SKILL_FLOW_TARGET_${id.replace(/-/g, "_").toUpperCase()}`,
     writerKey: options.writerKey ?? `${id}-home`,
     writeRootCandidates: [skillsDir],
@@ -125,7 +132,12 @@ export const TARGET_DEFINITIONS: Record<DeploymentTargetName, TargetDefinition> 
     compatReadRootCandidates: [home(".opencode", "skills"), home(".claude", "skills"), home(".agents", "skills")],
     documentedProjectPath: ".opencode/skills/",
   }),
-  openclaw: defineTarget("openclaw", "OpenClaw", [".openclaw"], "openclaw.svg", { strategy: "copy", documentedProjectPath: "skills/" }),
+  openclaw: defineTarget("openclaw", "OpenClaw", [".openclaw"], "openclaw.svg", {
+    strategy: "copy",
+    isStrategyMutable: false,
+    copyWhy: "OpenClaw requires copied skill directories for runtime discovery.",
+    documentedProjectPath: "skills/",
+  }),
   "hermes-agent": defineTarget("hermes-agent", "Hermes Agent", [".hermes"], "hermesagent.svg", { writerKey: "hermes-home", documentedAgentIds: ["hermes"] }),
   "minimax-code": defineTarget("minimax-code", "MiniMax Code", [".minimax"], "minimax.svg", {
     writerKey: "minimax-home",
@@ -171,13 +183,20 @@ export const TARGET_DEFINITIONS: Record<DeploymentTargetName, TargetDefinition> 
   goose: defineTarget("goose", "Goose", [".config", "goose"], "goose.svg", { documentedProjectPath: ".goose/skills/" }),
 };
 
-export function getBuiltInTargetDefinitions(): MergedTargetDefinition[] {
+export function getBuiltInTargetDefinitions(
+  targetStrategyOverrides: Partial<Record<string, TargetStrategyOverride>> = {},
+): MergedTargetDefinition[] {
   return TARGET_ORDER.map((target) => {
     const definition = TARGET_DEFINITIONS[target];
+    const override = targetStrategyOverrides[target];
+    const strategy = definition.isStrategyMutable && override ? override.strategy : definition.strategy;
     const mergedDefinition: MergedTargetDefinition = {
       id: target,
       label: definition.label,
-      strategy: definition.strategy,
+      strategy,
+      strategyOrigin: definition.isStrategyMutable && override ? "user-override" : "builtin-default",
+      isStrategyMutable: definition.isStrategyMutable,
+      ...(definition.copyWhy ? { copyWhy: definition.copyWhy } : {}),
       kind: "builtin",
       isMutable: false,
       globalPath: definition.documentedGlobalPath,
@@ -198,8 +217,9 @@ export function getBuiltInTargetDefinitions(): MergedTargetDefinition[] {
 export function getMergedTargetDefinitions(
   customTargets: CustomTargetDefinition[] = [],
   agentDisplayOrder?: string[],
+  targetStrategyOverrides: Partial<Record<string, TargetStrategyOverride>> = {},
 ): MergedTargetDefinition[] {
-  const builtIns = getBuiltInTargetDefinitions();
+  const builtIns = getBuiltInTargetDefinitions(targetStrategyOverrides);
   const merged = [
     ...builtIns,
     ...customTargets.map<MergedTargetDefinition>((target) => {
@@ -207,6 +227,8 @@ export function getMergedTargetDefinitions(
         id: target.id,
         label: target.name ?? target.id,
         strategy: target.strategy,
+        strategyOrigin: "custom",
+        isStrategyMutable: true,
         kind: "custom",
         isMutable: true,
         globalPath: target.globalPath,

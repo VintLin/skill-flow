@@ -168,4 +168,25 @@ describe("DesktopWorkspaceStore", () => {
     await store.updateNote("source:alpha", "   ");
     expect((await store.read())?.privateNotesByKey["source:alpha"]).toBeUndefined();
   });
+
+  test("preserves unknown top-level fields while updating takeover memory", async () => {
+    const store = new DesktopWorkspaceStore(stateRoot);
+    await store.ensureMigrated([]);
+    await store.update((current) => ({
+      ...current,
+      futureSpec06: { viewPreferences: { mode: "list" } },
+    } as typeof current & { futureSpec06: unknown }));
+
+    await store.setExternalCandidateDisposition({
+      candidateId: "candidate:test",
+      realPath: "/tmp/test-skill",
+      contentHash: "sha256:test",
+      disposition: "ignored",
+      updatedAt: "2026-12-07T00:00:00.000Z",
+    });
+
+    const raw = JSON.parse(await fs.readFile(store.filePath, "utf8")) as Record<string, unknown>;
+    expect(raw.futureSpec06).toEqual({ viewPreferences: { mode: "list" } });
+    expect(raw.externalCandidateDispositions).toMatchObject({ "candidate:test": { disposition: "ignored" } });
+  });
 });
