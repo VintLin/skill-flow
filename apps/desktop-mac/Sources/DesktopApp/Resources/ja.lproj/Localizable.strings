@@ -629,6 +629,13 @@
 "settings.row.skill_updates.protection.description" = "Changed here の内容は自動的に置き換えられません。";
 "settings.option.skill_updates.check_only" = "チェックのみ";
 "settings.option.skill_updates.safe_auto_update" = "安全な自動更新";
+"settings.section.skill_router" = "Skill Router";
+"settings.row.skill_router.enabled.title" = "Skill Router を有効化";
+"settings.row.skill_router.enabled.description" = "対応 Agent の起動時 Skill 説明を圧縮します。";
+"settings.row.skill_router.name.title" = "Router 名";
+"settings.row.skill_router.name.description" = "生成される集約 Skill の名前です。";
+"settings.row.skill_router.budget.title" = "Token 予算";
+"settings.row.skill_router.budget.description" = "集約説明の最大推定 Token 数です。";
 "group.update.status.up-to-date" = "最新です";
 "group.update.status.update-available" = "更新があります";
 "group.update.status.skill-added" = "上流に新しい Skill";

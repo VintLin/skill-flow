@@ -190,7 +190,15 @@ export function buildInitialDrafts(summaries: WorkflowSummary[]): Record<string,
                 : [],
         ),
       ];
-      return [summary.source.id, { enabledTargets, selectedLeafIds }];
+      return [summary.source.id, {
+        enabledTargets,
+        selectedLeafIds,
+        ...(summary.bindings.directLeafIdsByTarget ? {
+          directLeafIdsByTarget: Object.fromEntries(
+            Object.entries(summary.bindings.directLeafIdsByTarget).map(([target, leafIds]) => [target, [...(leafIds ?? [])]]),
+          ),
+        } : {}),
+      }];
     }),
   );
 }
@@ -205,6 +213,11 @@ function projectDraftsFromPreferences(preferences: PreferencesFile): ScopedSourc
           {
             selectedLeafIds: [...draft.selectedLeafIds],
             enabledTargets: [...draft.enabledTargets],
+            ...(draft.directLeafIdsByTarget ? {
+              directLeafIdsByTarget: Object.fromEntries(
+                Object.entries(draft.directLeafIdsByTarget).map(([target, leafIds]) => [target, [...(leafIds ?? [])]]),
+              ),
+            } : {}),
           },
         ]),
       ),

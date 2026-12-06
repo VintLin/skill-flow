@@ -55,6 +55,11 @@ export class ProjectScopeRegistry {
       ? {
           selectedLeafIds: [...projectDraft.selectedLeafIds],
           enabledTargets: [...projectDraft.enabledTargets],
+          ...(projectDraft.directLeafIdsByTarget ? {
+            directLeafIdsByTarget: Object.fromEntries(
+              Object.entries(projectDraft.directLeafIdsByTarget).map(([target, leafIds]) => [target, [...(leafIds ?? [])]]),
+            ),
+          } : {}),
         }
       : { ...EMPTY_DRAFT };
   }
@@ -214,6 +219,11 @@ export class ProjectScopeRegistry {
             sourceId,
             selectedLeafIds: [...new Set(draft.selectedLeafIds)],
             enabledTargets: [...new Set(draft.enabledTargets)],
+            ...(draft.directLeafIdsByTarget ? {
+              directLeafIdsByTarget: Object.fromEntries(
+                Object.entries(draft.directLeafIdsByTarget).map(([target, leafIds]) => [target, [...new Set(leafIds ?? [])]]),
+              ),
+            } : {}),
             updatedAt,
           },
         },

@@ -5,8 +5,10 @@ import type {
   DeploymentTargetName,
   DeploymentTargetId,
   MergedTargetDefinition,
+  SkillRouterCapability,
 } from "@skill-flow/domain/types";
 import {
+  getTargetScanRoots,
   getTargetDetectionCandidates,
   getTargetWriteRootCandidates,
   getBuiltInTargetDefinitions,
@@ -18,15 +20,18 @@ export interface ChannelAdapter {
   readonly strategy: DeploymentStrategy;
   detect(): Promise<ChannelDetection>;
   resolveTargetPath(rootPath: string, linkName: string): string;
+  readonly skillRouter?: SkillRouterCapability;
 }
 
 class DefaultChannelAdapter implements ChannelAdapter {
   readonly strategy: DeploymentStrategy;
+  readonly skillRouter: SkillRouterCapability;
   private readonly definition: MergedTargetDefinition;
 
   constructor(definition: MergedTargetDefinition) {
     this.definition = definition;
     this.target = definition.id;
+    this.skillRouter = getSkillRouterCapability(definition);
     this.strategy = definition.strategy;
   }
 
@@ -81,6 +86,55 @@ class DefaultChannelAdapter implements ChannelAdapter {
   resolveTargetPath(rootPath: string, linkName: string): string {
     return path.join(rootPath, linkName);
   }
+}
+
+function getSkillRouterCapability(definition: MergedTargetDefinition): SkillRouterCapability {
+  if (definition.kind !== "builtin") {
+    return {
+      mode: "unsupported",
+      supportsHiddenDirectoryLinks: false,
+      supportsCopyBundle: false,
+      supportsReadAllowRules: false,
+      sharedReadRoots: [],
+      revision: "unsupported-custom-v1",
+    };
+  }
+
+  if (definition.id === "claude-code") {
+    return {
+      mode: "native",
+      invocationPrefix: "/",
+      userOnlyFrontmatter: { "disable-model-invocation": true },
+      supportsHiddenDirectoryLinks: true,
+      supportsCopyBundle: true,
+      supportsReadAllowRules: true,
+      settingsPath: path.join(process.env.HOME ?? "", ".claude", "settings.json"),
+      sharedReadRoots: getTargetScanRoots(definition.id as DeploymentTargetName),
+      revision: "claude-code-router-v1",
+    };
+  }
+
+  if (definition.id === "codex") {
+    return {
+      mode: "manual-stub",
+      invocationPrefix: "$",
+      userOnlyFrontmatter: { "disable-model-invocation": true },
+      supportsHiddenDirectoryLinks: true,
+      supportsCopyBundle: true,
+      supportsReadAllowRules: false,
+      sharedReadRoots: getTargetScanRoots(definition.id as DeploymentTargetName),
+      revision: "codex-router-v1",
+    };
+  }
+
+  return {
+    mode: "unsupported",
+    supportsHiddenDirectoryLinks: false,
+    supportsCopyBundle: false,
+    supportsReadAllowRules: false,
+    sharedReadRoots: getTargetScanRoots(definition.id as DeploymentTargetName),
+    revision: "unsupported-v1",
+  };
 }
 
 export function createChannelAdapters(

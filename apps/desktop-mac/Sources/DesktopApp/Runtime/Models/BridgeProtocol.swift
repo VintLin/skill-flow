@@ -6,6 +6,7 @@ enum BridgeCommand: String, Codable, Sendable, CaseIterable {
     case inspectStateMigration = "inspect-state-migration"
     case migrateState = "migrate-state"
     case inspect
+    case inspectRouter = "inspect-router"
     case inspectSkillSecurity = "inspect-skill-security"
     case inspectEnrichment = "inspect-enrichment"
     case searchImportGroups = "search-import-groups"
@@ -102,6 +103,7 @@ extension BridgeCommand {
              .inspectStateMigration,
              .migrateState,
              .inspect,
+             .inspectRouter,
              .inspectSkillSecurity,
              .inspectEnrichment,
              .createCollection,

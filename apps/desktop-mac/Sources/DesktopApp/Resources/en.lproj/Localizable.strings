@@ -631,6 +631,13 @@
 "settings.row.skill_updates.protection.description" = "Changed here content is never replaced automatically.";
 "settings.option.skill_updates.check_only" = "Check only";
 "settings.option.skill_updates.safe_auto_update" = "Safe auto-update";
+"settings.section.skill_router" = "Skill Router";
+"settings.row.skill_router.enabled.title" = "Enable Skill Router";
+"settings.row.skill_router.enabled.description" = "Compresses supported agents' startup Skill descriptions.";
+"settings.row.skill_router.name.title" = "Router name";
+"settings.row.skill_router.name.description" = "The generated aggregate Skill name.";
+"settings.row.skill_router.budget.title" = "Token budget";
+"settings.row.skill_router.budget.description" = "Maximum estimated tokens for the aggregate description.";
 "group.update.status.up-to-date" = "Up to date";
 "group.update.status.update-available" = "Update available";
 "group.update.status.skill-added" = "New upstream Skill";

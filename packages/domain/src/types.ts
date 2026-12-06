@@ -117,6 +117,7 @@ export type HealthStatus =
 export type DraftBinding = {
   enabledTargets: DeploymentTargetId[];
   selectedLeafIds: string[];
+  directLeafIdsByTarget?: Partial<Record<DeploymentTargetId, string[]>>;
   expectedUpdatedAt?: string;
 };
 
@@ -658,6 +659,7 @@ export type DeploymentPlan = {
   actions: DeploymentAction[];
   warnings: Warning[];
   blocked: DeploymentAction[];
+  routerPlan?: unknown;
 };
 
 export type DoctorIssueSeverity = "info" | "warning" | "error";
@@ -772,6 +774,7 @@ export type SourceBindingSummary = {
   selectedLeafIds: SkillLeafId[];
   resolvedSelectedLeafCount: number;
   targets: Partial<Record<DeploymentTargetId, SourceTargetBindingSummary>>;
+  directLeafIdsByTarget?: Partial<Record<DeploymentTargetId, SkillLeafId[]>>;
 };
 
 export type DeploymentSummaryRecord = {
@@ -1207,6 +1210,62 @@ export type SourceBinding = {
   selectionMode: "all" | "selected";
   selectedLeafIds: SkillLeafId[];
   enabledTargets: DeploymentTargetId[];
+  /** Skills explicitly kept at the target root while Router is enabled. */
+  directLeafIdsByTarget?: Partial<Record<DeploymentTargetId, SkillLeafId[]>>;
+};
+
+export type SkillRouterMode = "routed" | "direct";
+
+export type SkillRouterTargetPolicy = {
+  enabled?: boolean;
+  tokenBudget?: number;
+};
+
+export type SkillRouterPreferences = {
+  enabled: boolean;
+  name: string;
+  defaultTokenBudget: number;
+  targets: Partial<Record<DeploymentTargetId, SkillRouterTargetPolicy>>;
+};
+
+export type SkillRouterCapabilityMode = "native" | "manual-stub" | "unsupported";
+
+export type SkillRouterCapability = {
+  mode: SkillRouterCapabilityMode;
+  invocationPrefix?: "/" | "$" | "/skill:";
+  userOnlyFrontmatter?: Record<string, string | boolean>;
+  supportsHiddenDirectoryLinks: boolean;
+  supportsCopyBundle: boolean;
+  supportsReadAllowRules: boolean;
+  settingsPath?: string;
+  sharedReadRoots: string[];
+  revision?: string;
+};
+
+export type SkillRouterBudgetStatus =
+  | "within-budget"
+  | "routed-overflow"
+  | "direct-over-budget"
+  | "unsupported";
+
+export type SkillRouterBudgetResult = {
+  budget: number;
+  usedTokens: number;
+  directEstimatedTokens: number;
+  includedLeafIds: SkillLeafId[];
+  omittedLeafCount: number;
+  omittedLeafNames?: string[];
+  status: SkillRouterBudgetStatus;
+  algorithm: "char-estimate-v1";
+};
+
+export type SkillRouterSummary = SkillRouterBudgetResult & {
+  target: DeploymentTargetId;
+  mode: SkillRouterMode;
+  routerName?: string;
+  reasonCode?: string;
+  directCount: number;
+  routedCount: number;
 };
 
 export type ManifestFile = {
@@ -1361,12 +1420,51 @@ export interface LockFile {
   leafInventory: LeafRecord[];
   projections: ProjectionRecord[];
   projectFileEvidence?: ProjectFileEvidence[];
+  routerProjections?: RouterProjectionRecord[];
 }
+
+export type RouterLinkProjection = {
+  sourceId: SourceId;
+  leafId: SkillLeafId;
+  name: string;
+  summary?: string;
+  sourcePath: string;
+  projectedPath: string;
+  contentHash: string;
+  strategy: DeploymentStrategy;
+};
+
+export type RouterPermissionProjection = {
+  filePath: string;
+  rule: string;
+  ownedHash: string;
+};
+
+export type RouterProjectionRecord = {
+  id: string;
+  target: DeploymentTargetId;
+  physicalRootKey: string;
+  rootPath: string;
+  routerName: string;
+  routerPath: string;
+  entryPath: string;
+  contentHash: string;
+  strategy: DeploymentStrategy;
+  routedSkills: RouterLinkProjection[];
+  stubPaths: string[];
+  commandPaths: string[];
+  readRules: RouterPermissionProjection[];
+  status: "active" | "blocked";
+  updatedAt: string;
+  budgetResult: SkillRouterBudgetResult;
+  reasonCode?: string;
+};
 
 export type ProjectSourceDraft = {
   sourceId: SourceId;
   selectedLeafIds: SkillLeafId[];
   enabledTargets: DeploymentTargetId[];
+  directLeafIdsByTarget?: Partial<Record<DeploymentTargetId, SkillLeafId[]>>;
   updatedAt: string;
 };
 
@@ -1411,6 +1509,7 @@ export type PreferencesFile = {
   agentDisplayOrder: DeploymentTargetId[];
   projectScopePolicies?: Record<string, ProjectScopePolicy>;
   skillUpdateAutomation?: SkillUpdateAutomationPolicy;
+  skillRouter?: SkillRouterPreferences;
 };
 
 export type SkillCollectionMemberOrigin = {

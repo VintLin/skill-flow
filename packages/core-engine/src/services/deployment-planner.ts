@@ -30,6 +30,7 @@ export class DeploymentPlanner {
     private readonly adapters: ChannelAdapter[],
     private readonly projectedLinkNamesByTarget: ReadonlyMap<ChannelAdapter["target"], ReadonlyMap<string, string>> = new Map(),
     private readonly protectedExternalPaths: readonly string[] = [],
+    private readonly routerDirectLeafIdsByTarget: ReadonlyMap<string, ReadonlySet<string>> = new Map(),
   ) {}
 
   async planForSource(
@@ -143,7 +144,10 @@ export class DeploymentPlanner {
   ): Promise<DeploymentPlan> {
     const actions: DeploymentAction[] = [];
     const warnings: Warning[] = [];
-    const desiredLeafs = sourceLeafs.filter((leaf) => desiredLeafIds.has(leaf.id));
+    const directLeafIds = this.routerDirectLeafIdsByTarget.get(adapter.target);
+    const desiredLeafs = sourceLeafs.filter((leaf) =>
+      desiredLeafIds.has(leaf.id) && (!directLeafIds || directLeafIds.has(leaf.id))
+    );
     const desiredLeafIdSet = new Set(desiredLeafs.map((leaf) => leaf.id));
     const projectionsForTarget = previousProjections.filter(
       (projection) => projection.target === adapter.target,
@@ -151,8 +155,9 @@ export class DeploymentPlanner {
     const previousByLeafId = new Map(
       projectionsForTarget.map((projection) => [projection.leafId, projection]),
     );
+    const availableLeafIds = new Set(sourceLeafs.map((leaf) => leaf.id));
     const missingDesiredLeafIds = [...desiredLeafIds].filter(
-      (leafId) => !desiredLeafIdSet.has(leafId),
+      (leafId) => !availableLeafIds.has(leafId),
     );
 
     for (const missingLeafId of missingDesiredLeafIds) {
@@ -392,7 +397,7 @@ export class DeploymentPlanner {
     }
 
     for (const projection of projectionsForTarget) {
-      if (desiredLeafIds.has(projection.leafId)) {
+      if (desiredLeafIdSet.has(projection.leafId)) {
         continue;
       }
 

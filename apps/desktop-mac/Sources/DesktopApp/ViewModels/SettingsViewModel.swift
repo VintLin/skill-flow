@@ -38,6 +38,9 @@ final class SettingsViewModel {
     nonisolated static let skillUpdateEnabledKey = "desktop.skillUpdate.enabled"
     nonisolated static let skillUpdateModeKey = "desktop.skillUpdate.mode"
     nonisolated static let skillUpdateIntervalKey = "desktop.skillUpdate.intervalMinutes"
+    nonisolated static let skillRouterEnabledKey = "desktop.skillRouter.enabled"
+    nonisolated static let skillRouterNameKey = "desktop.skillRouter.name"
+    nonisolated static let skillRouterBudgetKey = "desktop.skillRouter.budget"
     private let state: DesktopAppState
     private let store: DesktopSettingsStore
     private let commandFacade: (any DesktopSettingsCommanding)?
@@ -60,6 +63,21 @@ final class SettingsViewModel {
     var skillUpdateIntervalMinutes: Int {
         get { state.settings.skillUpdateIntervalMinutes }
         set { state.settings.skillUpdateIntervalMinutes = newValue; store.save(state.settings); syncSharedSettings() }
+    }
+
+    var skillRouterEnabled: Bool {
+        get { state.settings.skillRouterEnabled }
+        set { state.settings.skillRouterEnabled = newValue; store.save(state.settings); syncSharedSettings() }
+    }
+
+    var skillRouterName: String {
+        get { state.settings.skillRouterName }
+        set { state.settings.skillRouterName = newValue; store.save(state.settings); syncSharedSettings() }
+    }
+
+    var skillRouterBudget: Int {
+        get { state.settings.skillRouterBudget }
+        set { state.settings.skillRouterBudget = newValue; store.save(state.settings); syncSharedSettings() }
     }
 
     var autoLaunch: Bool {
@@ -433,7 +451,12 @@ final class SettingsViewModel {
         Task {
             _ = try? await commandFacade.saveSettings(
                 customTargets: customTargets,
-                agentDisplayOrder: order
+                agentDisplayOrder: order,
+                skillRouter: [
+                    "enabled": AnyCodable(state.settings.skillRouterEnabled),
+                    "name": AnyCodable(state.settings.skillRouterName),
+                    "defaultTokenBudget": AnyCodable(state.settings.skillRouterBudget),
+                ]
             )
             _ = try? await commandFacade.saveSkillUpdateAutomation(
                 enabled: state.settings.skillUpdateEnabled,

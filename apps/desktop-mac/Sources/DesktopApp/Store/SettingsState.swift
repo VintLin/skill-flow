@@ -47,4 +47,7 @@ struct SettingsState: Equatable {
     var skillUpdateEnabled: Bool = false
     var skillUpdateMode: String = "check-only"
     var skillUpdateIntervalMinutes: Int = 60
+    var skillRouterEnabled: Bool = false
+    var skillRouterName: String = "skillflow-router"
+    var skillRouterBudget: Int = 2048
 }

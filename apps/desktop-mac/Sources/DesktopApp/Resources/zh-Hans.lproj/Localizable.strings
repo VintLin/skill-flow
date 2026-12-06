@@ -629,6 +629,13 @@
 "settings.row.skill_updates.protection.description" = "Changed here 内容不会被自动替换。";
 "settings.option.skill_updates.check_only" = "仅检查";
 "settings.option.skill_updates.safe_auto_update" = "安全自动更新";
+"settings.section.skill_router" = "Skill Router";
+"settings.row.skill_router.enabled.title" = "启用 Skill Router";
+"settings.row.skill_router.enabled.description" = "压缩受支持 Agent 的启动 Skill 描述。";
+"settings.row.skill_router.name.title" = "Router 名称";
+"settings.row.skill_router.name.description" = "生成的聚合 Skill 名称。";
+"settings.row.skill_router.budget.title" = "Token 预算";
+"settings.row.skill_router.budget.description" = "聚合描述的最大估算 Token 数。";
 "group.update.status.up-to-date" = "已是最新";
 "group.update.status.update-available" = "有可用更新";
 "group.update.status.skill-added" = "上游新增 Skill";

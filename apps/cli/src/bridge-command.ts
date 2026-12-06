@@ -20,6 +20,7 @@ import {
   type SourceUpdateProgress,
   type UpdateResolution,
   type SkillUpdateAutomationPolicy,
+  type SkillRouterPreferences,
 } from "@skill-flow/domain/types";
 import type {
   SkillFlowApp,
@@ -143,6 +144,15 @@ const bridgeCommandHandlers = {
     const sourceId = expectString(payload.sourceId, "sourceId", "inspect");
     const scope = expectProjectScope(payload.scope);
     return runBridgeResult(request, () => app.inspectSource(sourceId, scope));
+  },
+  "inspect-router": async (app, request) => {
+    const payload = expectOptionalObject(request.payload, "inspect-router");
+    const target = payload ? expectOptionalString(payload.target, "target", "inspect-router") : undefined;
+    const sourceId = payload ? expectOptionalString(payload.sourceId, "sourceId", "inspect-router") : undefined;
+    return runBridgeResult(request, () => app.inspectRouter({
+      ...(target !== undefined ? { target } : {}),
+      ...(sourceId !== undefined ? { sourceId } : {}),
+    }));
   },
   "inspect-skill-security": async (app, request) => {
     const payload = expectObjectPayload(request.payload, "inspect-skill-security");
@@ -464,10 +474,12 @@ const bridgeCommandHandlers = {
       payload.skillUpdateAutomation,
       "save-settings.skillUpdateAutomation",
     );
+    const skillRouter = parseOptionalSkillRouterPreferences(payload.skillRouter, "save-settings.skillRouter");
     return runBridgeResult(request, () => app.saveSettings({
       ...(customTargets ? { customTargets } : {}),
       ...(agentDisplayOrder ? { agentDisplayOrder } : {}),
       ...(skillUpdateAutomation ? { skillUpdateAutomation } : {}),
+      ...(skillRouter ? { skillRouter } : {}),
     }));
   },
 } satisfies BridgeCommandHandlerMap;
@@ -581,6 +593,13 @@ function expectOptionalObject(value: JsonValue | undefined, field: string): Json
 function expectString(value: JsonValue | undefined, field: string, command: string): string {
   if (typeof value !== "string" || value.length === 0) {
     throw new Error(`Bridge command '${command}' requires a non-empty string field '${field}'.`);
+  }
+  return value;
+}
+
+function expectInteger(value: JsonValue | undefined, field: string, command: string): number {
+  if (typeof value !== "number" || !Number.isInteger(value)) {
+    throw new Error(`Bridge command '${command}' requires integer field '${field}'.`);
   }
   return value;
 }
@@ -739,13 +758,63 @@ function expectDraftBinding(value: JsonValue | undefined): DraftBinding {
     throw new Error("Field 'draft.selectedLeafIds' must be a string array.");
   }
   const enabledTargets = parseOptionalStringArray(value.enabledTargets, "draft.enabledTargets") ?? [];
+  const directLeafIdsByTarget = parseOptionalStringArrayMap(
+    value.directLeafIdsByTarget,
+    "draft.directLeafIdsByTarget",
+  );
   const expectedUpdatedAt = value.expectedUpdatedAt === undefined
     ? undefined
     : expectString(value.expectedUpdatedAt, "draft.expectedUpdatedAt", "apply");
   return {
     selectedLeafIds,
     enabledTargets: enabledTargets as DraftBinding["enabledTargets"],
+    ...(directLeafIdsByTarget ? { directLeafIdsByTarget } : {}),
     ...(expectedUpdatedAt ? { expectedUpdatedAt } : {}),
+  };
+}
+
+function parseOptionalStringArrayMap(
+  value: JsonValue | undefined,
+  field: string,
+): Record<string, string[]> | undefined {
+  if (value === undefined) return undefined;
+  if (!isJsonObject(value)) throw new Error(`Field '${field}' must be an object.`);
+  return Object.fromEntries(Object.entries(value).map(([key, item]) => {
+    const values = parseOptionalStringArray(item, `${field}.${key}`);
+    if (!values) throw new Error(`Field '${field}.${key}' must be a string array.`);
+    return [key, values];
+  }));
+}
+
+function parseOptionalSkillRouterPreferences(
+  value: JsonValue | undefined,
+  field: string,
+): Partial<SkillRouterPreferences> | undefined {
+  if (value === undefined) return undefined;
+  if (!isJsonObject(value)) throw new Error(`Field '${field}' must be an object.`);
+  const enabled = value.enabled === undefined ? undefined : expectBoolean(value.enabled, `${field}.enabled`, "save-settings");
+  const name = value.name === undefined ? undefined : expectString(value.name, `${field}.name`, "save-settings");
+  const defaultTokenBudget = value.defaultTokenBudget === undefined
+    ? undefined
+    : expectInteger(value.defaultTokenBudget, `${field}.defaultTokenBudget`, "save-settings");
+  let targets: SkillRouterPreferences["targets"] | undefined;
+  if (value.targets !== undefined) {
+    if (!isJsonObject(value.targets)) throw new Error(`Field '${field}.targets' must be an object.`);
+    targets = Object.fromEntries(Object.entries(value.targets).map(([target, item]) => {
+      if (!isJsonObject(item)) throw new Error(`Field '${field}.targets.${target}' must be an object.`);
+      const targetEnabled = item.enabled === undefined ? undefined : expectBoolean(item.enabled, `${field}.targets.${target}.enabled`, "save-settings");
+      const tokenBudget = item.tokenBudget === undefined ? undefined : expectInteger(item.tokenBudget, `${field}.targets.${target}.tokenBudget`, "save-settings");
+      return [target, {
+        ...(targetEnabled === undefined ? {} : { enabled: targetEnabled }),
+        ...(tokenBudget === undefined ? {} : { tokenBudget }),
+      }];
+    }));
+  }
+  return {
+    ...(enabled === undefined ? {} : { enabled }),
+    ...(name === undefined ? {} : { name }),
+    ...(defaultTokenBudget === undefined ? {} : { defaultTokenBudget }),
+    ...(targets === undefined ? {} : { targets }),
   };
 }
 

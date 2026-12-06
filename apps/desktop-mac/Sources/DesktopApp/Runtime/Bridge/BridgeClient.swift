@@ -551,6 +551,17 @@ final class BridgeClient: @unchecked Sendable {
         }
     }
 
+    func saveSettings(customTargets: [[String: String]], agentDisplayOrder: [String], skillRouter: [String: AnyCodable]?) async throws -> BridgeResponse {
+        try await mutationCoordinator.runMutation {
+            var payload: [String: AnyCodable] = [
+                "customTargets": AnyCodable(customTargets),
+                "agentDisplayOrder": AnyCodable(agentDisplayOrder),
+            ]
+            if let skillRouter { payload["skillRouter"] = AnyCodable(skillRouter) }
+            return try await self.send(command: .saveSettings, payload: payload)
+        }
+    }
+
     func saveSkillDocument(
         sourceId: String,
         leafId: String,
@@ -693,6 +704,26 @@ final class BridgeClient: @unchecked Sendable {
             if let expectedUpdatedAt {
                 draftPayload["expectedUpdatedAt"] = expectedUpdatedAt
             }
+            return try await self.send(
+                command: .apply,
+                payload: [
+                    "sourceId": AnyCodable(sourceId),
+                    "scope": AnyCodable(scope.bridgePayload),
+                    "draft": AnyCodable(draftPayload),
+                    "syncProjectScope": AnyCodable(scope != .global),
+                ]
+            )
+        }
+    }
+
+    func apply(sourceId: String, scope: ProjectScopeSelection = .global, selectedLeafIds: [String], enabledTargets: [String], directLeafIdsByTarget: [String: [String]]?, expectedUpdatedAt: String? = nil) async throws -> BridgeResponse {
+        try await mutationCoordinator.runMutation {
+            var draftPayload: [String: Any] = [
+                "selectedLeafIds": selectedLeafIds,
+                "enabledTargets": enabledTargets,
+            ]
+            if let directLeafIdsByTarget { draftPayload["directLeafIdsByTarget"] = directLeafIdsByTarget }
+            if let expectedUpdatedAt { draftPayload["expectedUpdatedAt"] = expectedUpdatedAt }
             return try await self.send(
                 command: .apply,
                 payload: [

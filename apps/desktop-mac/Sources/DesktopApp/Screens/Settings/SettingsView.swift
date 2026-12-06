@@ -394,6 +394,37 @@ struct SettingsView: View {
                 .zIndex(advancedSectionZIndex)
 
                 settingsSection(
+                    title: t("settings.section.skill_router"),
+                    rows: {
+                        settingsRow(
+                            title: t("settings.row.skill_router.enabled.title"),
+                            description: t("settings.row.skill_router.enabled.description")
+                        ) {
+                            Toggle("", isOn: $viewModel.skillRouterEnabled)
+                                .labelsHidden()
+                        }
+                        settingsRow(
+                            title: t("settings.row.skill_router.name.title"),
+                            description: t("settings.row.skill_router.name.description")
+                        ) {
+                            TextField("skillflow-router", text: $viewModel.skillRouterName)
+                                .textFieldStyle(.roundedBorder)
+                                .frame(width: controlColumnWidth)
+                        }
+                        settingsRow(
+                            title: t("settings.row.skill_router.budget.title"),
+                            description: t("settings.row.skill_router.budget.description")
+                        ) {
+                            Stepper(value: $viewModel.skillRouterBudget, in: 128...16384, step: 128) {
+                                Text("\(viewModel.skillRouterBudget)")
+                                    .frame(width: 76, alignment: .trailing)
+                            }
+                            .frame(width: controlColumnWidth)
+                        }
+                    }
+                )
+
+                settingsSection(
                     title: t("settings.section.maintenance"),
                     rows: {
                         settingsRow(title: t("settings.row.clear_cache.title"), description: t("settings.row.clear_cache.description")) {

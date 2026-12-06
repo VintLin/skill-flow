@@ -25,6 +25,7 @@ describe("bridge protocol", () => {
       "inspect-state-migration",
       "migrate-state",
       "inspect",
+      "inspect-router",
       "inspect-skill-security",
       "inspect-enrichment",
       "search-import-groups",

@@ -61,6 +61,8 @@ import type {
   UpdateCheckResult,
   UpdateResolution,
   SkillUpdateAutomationPolicy,
+  SkillRouterSummary,
+  SkillRouterPreferences,
   UnifiedSourceSnapshot,
   CollectionViewRecord,
   CollectionSkillRef,
@@ -112,6 +114,12 @@ import {
   TARGET_ORDER,
 } from "@skill-flow/integration/utils/constants";
 import { fail, ok } from "@skill-flow/integration/utils/result";
+import {
+  DEFAULT_SKILL_ROUTER_NAME,
+  DEFAULT_SKILL_ROUTER_TOKEN_BUDGET,
+  normalizeSkillRouterName,
+  normalizeTokenBudget,
+} from "@skill-flow/domain/skill-router";
 import { searchClawHubSkills } from "@skill-flow/integration/utils/clawhub";
 import { deriveDisplayName, deriveSourceId } from "@skill-flow/integration/utils/source-id";
 import {
@@ -158,6 +166,7 @@ import { SkillUsageService } from "@skill-flow/core-engine/services/skill-usage-
 import { SourceAuthorityService } from "@skill-flow/core-engine/services/source-authority-service";
 import { SourceCheckoutService } from "@skill-flow/core-engine/services/source-checkout-service";
 import { SourceUpdateCheckService, type SourceUpdateCheckOptions } from "@skill-flow/core-engine/services/source-update-check-service";
+import { SkillRouterPlanner } from "@skill-flow/core-engine/services/skill-router";
 import { BackupStore } from "@skill-flow/core-engine/services/backup-store";
 import {
   StateMigrationService,
@@ -398,6 +407,21 @@ function normalizePreferencesFile(preferences: PreferencesFile): PreferencesFile
     ...(preferences.skillUpdateAutomation ? {
       skillUpdateAutomation: normalizeSkillUpdateAutomation(preferences.skillUpdateAutomation),
     } : {}),
+    skillRouter: {
+      enabled: preferences.skillRouter?.enabled === true,
+      name: normalizeSkillRouterName(preferences.skillRouter?.name ?? DEFAULT_SKILL_ROUTER_NAME),
+      defaultTokenBudget: normalizeTokenBudget(preferences.skillRouter?.defaultTokenBudget ?? DEFAULT_SKILL_ROUTER_TOKEN_BUDGET),
+      targets: preferences.skillRouter?.targets ?? {},
+    },
+  };
+}
+
+function effectiveSkillRouterPreferences(preferences: PreferencesFile): SkillRouterPreferences {
+  return preferences.skillRouter ?? {
+    enabled: false,
+    name: DEFAULT_SKILL_ROUTER_NAME,
+    defaultTokenBudget: DEFAULT_SKILL_ROUTER_TOKEN_BUDGET,
+    targets: {},
   };
 }
 
@@ -877,6 +901,14 @@ export class SkillFlowApp {
           { enabled: true, leafIds: [...resolvedSelectedLeafIds] },
         ]),
       ),
+      ...(binding.directLeafIdsByTarget ? {
+        directLeafIdsByTarget: Object.fromEntries(
+          Object.entries(binding.directLeafIdsByTarget).map(([target, ids]) => [
+            target,
+            (ids ?? []).filter((leafId) => resolvedLeafIds.has(leafId)),
+          ]),
+        ),
+      } : {}),
     };
   }
 
@@ -1064,6 +1096,7 @@ export class SkillFlowApp {
       lockFile: nextLockFile,
       sourceIds: [input.sourceId],
       adapters: this.createAdaptersForPreferences(state.preferences),
+      preferences: state.preferences,
     });
     if (!reconciled.ok) {
       await this.restoreSkillDocument(documentPath, currentContent);
@@ -1402,6 +1435,7 @@ export class SkillFlowApp {
       lockFile,
       sourceIds: [id],
       adapters: this.createAdaptersForPreferences(preferences),
+      preferences,
     });
     if (!reconciled.ok) {
       return fail(reconciled.errors, reconciled.warnings);
@@ -1585,6 +1619,7 @@ export class SkillFlowApp {
       lockFile,
       sourceIds: [id, ...sourceIds],
       adapters: this.createAdaptersForPreferences(preferences),
+      preferences,
     });
     if (!reconciled.ok) {
       return fail(reconciled.errors, reconciled.warnings);
@@ -1672,6 +1707,7 @@ export class SkillFlowApp {
       lockFile,
       sourceIds: [collectionId, ...restoredSourceIds],
       adapters: this.createAdaptersForPreferences(preferences),
+      preferences,
     });
     if (!reconciled.ok) {
       return fail(reconciled.errors, reconciled.warnings);
@@ -2018,6 +2054,7 @@ export class SkillFlowApp {
       selectedProjectScope: ProjectScope;
       customTargets: PreferencesFile["customTargets"];
       agentDisplayOrder: PreferencesFile["agentDisplayOrder"];
+      skillRouter: NonNullable<PreferencesFile["skillRouter"]>;
       groupCardEnrichmentBySourceId: Record<string, GroupCardEnrichmentSnapshot>;
     }>
   > {
@@ -2028,24 +2065,44 @@ export class SkillFlowApp {
     customTargets?: PreferencesFile["customTargets"];
     agentDisplayOrder?: PreferencesFile["agentDisplayOrder"];
     skillUpdateAutomation?: SkillUpdateAutomationPolicy;
+    skillRouter?: Partial<NonNullable<PreferencesFile["skillRouter"]>>;
   }): Promise<Result<{
     customTargets: PreferencesFile["customTargets"];
     agentDisplayOrder: PreferencesFile["agentDisplayOrder"];
     skillUpdateAutomation?: SkillUpdateAutomationPolicy;
+    skillRouter: NonNullable<PreferencesFile["skillRouter"]>;
   }>> {
     return this.runSerializedMutation(async () => {
       const preferences = (await this.readRuntimeAuthorityView()).preferences;
+      const currentSkillRouter = preferences.skillRouter ?? {
+        enabled: false,
+        name: DEFAULT_SKILL_ROUTER_NAME,
+        defaultTokenBudget: DEFAULT_SKILL_ROUTER_TOKEN_BUDGET,
+        targets: {},
+      };
       const saved = await this.writePreferences({
         ...preferences,
         ...(input.customTargets ? { customTargets: input.customTargets } : {}),
         ...(input.agentDisplayOrder ? { agentDisplayOrder: input.agentDisplayOrder } : {}),
         ...(input.skillUpdateAutomation ? { skillUpdateAutomation: input.skillUpdateAutomation } : {}),
+        ...(input.skillRouter ? {
+          skillRouter: {
+            enabled: input.skillRouter.enabled ?? currentSkillRouter.enabled,
+            name: input.skillRouter.name ?? currentSkillRouter.name,
+            defaultTokenBudget: input.skillRouter.defaultTokenBudget ?? currentSkillRouter.defaultTokenBudget,
+            targets: {
+              ...currentSkillRouter.targets,
+              ...(input.skillRouter.targets ?? {}),
+            },
+          },
+        } : {}),
       });
       this.adapters = this.createAdaptersForPreferences(saved);
       return ok({
         customTargets: saved.customTargets,
         agentDisplayOrder: saved.agentDisplayOrder,
         ...(saved.skillUpdateAutomation ? { skillUpdateAutomation: saved.skillUpdateAutomation } : {}),
+        skillRouter: saved.skillRouter!,
       });
     });
   }
@@ -2060,9 +2117,66 @@ export class SkillFlowApp {
       binding: SourceBindingSummary;
       leafs: LeafSummaryRecord[];
       deployments: DeploymentSummaryRecord[];
+      routerSummary?: SkillRouterSummary[];
     }>
   > {
     return this.runSerializedMutation(() => this.inspectSourceImpl(sourceId, scope));
+  }
+
+  async inspectRouter(input: {
+    target?: DeploymentTargetId;
+    sourceId?: string;
+  } = {}): Promise<Result<{
+    preferences: NonNullable<PreferencesFile["skillRouter"]>;
+    summaries: SkillRouterSummary[];
+    projections: NonNullable<LockFile["routerProjections"]>;
+  }>> {
+    return this.runSerializedMutation(async () => {
+      const state = await this.readRuntimeAuthorityView();
+      const planned = await new SkillRouterPlanner().plan({
+        manifest: state.manifest,
+        lockFile: state.lockFile,
+        preferences: state.preferences,
+        adapters: this.createAdaptersForPreferences(state.preferences),
+      });
+      const summaries = input.target
+        ? planned.summaries.filter((summary) => summary.target === input.target)
+        : planned.summaries;
+      return ok({
+        preferences: effectiveSkillRouterPreferences(state.preferences),
+        summaries,
+        projections: input.target
+          ? planned.projections.filter((projection) => projection.target === input.target)
+          : planned.projections,
+      }, planned.warnings);
+    });
+  }
+
+  async setDirectSkillMode(input: {
+    sourceId: string;
+    leafId: string;
+    target: DeploymentTargetId;
+    mode: "direct" | "routed";
+  }): Promise<Result<ApplyDraftResult>> {
+    const state = await this.readRuntimeAuthorityView();
+    const binding = state.manifest.bindings[input.sourceId];
+    const sourceLock = state.lockFile.sources[input.sourceId];
+    if (!binding || !sourceLock) {
+      return fail({ code: "SOURCE_NOT_FOUND", message: `Skills group id '${input.sourceId}' is not registered.` });
+    }
+    const draft = this.draftFromBinding(
+      input.sourceId,
+      this.bindingToSummary(binding, sourceLock.leafIds),
+      state.lockFile,
+    );
+    const current = new Set(draft.directLeafIdsByTarget?.[input.target] ?? []);
+    if (input.mode === "direct") current.add(input.leafId);
+    else current.delete(input.leafId);
+    const directLeafIdsByTarget = {
+      ...(draft.directLeafIdsByTarget ?? {}),
+      [input.target]: [...current],
+    };
+    return this.applyDraft(input.sourceId, { ...draft, directLeafIdsByTarget });
   }
 
   async inspectSourceEnrichment(
@@ -2093,6 +2207,7 @@ export class SkillFlowApp {
       binding: SourceBindingSummary;
       leafs: LeafSummaryRecord[];
       deployments: DeploymentSummaryRecord[];
+      routerSummary?: SkillRouterSummary[];
     }>
   > {
     const runtimeView = providedView ?? await this.readRuntimeAuthorityView();
@@ -2118,9 +2233,15 @@ export class SkillFlowApp {
     const deployments = lockFile.projections
       .filter((deployment) => !deployment.projectId && deployment.sourceId === sourceId && deployment.status === "active")
       .map((deployment) => this.deploymentSummaryFromProjection(deployment));
+    const routerSummary = (await new SkillRouterPlanner().plan({
+      manifest,
+      lockFile,
+      preferences,
+      adapters: this.createAdaptersForPreferences(preferences),
+    })).summaries;
 
     if (scope.kind === "global") {
-      return ok({ summary, source: this.manifestSourceToView(source), binding, leafs, deployments });
+      return ok({ summary, source: this.manifestSourceToView(source), binding, leafs, deployments, routerSummary });
     }
 
     const initialDrafts: Record<string, DraftBinding> = {
@@ -2158,6 +2279,7 @@ export class SkillFlowApp {
       binding: scopedBinding,
       leafs,
       deployments: scopedDeployments,
+      routerSummary,
     });
   }
 
@@ -3484,11 +3606,12 @@ export class SkillFlowApp {
       selectedProjectScope: ProjectScope;
       customTargets: PreferencesFile["customTargets"];
       agentDisplayOrder: PreferencesFile["agentDisplayOrder"];
+      skillRouter: NonNullable<PreferencesFile["skillRouter"]>;
       groupCardEnrichmentBySourceId: Record<string, GroupCardEnrichmentSnapshot>;
     }>
   > {
     const runtimeView = await this.readRuntimeAuthorityView();
-    const { manifest, lockFile, collections } = runtimeView;
+    const { manifest, lockFile, collections, preferences } = runtimeView;
     const reconciledPreferences = await this.reconcileProjectScopePreferences(runtimeView);
     const availableTargets = await this.getAvailableTargets();
     const groupCardEnrichmentBySourceId = await this.readCachedGroupCardEnrichmentBySourceId(
@@ -3509,6 +3632,7 @@ export class SkillFlowApp {
         selectedProjectScope: reconciledPreferences.selectedProjectScope,
         customTargets: reconciledPreferences.customTargets,
         agentDisplayOrder: reconciledPreferences.agentDisplayOrder,
+        skillRouter: effectiveSkillRouterPreferences(preferences),
         groupCardEnrichmentBySourceId,
       },
       [],
@@ -3549,6 +3673,7 @@ export class SkillFlowApp {
       projectDrafts: ScopedSourceDrafts;
       customTargets: PreferencesFile["customTargets"];
       agentDisplayOrder: PreferencesFile["agentDisplayOrder"];
+      skillRouter: NonNullable<PreferencesFile["skillRouter"]>;
       groupCardEnrichmentBySourceId: Record<string, GroupCardEnrichmentSnapshot>;
       capabilities: { importDraftV2: true };
     }>
@@ -3586,6 +3711,7 @@ export class SkillFlowApp {
       projectDrafts: ScopedSourceDrafts;
       customTargets: PreferencesFile["customTargets"];
       agentDisplayOrder: PreferencesFile["agentDisplayOrder"];
+      skillRouter: NonNullable<PreferencesFile["skillRouter"]>;
       groupCardEnrichmentBySourceId: Record<string, GroupCardEnrichmentSnapshot>;
       capabilities: { importDraftV2: true };
     }>
@@ -3612,6 +3738,7 @@ export class SkillFlowApp {
       projectDrafts: this.projectDraftsForPreferences(preferences),
       customTargets: preferences.customTargets,
       agentDisplayOrder: preferences.agentDisplayOrder,
+      skillRouter: effectiveSkillRouterPreferences(preferences),
       groupCardEnrichmentBySourceId,
       capabilities: { importDraftV2: true },
     });
@@ -4464,6 +4591,7 @@ export class SkillFlowApp {
       lockFile,
       sourceIds: planSourceIds,
       adapters: this.createAdaptersForPreferences(preferences),
+      preferences,
     });
     if (!reconciled.ok) {
       return fail(reconciled.errors, [...prepareWarnings, ...reconciled.warnings]);
@@ -4973,6 +5101,7 @@ export class SkillFlowApp {
       lockFile,
       sourceIds: planSourceIds,
       adapters,
+      preferences,
     });
     if (!reconciled.ok) {
       return fail(reconciled.errors, [...warnings, ...reconciled.warnings]);
@@ -5616,6 +5745,11 @@ export class SkillFlowApp {
             {
               selectedLeafIds: [...draft.selectedLeafIds],
               enabledTargets: [...draft.enabledTargets],
+              ...(draft.directLeafIdsByTarget ? {
+                directLeafIdsByTarget: Object.fromEntries(
+                  Object.entries(draft.directLeafIdsByTarget).map(([target, leafIds]) => [target, [...(leafIds ?? [])]]),
+                ),
+              } : {}),
               expectedUpdatedAt: draft.updatedAt,
             },
           ]),
@@ -5637,6 +5771,11 @@ export class SkillFlowApp {
             selectionMode: binding.selectionMode,
             selectedLeafIds: [...binding.selectedLeafIds],
             enabledTargets: [...binding.enabledTargets],
+            ...(binding.directLeafIdsByTarget ? {
+              directLeafIdsByTarget: Object.fromEntries(
+                Object.entries(binding.directLeafIdsByTarget).map(([target, leafIds]) => [target, [...(leafIds ?? [])]]),
+              ),
+            } : {}),
           },
         ]),
       ),
@@ -5670,6 +5809,20 @@ export class SkillFlowApp {
         ...(leaf.diagnostics ? { diagnostics: leaf.diagnostics.map((diagnostic) => ({ ...diagnostic })) } : {}),
       })),
       projections: lockFile.projections.map((projection) => ({ ...projection })),
+      ...(lockFile.routerProjections ? {
+        routerProjections: lockFile.routerProjections.map((projection) => ({
+          ...projection,
+          routedSkills: projection.routedSkills.map((skill) => ({ ...skill })),
+          stubPaths: [...projection.stubPaths],
+          commandPaths: [...projection.commandPaths],
+          readRules: projection.readRules.map((rule) => ({ ...rule })),
+          budgetResult: {
+            ...projection.budgetResult,
+            includedLeafIds: [...projection.budgetResult.includedLeafIds],
+            ...(projection.budgetResult.omittedLeafNames ? { omittedLeafNames: [...projection.budgetResult.omittedLeafNames] } : {}),
+          },
+        })),
+      } : {}),
     };
   }
 
@@ -5966,6 +6119,11 @@ export class SkillFlowApp {
     return {
       enabledTargets,
       selectedLeafIds,
+      ...(binding.directLeafIdsByTarget ? {
+        directLeafIdsByTarget: Object.fromEntries(
+          Object.entries(binding.directLeafIdsByTarget).map(([target, ids]) => [target, [...(ids ?? [])].filter((leafId) => leafIds.has(leafId))]),
+        ),
+      } : {}),
     };
   }
 
@@ -6298,6 +6456,14 @@ export class SkillFlowApp {
     const normalizedDraft: DraftBinding = {
       enabledTargets,
       selectedLeafIds,
+      ...(draft.directLeafIdsByTarget ? {
+        directLeafIdsByTarget: Object.fromEntries(
+          Object.entries(draft.directLeafIdsByTarget).map(([target, ids]) => [
+            target,
+            [...new Set(ids ?? [])].filter((leafId) => selectedLeafIds.includes(leafId)),
+          ]),
+        ),
+      } : {}),
     };
     const selectedLeafIdSet = new Set(selectedLeafIds);
     const selectsEveryCurrentLeaf =
@@ -6308,6 +6474,7 @@ export class SkillFlowApp {
       selectionMode: selectsEveryCurrentLeaf ? "all" : "selected",
       selectedLeafIds: selectsEveryCurrentLeaf ? [] : selectedLeafIds,
       enabledTargets,
+      ...(normalizedDraft.directLeafIdsByTarget ? { directLeafIdsByTarget: normalizedDraft.directLeafIdsByTarget } : {}),
     };
 
     const warnings = [...conflictingLeafIds].map((leafId) => ({
@@ -6371,7 +6538,7 @@ export class SkillFlowApp {
     manifest: ManifestFile,
     lockFile: LockFile,
     primarySourceId: string,
-    preferences: Pick<PreferencesFile, "customTargets" | "agentDisplayOrder">,
+    preferences: PreferencesFile,
   ): Promise<Result<DeploymentPlan>> {
     const sourceIds = manifest.sources
       .map((source) => source.id)
@@ -6384,7 +6551,7 @@ export class SkillFlowApp {
     manifest: ManifestFile,
     lockFile: LockFile,
     primarySourceId: string,
-    preferences: Pick<PreferencesFile, "customTargets" | "agentDisplayOrder">,
+    preferences: PreferencesFile,
     options: {
       transaction?: OperationRecoveryTransaction;
       previousManifest?: ManifestFile;
@@ -6499,7 +6666,7 @@ export class SkillFlowApp {
     manifest: ManifestFile,
     lockFile: LockFile,
     sourceIds: string[],
-    preferences: Pick<PreferencesFile, "customTargets" | "agentDisplayOrder">,
+    preferences: PreferencesFile,
     adapters?: ChannelAdapter[],
   ): Promise<Result<DeploymentPlan>> {
     return this.deploymentReconciler.plan({
@@ -6507,6 +6674,7 @@ export class SkillFlowApp {
       lockFile,
       sourceIds,
       adapters: adapters ?? this.createAdaptersForPreferences(preferences),
+      preferences,
     });
   }
 

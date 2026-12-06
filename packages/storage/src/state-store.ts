@@ -305,7 +305,7 @@ export class StateStore {
   }
 
   private readManifestRaw(): Promise<ManifestFile> {
-    return readAuthorityFile(this.manifestPath, assertManifestFile);
+    return readAuthorityFile(this.manifestPath, assertManifestFile).then(normalizeManifestFile);
   }
 
   private readLockRaw(): Promise<LockFile> {
@@ -509,6 +509,9 @@ function assertLockFile(payload: unknown, filePath: string): asserts payload is 
   assertRecordField(payload, filePath, "sources");
   assertArrayField(payload, filePath, "leafInventory");
   assertArrayField(payload, filePath, "projections");
+  if (payload.routerProjections !== undefined) {
+    assertArrayField(payload, filePath, "routerProjections");
+  }
   assertLeafInventory(payload.leafInventory as unknown[], filePath);
   assertProjections(payload.projections as unknown[], filePath);
   assertExternalLockSources(payload.sources as Record<string, unknown>, filePath);
@@ -608,6 +611,26 @@ function normalizeLockFile(lockFile: LockFile): LockFile {
   };
 }
 
+function normalizeManifestFile(manifest: ManifestFile): ManifestFile {
+  return {
+    ...manifest,
+    bindings: Object.fromEntries(Object.entries(manifest.bindings).map(([sourceId, binding]) => [
+      sourceId,
+      {
+        ...binding,
+        ...(binding.directLeafIdsByTarget ? {
+          directLeafIdsByTarget: Object.fromEntries(
+            Object.entries(binding.directLeafIdsByTarget).map(([target, leafIds]) => [
+              target,
+              [...new Set(leafIds ?? [])],
+            ]),
+          ),
+        } : {}),
+      },
+    ])),
+  };
+}
+
 function assertPreferencesFile(
   payload: unknown,
   filePath: string,
@@ -621,6 +644,9 @@ function assertPreferencesFile(
   assertArrayField(payload, filePath, "agentDisplayOrder");
   if (payload.projectScopePolicies !== undefined) {
     assertRecordField(payload, filePath, "projectScopePolicies");
+  }
+  if (payload.skillRouter !== undefined) {
+    assertRecordField(payload, filePath, "skillRouter");
   }
 }
 

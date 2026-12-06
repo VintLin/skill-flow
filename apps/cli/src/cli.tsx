@@ -245,6 +245,108 @@ program
     }));
   });
 
+const routerProgram = program
+  .command("router")
+  .description("Inspect and configure Skill Router projection mode");
+
+routerProgram
+  .command("status")
+  .option("--target <id>", "Limit the status to one target")
+  .option("--json", "Print JSON output")
+  .action(async (options: { target?: string; json?: boolean }) => {
+    const result = await app.inspectRouter(options.target ? { target: options.target } : {});
+    if (!result.ok) {
+      printErrors(result.errors);
+      process.exitCode = 1;
+      return;
+    }
+    if (options.json) {
+      console.log(JSON.stringify(result.data, null, 2));
+      return;
+    }
+    console.log(`Router: ${result.data.preferences.enabled ? "enabled" : "disabled"}  ${result.data.preferences.name}  budget:${result.data.preferences.defaultTokenBudget}`);
+    for (const summary of result.data.summaries) {
+      console.log(`${summary.target}  ${summary.mode}  ${summary.usedTokens}/${summary.budget} tokens  routed:${summary.routedCount} direct:${summary.directCount}${summary.omittedLeafCount ? ` omitted:${summary.omittedLeafCount}` : ""}`);
+    }
+    printWarnings(result.warnings.map((warning) => warning.message));
+  });
+
+routerProgram
+  .command("enable")
+  .option("--target <id>", "Enable Router for one target")
+  .action(async (options: { target?: string }) => {
+    const target = options.target;
+    const result = await app.saveSettings({
+      skillRouter: target
+        ? { targets: { [target]: { enabled: true } } }
+        : { enabled: true },
+    });
+    handleRouterSettingsResult(result);
+  });
+
+routerProgram
+  .command("disable")
+  .option("--target <id>", "Disable Router for one target")
+  .action(async (options: { target?: string }) => {
+    const target = options.target;
+    const result = await app.saveSettings({
+      skillRouter: target
+        ? { targets: { [target]: { enabled: false } } }
+        : { enabled: false },
+    });
+    handleRouterSettingsResult(result);
+  });
+
+routerProgram
+  .command("name")
+  .argument("<routerName>", "Router Skill name")
+  .action(async (routerName: string) => {
+    handleRouterSettingsResult(await app.saveSettings({ skillRouter: { name: routerName } }));
+  });
+
+routerProgram
+  .command("budget")
+  .argument("<tokens>", "Router description token budget")
+  .option("--target <id>", "Set a target-specific budget")
+  .action(async (tokens: string, options: { target?: string }) => {
+    const budget = Number(tokens);
+    if (!Number.isInteger(budget)) {
+      printErrors([{ message: "Router budget must be an integer." }]);
+      process.exitCode = 1;
+      return;
+    }
+    const result = await app.saveSettings({
+      skillRouter: options.target
+        ? { targets: { [options.target]: { tokenBudget: budget } } }
+        : { defaultTokenBudget: budget },
+    });
+    handleRouterSettingsResult(result);
+  });
+
+for (const mode of ["direct", "routed"] as const) {
+  routerProgram
+    .command(mode)
+    .argument("<sourceId>/<leafId>", "Source and Skill id")
+    .requiredOption("--target <id>", "Deployment target")
+    .action(async (ref: string, options: { target: string }) => {
+      const [sourceId, ...leafParts] = ref.split("/");
+      const leafId = leafParts.join("/");
+      if (!sourceId || !leafId) {
+        printErrors([{ message: "Use <sourceId>/<leafId>." }]);
+        process.exitCode = 1;
+        return;
+      }
+      const result = await app.setDirectSkillMode({ sourceId, leafId, target: options.target, mode });
+      if (!result.ok) {
+        printErrors(result.errors);
+        process.exitCode = 1;
+        return;
+      }
+      console.log(`${ref} ${mode} on ${options.target}`);
+      printWarnings(result.warnings.map((warning) => warning.message));
+    });
+}
+
 program
   .command("enable")
   .argument("<sourceIds...>", "Skills group ids to enable")
@@ -571,6 +673,16 @@ function printWarnings(messages: string[]) {
   for (const message of messages) {
     console.warn(`warning: ${message}`);
   }
+}
+
+function handleRouterSettingsResult(result: Awaited<ReturnType<SkillFlowApp["saveSettings"]>>) {
+  if (!result.ok) {
+    printErrors(result.errors);
+    process.exitCode = 1;
+    return;
+  }
+  console.log(`Router: ${result.data.skillRouter.enabled ? "enabled" : "disabled"}  ${result.data.skillRouter.name}  budget:${result.data.skillRouter.defaultTokenBudget}`);
+  printWarnings(result.warnings.map((warning) => warning.message));
 }
 
 function parseTargets(value: string | undefined): string[] | undefined {

@@ -271,6 +271,7 @@ export class SourceLifecycle {
       lockFile,
       sourceIds: planSourceIds,
       adapters: createAdaptersForPreferences(state.preferences),
+      preferences: state.preferences,
     });
     if (!applied.ok) {
       return fail(applied.errors, [

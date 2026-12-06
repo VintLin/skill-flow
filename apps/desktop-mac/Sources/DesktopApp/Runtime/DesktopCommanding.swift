@@ -2,6 +2,7 @@ import Foundation
 
 protocol DesktopSettingsCommanding: Sendable {
     func saveSettings(customTargets: [[String: String]], agentDisplayOrder: [String]) async throws -> BridgeResponse
+    func saveSettings(customTargets: [[String: String]], agentDisplayOrder: [String], skillRouter: [String: AnyCodable]?) async throws -> BridgeResponse
     func saveSkillUpdateAutomation(enabled: Bool, mode: String, intervalMinutes: Int, updateRemovedSkills: Bool, updateChangedHere: Bool) async throws -> BridgeResponse
 }
 
@@ -14,6 +15,7 @@ protocol DesktopSourceMutationCommanding: DesktopSourceApplying {
 
 protocol DesktopSourceApplying: Sendable {
     func apply(sourceId: String, scope: ProjectScopeSelection, selectedLeafIds: [String], enabledTargets: [String], expectedUpdatedAt: String?) async throws -> BridgeResponse
+    func apply(sourceId: String, scope: ProjectScopeSelection, selectedLeafIds: [String], enabledTargets: [String], directLeafIdsByTarget: [String: [String]]?, expectedUpdatedAt: String?) async throws -> BridgeResponse
 }
 
 protocol DesktopSkillDocumentCommanding: Sendable {
@@ -54,6 +56,9 @@ extension DesktopSettingsCommanding {
     func saveSettings(customTargets: [[String: String]], agentDisplayOrder: [String]) async throws -> BridgeResponse {
         throw BridgeClientError.invalidResponse
     }
+    func saveSettings(customTargets: [[String: String]], agentDisplayOrder: [String], skillRouter: [String: AnyCodable]?) async throws -> BridgeResponse {
+        try await saveSettings(customTargets: customTargets, agentDisplayOrder: agentDisplayOrder)
+    }
     func saveSkillUpdateAutomation(enabled: Bool, mode: String, intervalMinutes: Int, updateRemovedSkills: Bool, updateChangedHere: Bool) async throws -> BridgeResponse {
         throw BridgeClientError.invalidResponse
     }
@@ -69,6 +74,9 @@ extension DesktopSourceMutationCommanding {
 extension DesktopSourceApplying {
     func apply(sourceId: String, scope: ProjectScopeSelection, selectedLeafIds: [String], enabledTargets: [String], expectedUpdatedAt: String?) async throws -> BridgeResponse {
         throw BridgeClientError.invalidResponse
+    }
+    func apply(sourceId: String, scope: ProjectScopeSelection, selectedLeafIds: [String], enabledTargets: [String], directLeafIdsByTarget: [String: [String]]?, expectedUpdatedAt: String?) async throws -> BridgeResponse {
+        try await apply(sourceId: sourceId, scope: scope, selectedLeafIds: selectedLeafIds, enabledTargets: enabledTargets, expectedUpdatedAt: expectedUpdatedAt)
     }
 }
 

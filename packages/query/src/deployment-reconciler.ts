@@ -7,6 +7,7 @@ import type {
   LeafRecord,
   LockFile,
   ManifestFile,
+  PreferencesFile,
   ProjectionRecord,
   Result,
   Warning,
@@ -24,6 +25,7 @@ import {
   type DeploymentApplierOptions,
 } from "@skill-flow/core-engine/services/deployment-applier";
 import { DeploymentPlanner } from "@skill-flow/core-engine/services/deployment-planner";
+import { SkillRouterPlanner, type SkillRouterPlan } from "@skill-flow/core-engine/services/skill-router";
 
 export type DeploymentReconcileInput = {
   manifest: ManifestFile;
@@ -32,12 +34,14 @@ export type DeploymentReconcileInput = {
   adapters: ChannelAdapter[];
   projectId?: string;
   trustedTargetRoots?: DeploymentApplierOptions["trustedTargetRoots"];
+  preferences?: PreferencesFile;
 };
 
 export type DeploymentPlanInput = Omit<DeploymentReconcileInput, "trustedTargetRoots">;
 
 export type DeploymentApplyInput = Pick<DeploymentReconcileInput, "lockFile" | "adapters" | "trustedTargetRoots"> & {
   actions: DeploymentAction[];
+  routerPlan?: SkillRouterPlan;
 };
 
 export type ImportedTargetCleanupInput = {
@@ -78,12 +82,16 @@ export class DeploymentReconciler {
       actions,
       adapters: input.adapters,
       ...(input.trustedTargetRoots ? { trustedTargetRoots: input.trustedTargetRoots } : {}),
+      ...(planned.data.routerPlan ? { routerPlan: planned.data.routerPlan as SkillRouterPlan } : {}),
     });
     if (!applied.ok) {
       return fail(applied.errors, [...planned.warnings, ...applied.warnings]);
     }
 
     input.lockFile.projections = [...scopedLockFile.projections, ...preservedProjections];
+    if (planned.data.routerPlan) {
+      input.lockFile.routerProjections = scopedLockFile.routerProjections ?? [];
+    }
     return ok({ actions }, [...planned.warnings, ...applied.warnings]);
   }
 
@@ -94,6 +102,14 @@ export class DeploymentReconciler {
         input.projectId ? projection.projectId === input.projectId : !projection.projectId
       ),
     };
+    const routerPlan = input.preferences && !input.projectId
+      ? await new SkillRouterPlanner().plan({
+          manifest: input.manifest,
+          lockFile: scopedLockFile,
+          preferences: input.preferences,
+          adapters: input.adapters,
+        })
+      : undefined;
     const planner = new DeploymentPlanner(
       input.adapters,
       this.projectedLinkNameMaps(input.manifest, scopedLockFile),
@@ -101,6 +117,7 @@ export class DeploymentReconciler {
         .filter((source) => source.ownership === "external")
         .flatMap((source) => source.observedPaths ?? [])
         .map((observed) => observed.realPath),
+      routerPlan?.directLeafIdsByTarget,
     );
     const uniqueSourceIds = [...new Set(input.sourceIds)];
     const actions: DeploymentAction[] = [];
@@ -138,14 +155,18 @@ export class DeploymentReconciler {
       actions,
       warnings,
       blocked: actions.filter((action) => action.kind === "blocked"),
-    }, warnings);
+      ...(routerPlan ? { routerPlan } : {}),
+    }, [...warnings, ...(routerPlan?.warnings ?? [])]);
   }
 
   async apply(input: DeploymentApplyInput) {
-    return new DeploymentApplier({
+    const applied = await new DeploymentApplier({
       adapters: input.adapters,
       ...(input.trustedTargetRoots ? { trustedTargetRoots: input.trustedTargetRoots } : {}),
     }).applyPlan(input.lockFile, input.actions);
+    if (!applied.ok || !input.routerPlan) return applied;
+    const routerApplied = await new SkillRouterPlanner().apply(input.lockFile, input.routerPlan);
+    return ok({ applied: applied.data.applied }, [...applied.warnings, ...routerApplied.warnings]);
   }
 
   async cleanupImportedTargetPaths(input: ImportedTargetCleanupInput): Promise<Warning[]> {
