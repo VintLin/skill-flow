@@ -31,6 +31,14 @@ private actor EnrichmentPrefetchLimiter {
 @MainActor
 @Observable
 final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
+    struct ProjectScopeStatusSummary: Equatable, Sendable {
+        let gitStatus: String
+        let gitKind: String
+        let worktreeCount: Int
+        let excludeStatus: String
+        let overrideSupported: Bool
+        let issueCount: Int
+    }
     private struct ScopedSourceKey: Hashable {
         let scope: ProjectScopeSelection
         let sourceId: String
@@ -112,6 +120,7 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
     private var projectScopeChangeToken: UInt64 = 0
     private var cachedSelectedProjectScope: ProjectScopeSelection = .global
     private var cachedRecentProjectScopes: [RecentProjectScopeItem] = []
+    var projectScopeStatusByProjectId: [String: ProjectScopeStatusSummary] = [:]
 
     private let groupOperations = GroupOperationCoordinator()
     var onProtectedOperationStateChanged: (() -> Void)?
@@ -1282,6 +1291,39 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
 
     func refreshProjectScopes() async {
         await refreshList(showProjectScopeToast: true)
+    }
+
+    func refreshProjectScopeStatus(projectId: String) async {
+        do {
+            let response = try await projectCommanding.projectScopeStatus(projectId: projectId)
+            guard response.ok,
+                  let data = response.data?.value as? [String: Any],
+                  let status = data["scopeStatus"] as? [String: Any],
+                  let git = status["git"] as? [String: Any],
+                  let exclude = status["exclude"] as? [String: Any],
+                  let overrides = status["overrides"] as? [String: Any] else {
+                return
+            }
+            let worktrees = git["worktrees"] as? [[String: Any]] ?? []
+            let issues = status["issues"] as? [[String: Any]] ?? []
+            projectScopeStatusByProjectId[projectId] = ProjectScopeStatusSummary(
+                gitStatus: git["status"] as? String ?? "unavailable",
+                gitKind: git["kind"] as? String ?? "none",
+                worktreeCount: worktrees.count,
+                excludeStatus: exclude["status"] as? String ?? "not-applicable",
+                overrideSupported: overrides["supported"] as? Bool ?? false,
+                issueCount: issues.count
+            )
+        } catch {
+            projectScopeStatusByProjectId[projectId] = ProjectScopeStatusSummary(
+                gitStatus: "unavailable",
+                gitKind: "none",
+                worktreeCount: 0,
+                excludeStatus: "unavailable",
+                overrideSupported: false,
+                issueCount: 1
+            )
+        }
     }
 
     private func refreshList(showProjectScopeToast: Bool) async {

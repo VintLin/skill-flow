@@ -32,6 +32,9 @@ enum BridgeCommand: String, Codable, Sendable, CaseIterable {
     case uninstall
     case forgetProject = "forget-project"
     case selectProjectScope = "select-project-scope"
+    case projectScopeStatus = "project-scope-status"
+    case syncProjectScope = "sync-project-scope"
+    case setProjectSkillOverride = "set-project-skill-override"
     case saveSettings = "save-settings"
 }
 
@@ -55,7 +58,9 @@ extension BridgeCommand {
         switch self {
         case .commitImportSource,
              .importSource,
-             .update:
+             .update,
+             .syncProjectScope,
+             .setProjectSkillOverride:
             return .durableMutation
         case .prepareImportSource:
             return .preparation
@@ -63,6 +68,8 @@ extension BridgeCommand {
              .scanLocalImportGroups,
              .inspectSkillSecurity,
              .previewImportSource:
+            return .disposableQuery
+        case .projectScopeStatus:
             return .disposableQuery
         default:
             return .unrelated
@@ -105,6 +112,9 @@ extension BridgeCommand {
              .uninstall,
              .forgetProject,
              .selectProjectScope,
+             .projectScopeStatus,
+             .syncProjectScope,
+             .setProjectSkillOverride,
              .saveSettings:
             return false
         }

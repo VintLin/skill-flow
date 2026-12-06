@@ -17,6 +17,16 @@
 "project_scope.unavailable_section" = "Unavailable Projects";
 "project_scope.forget" = "Forget Project";
 "project_scope.forget.confirm.title" = "Forget this project?";
+"project_scope.status.open" = "Open project scope status";
+"project_scope.status.accessibility" = "Project scope status";
+"project_scope.status.git" = "Git · %@ · %@";
+"project_scope.status.worktrees" = "Worktrees · %lld";
+"project_scope.status.exclude" = "Git exclude · %@";
+"project_scope.status.overrides" = "Local overrides · %@";
+"project_scope.status.supported" = "supported";
+"project_scope.status.unavailable" = "unavailable";
+"project_scope.status.attention" = "Scope needs attention · %lld";
+"project_scope.status.check" = "Check project scope";
 "home.sidebar.status" = "Status";
 "home.sidebar.source_type" = "Source Type";
 "home.sidebar.tags" = "Tags";

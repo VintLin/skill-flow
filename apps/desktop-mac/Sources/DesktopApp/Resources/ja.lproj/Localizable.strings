@@ -17,6 +17,16 @@
 "project_scope.unavailable_section" = "利用できないプロジェクト";
 "project_scope.forget" = "プロジェクトを削除";
 "project_scope.forget.confirm.title" = "このプロジェクトを削除しますか？";
+"project_scope.status.open" = "プロジェクトスコープの状態を開く";
+"project_scope.status.accessibility" = "プロジェクトスコープの状態";
+"project_scope.status.git" = "Git · %@ · %@";
+"project_scope.status.worktrees" = "Worktree · %lld 件";
+"project_scope.status.exclude" = "Git 除外 · %@";
+"project_scope.status.overrides" = "ローカル上書き · %@";
+"project_scope.status.supported" = "対応";
+"project_scope.status.unavailable" = "利用不可";
+"project_scope.status.attention" = "スコープの確認が必要 · %lld";
+"project_scope.status.check" = "プロジェクトスコープを確認";
 "home.sidebar.status" = "状態";
 "home.sidebar.source_type" = "ソース種別";
 "home.sidebar.tags" = "タグ";

@@ -32,6 +32,16 @@ export type RecoveryTargetSnapshot = RecoveryPathSnapshotBase & {
 
 export type RecoveryPathSnapshot = RecoveryCheckoutSnapshot | RecoveryTargetSnapshot;
 
+export type RecoveryProjectFileSnapshot = {
+  role: "project-file";
+  projectId: string;
+  path: string;
+  ownership: "skillflow";
+  beforeFingerprint: string;
+  mutationFingerprint?: string;
+  backupName?: string;
+};
+
 type RecoveryJournalBase = {
   schemaVersion: 1;
   transactionId: string;
@@ -42,6 +52,7 @@ type RecoveryJournalBase = {
   authorityBefore: StateStoreState;
   checkout: RecoveryCheckoutSnapshot;
   targets: RecoveryTargetSnapshot[];
+  projectFiles?: RecoveryProjectFileSnapshot[];
 };
 
 export type RecoveryUpdateJournal = RecoveryJournalBase & {
@@ -146,6 +157,19 @@ function assertRecoveryJournal(value: unknown): asserts value is RecoveryJournal
       invalidJournal("target ownership metadata mismatch");
     }
   }
+  if (journal.projectFiles !== undefined) {
+    if (!Array.isArray(journal.projectFiles)) invalidJournal("projectFiles must be an array");
+    for (const snapshot of journal.projectFiles) {
+      if (!snapshot || snapshot.role !== "project-file" || typeof snapshot.projectId !== "string" || snapshot.projectId.trim().length === 0) {
+        invalidJournal("invalid project file ownership metadata");
+      }
+      if (!path.isAbsolute(snapshot.path)) invalidJournal("project file path must be absolute");
+      if (snapshot.ownership !== "skillflow") invalidJournal("invalid project file ownership");
+      if (typeof snapshot.beforeFingerprint !== "string" || snapshot.beforeFingerprint.length === 0) invalidJournal("missing project file fingerprint");
+      if (snapshot.mutationFingerprint !== undefined && typeof snapshot.mutationFingerprint !== "string") invalidJournal("invalid project file mutation fingerprint");
+      if (snapshot.backupName !== undefined) assertBackupName(snapshot.backupName);
+    }
+  }
 }
 
 function assertPathSnapshot(value: RecoveryPathSnapshot): void {
@@ -189,7 +213,7 @@ function assertTransactionId(value: unknown): asserts value is string {
 }
 
 function assertBackupName(value: unknown): asserts value is string {
-  if (typeof value !== "string" || !/^(checkout|target-\d+)$/.test(value)) {
+  if (typeof value !== "string" || !/^(checkout|target-\d+|project-file-\d+)$/.test(value)) {
     invalidJournal("invalid backup name");
   }
 }

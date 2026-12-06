@@ -71,6 +71,7 @@ describe("StateStore", () => {
       projectSourceDrafts: {},
       customTargets: [],
       agentDisplayOrder: [],
+      projectScopePolicies: {},
     });
     expect(collections).toEqual({
       schemaVersion: 2,
@@ -439,6 +440,7 @@ describe("StateStore", () => {
           },
         },
       },
+      projectScopePolicies: {},
       customTargets: [
         {
           id: "custom-target",

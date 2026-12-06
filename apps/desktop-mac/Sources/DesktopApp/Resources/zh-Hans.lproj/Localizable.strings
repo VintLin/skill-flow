@@ -17,6 +17,16 @@
 "project_scope.unavailable_section" = "不可用项目";
 "project_scope.forget" = "清除项目";
 "project_scope.forget.confirm.title" = "清除这个项目？";
+"project_scope.status.open" = "打开项目范围状态";
+"project_scope.status.accessibility" = "项目范围状态";
+"project_scope.status.git" = "Git · %@ · %@";
+"project_scope.status.worktrees" = "Worktree · %lld 个";
+"project_scope.status.exclude" = "Git 排除 · %@";
+"project_scope.status.overrides" = "项目局部覆盖 · %@";
+"project_scope.status.supported" = "支持";
+"project_scope.status.unavailable" = "不可用";
+"project_scope.status.attention" = "项目范围需要处理 · %lld";
+"project_scope.status.check" = "检查项目范围";
 "home.sidebar.status" = "状态";
 "home.sidebar.source_type" = "来源类型";
 "home.sidebar.tags" = "标签";

@@ -51,6 +51,9 @@ describe("bridge protocol", () => {
       "uninstall",
       "forget-project",
       "select-project-scope",
+      "project-scope-status",
+      "sync-project-scope",
+      "set-project-skill-override",
       "save-settings",
     ]);
 

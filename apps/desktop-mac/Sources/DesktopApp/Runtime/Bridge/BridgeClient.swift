@@ -604,6 +604,32 @@ final class BridgeClient: @unchecked Sendable {
         }
     }
 
+    func projectScopeStatus(projectId: String) async throws -> BridgeResponse {
+        try await self.send(command: .projectScopeStatus, payload: ["projectId": AnyCodable(projectId)])
+    }
+
+    func syncProjectScope(projectId: String, mode: String = "apply", includeWorktrees: Bool = false) async throws -> BridgeResponse {
+        try await mutationCoordinator.runMutation {
+            try await self.send(command: .syncProjectScope, payload: [
+                "projectId": AnyCodable(projectId),
+                "mode": AnyCodable(mode),
+                "includeWorktrees": AnyCodable(includeWorktrees),
+            ])
+        }
+    }
+
+    func setProjectSkillOverride(projectId: String, entries: [[String: String]], expectedPolicyUpdatedAt: String? = nil) async throws -> BridgeResponse {
+        try await mutationCoordinator.runMutation {
+            var payload: [String: AnyCodable] = [
+                "projectId": AnyCodable(projectId),
+                "target": AnyCodable("claude-code"),
+                "entries": AnyCodable(entries),
+            ]
+            if let expectedPolicyUpdatedAt { payload["expectedPolicyUpdatedAt"] = AnyCodable(expectedPolicyUpdatedAt) }
+            return try await self.send(command: .setProjectSkillOverride, payload: payload)
+        }
+    }
+
     func apply(sourceId: String, scope: ProjectScopeSelection = .global, selectedLeafIds: [String], enabledTargets: [String], expectedUpdatedAt: String? = nil) async throws -> BridgeResponse {
         try await mutationCoordinator.runMutation {
             var draftPayload: [String: Any] = [
@@ -619,6 +645,7 @@ final class BridgeClient: @unchecked Sendable {
                     "sourceId": AnyCodable(sourceId),
                     "scope": AnyCodable(scope.bridgePayload),
                     "draft": AnyCodable(draftPayload),
+                    "syncProjectScope": AnyCodable(scope != .global),
                 ]
             )
         }

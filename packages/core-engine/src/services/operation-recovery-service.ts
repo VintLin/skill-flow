@@ -20,6 +20,7 @@ import {
   type RecoveryOperationKind,
   type RecoveryTargetSnapshot,
   type RecoveryPathSnapshot,
+  type RecoveryProjectFileSnapshot,
 } from "@skill-flow/storage/recovery-journal-store";
 import type { StateStore } from "@skill-flow/storage/state-store";
 import type { ImportPreparationCacheStore } from "@skill-flow/storage/import-preparation-cache-store";
@@ -45,6 +46,11 @@ export type OperationRecoveryTransaction = {
     sourcePath: string,
     ownership: { sourceId: string; target: DeploymentTargetId },
   ): Promise<void>;
+  prepareProjectFileMutations(mutations: Array<{
+    projectId: string;
+    path: string;
+    mutationFingerprint: string;
+  }>): Promise<void>;
   checkpoint(): Promise<void>;
   commit(): Promise<void>;
 };
@@ -137,6 +143,7 @@ export class OperationRecoveryService {
       prepareTargetMutations: (actions) => this.prepareTargetMutations(transactionId, actions),
       prepareManagedSymlinkMutation: (targetPath, sourcePath, ownership) =>
         this.prepareManagedSymlinkMutation(transactionId, targetPath, sourcePath, ownership),
+      prepareProjectFileMutations: (mutations) => this.prepareProjectFileMutations(transactionId, mutations),
       checkpoint: () => this.checkpoint(transactionId),
       commit: () => this.commit(transactionId),
     };
@@ -251,7 +258,7 @@ export class OperationRecoveryService {
     const journal = await this.requireJournal(transactionId);
     const conflict = await this.findTargetConflict(journal);
     if (conflict) {
-      throw new Error(`Managed target '${conflict}' changed outside the active operation.`);
+      throw new Error(`Managed project file or target '${conflict}' changed outside the active operation.`);
     }
   }
 
@@ -311,6 +318,7 @@ export class OperationRecoveryService {
       if (journal.checkout) await this.restoreCheckout(journal, journal.checkout);
       await this.options.stateStore.writeState(journal.authorityBefore);
       for (const target of journal.targets) await this.restorePath(journal, target);
+      for (const projectFile of journal.projectFiles ?? []) await this.restoreProjectFile(journal, projectFile);
       if (journal.importPreparationBefore && this.options.cacheStore) {
         await this.options.cacheStore.writeImportPreparationRecord({
           ...journal.importPreparationBefore,
@@ -328,7 +336,7 @@ export class OperationRecoveryService {
   }
 
   private async validateRecoveryPathOwnership(journal: RecoveryJournal): Promise<void> {
-    const backupSnapshots: RecoveryPathSnapshot[] = [];
+    const backupSnapshots: RecoveryPathSnapshot[] = [...journal.targets];
     const source = journal.authorityBefore.manifest.sources.find(
       (candidate) => candidate.id === journal.sourceId,
     );
@@ -389,6 +397,13 @@ export class OperationRecoveryService {
       }
     }
     for (const snapshot of backupSnapshots) await this.validateSnapshotBackup(journal, snapshot);
+    for (const snapshot of journal.projectFiles ?? []) {
+      if (snapshot.beforeFingerprint === "missing") continue;
+      if (!snapshot.backupName) throw new Error(`recovery backup is missing for '${snapshot.path}'`);
+      const backupPath = this.journalStore.backupPath(journal.transactionId, snapshot.backupName);
+      if (!(await pathExists(backupPath))) throw new Error(`recovery backup does not exist for '${snapshot.path}'`);
+      if (await fingerprintPath(backupPath) !== snapshot.beforeFingerprint) throw new Error(`recovery backup fingerprint does not match '${snapshot.path}'`);
+    }
   }
 
   private async validateSnapshotBackup(
@@ -440,7 +455,63 @@ export class OperationRecoveryService {
         return target.path;
       }
     }
+    for (const projectFile of journal.projectFiles ?? []) {
+      const current = await fingerprintPath(projectFile.path);
+      if (current !== projectFile.beforeFingerprint && (projectFile.mutationFingerprint === undefined || current !== projectFile.mutationFingerprint)) return projectFile.path;
+    }
     return undefined;
+  }
+
+  private async prepareProjectFileMutations(
+    transactionId: string,
+    mutations: Array<{ projectId: string; path: string; mutationFingerprint: string }>,
+  ): Promise<void> {
+    const journal = await this.requireJournal(transactionId);
+    const existing = new Map((journal.projectFiles ?? []).map((item) => [path.resolve(item.path), item]));
+    for (const mutation of mutations) {
+      if (!path.isAbsolute(mutation.path) || !mutation.projectId.trim()) {
+        throw new Error(`Invalid project file recovery ownership for '${mutation.path}'.`);
+      }
+      const resolved = path.resolve(mutation.path);
+      const previous = existing.get(resolved);
+      if (previous) {
+        if (previous.projectId !== mutation.projectId) throw new Error(`Conflicting recovery ownership for project file '${mutation.path}'.`);
+        existing.set(resolved, { ...previous, mutationFingerprint: mutation.mutationFingerprint });
+        continue;
+      }
+      const beforeFingerprint = await fingerprintPath(mutation.path);
+      const backupName = beforeFingerprint === "missing" ? undefined : `project-file-${existing.size}`;
+      if (backupName) {
+        const backupPath = this.journalStore.backupPath(transactionId, backupName);
+        await fs.mkdir(path.dirname(backupPath), { recursive: true });
+        await copyPath(mutation.path, backupPath);
+      }
+      existing.set(resolved, {
+        role: "project-file",
+        projectId: mutation.projectId,
+        path: mutation.path,
+        ownership: "skillflow",
+        beforeFingerprint,
+        mutationFingerprint: mutation.mutationFingerprint,
+        ...(backupName ? { backupName } : {}),
+      });
+    }
+    await this.journalStore.write({ ...journal, phase: "mutated", projectFiles: [...existing.values()] });
+  }
+
+  private async restoreProjectFile(journal: RecoveryJournal, snapshot: RecoveryProjectFileSnapshot): Promise<void> {
+    if (snapshot.beforeFingerprint === "missing") {
+      await removePath(snapshot.path);
+      return;
+    }
+    if (!snapshot.backupName) throw new Error(`recovery backup is missing for '${snapshot.path}'`);
+    const backupPath = this.journalStore.backupPath(journal.transactionId, snapshot.backupName);
+    if (!(await pathExists(backupPath))) {
+      if (await fingerprintPath(snapshot.path) === snapshot.beforeFingerprint) return;
+      throw new Error(`recovery backup does not exist for '${snapshot.path}'`);
+    }
+    await removePath(snapshot.path);
+    await copyPath(backupPath, snapshot.path);
   }
 
   private async snapshotTargetPath(

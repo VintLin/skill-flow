@@ -3,6 +3,7 @@ import type {
   PreferencesFile,
   ProjectPathStatus,
   ProjectScope,
+  ProjectScopePolicy,
   RecentProject,
 } from "@skill-flow/domain/types";
 import {
@@ -56,6 +57,49 @@ export class ProjectScopeRegistry {
           enabledTargets: [...projectDraft.enabledTargets],
         }
       : { ...EMPTY_DRAFT };
+  }
+
+  resolvePolicy(preferences: PreferencesFile, projectId: string, now = new Date().toISOString()): ProjectScopePolicy {
+    const existing = preferences.projectScopePolicies?.[projectId];
+    if (existing) {
+      return {
+        ...existing,
+        exclude: { ...existing.exclude },
+        skillOverrides: existing.skillOverrides.map((entry) => ({ ...entry })),
+      };
+    }
+    return {
+      projectId,
+      exclude: {
+        enabled: true,
+        includeManagedProjectTargets: true,
+        includeManagedAgentFiles: true,
+        propagateToWorktrees: false,
+      },
+      worktreeMode: "current-only",
+      skillOverrides: [],
+      updatedAt: now,
+    };
+  }
+
+  commitPolicy(
+    preferences: PreferencesFile,
+    policy: ProjectScopePolicy,
+    expectedUpdatedAt?: string,
+  ): PreferencesFile | undefined {
+    const current = preferences.projectScopePolicies?.[policy.projectId];
+    if (expectedUpdatedAt !== undefined && current?.updatedAt !== expectedUpdatedAt) return undefined;
+    return {
+      ...preferences,
+      projectScopePolicies: {
+        ...(preferences.projectScopePolicies ?? {}),
+        [policy.projectId]: {
+          ...policy,
+          exclude: { ...policy.exclude },
+          skillOverrides: policy.skillOverrides.map((entry) => ({ ...entry })),
+        },
+      },
+    };
   }
 
   async reconcile(
@@ -201,6 +245,7 @@ export class ProjectScopeRegistry {
 
   forgetProject(preferences: PreferencesFile, projectId: string): PreferencesFile {
     const { [projectId]: _removedDrafts, ...remainingProjectDrafts } = preferences.projectSourceDrafts;
+    const { [projectId]: _removedPolicy, ...remainingProjectPolicies } = preferences.projectScopePolicies ?? {};
     return {
       ...preferences,
       selectedProjectScope:
@@ -210,6 +255,7 @@ export class ProjectScopeRegistry {
           : preferences.selectedProjectScope,
       recentProjects: preferences.recentProjects.filter((project) => project.projectId !== projectId),
       projectSourceDrafts: remainingProjectDrafts,
+      projectScopePolicies: remainingProjectPolicies,
     };
   }
 

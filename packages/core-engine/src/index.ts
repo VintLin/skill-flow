@@ -4,6 +4,8 @@ export * from "./services/doctor-service.js";
 export * from "./services/external-source-lifecycle.js";
 export * from "./services/inventory-service.js";
 export * from "./services/operation-recovery-service.js";
+export * from "./services/project-scope-file-service.js";
+export * from "./services/project-scope-sync-service.js";
 export * from "./services/protected-group-operation-service.js";
 export * from "./services/recent-project-service.js";
 export * from "./services/security-scanner.js";

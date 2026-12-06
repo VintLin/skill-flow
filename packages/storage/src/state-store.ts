@@ -294,6 +294,7 @@ export class StateStore {
         projectSourceDrafts: {},
         customTargets: [],
         agentDisplayOrder: [],
+        projectScopePolicies: {},
       }),
       writeCollections(this.stateRoot, {
         schemaVersion: 2,
@@ -312,7 +313,10 @@ export class StateStore {
   }
 
   private readPreferencesRaw(): Promise<PreferencesFile> {
-    return readAuthorityFile(this.preferencesPath, assertPreferencesFile);
+    return readAuthorityFile(this.preferencesPath, assertPreferencesFile).then((preferences) => ({
+      ...preferences,
+      projectScopePolicies: preferences.projectScopePolicies ?? {},
+    }));
   }
 
   private readCollectionsRaw(): Promise<CollectionsFile> {
@@ -615,6 +619,9 @@ function assertPreferencesFile(
   assertRecordField(payload, filePath, "projectSourceDrafts");
   assertArrayField(payload, filePath, "customTargets");
   assertArrayField(payload, filePath, "agentDisplayOrder");
+  if (payload.projectScopePolicies !== undefined) {
+    assertRecordField(payload, filePath, "projectScopePolicies");
+  }
 }
 
 function assertCollectionsFile(

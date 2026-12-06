@@ -479,6 +479,49 @@ program.command("doctor").option("--project <path>", "Inspect a project path wit
 });
 
 program
+  .command("project-scope-status")
+  .argument("[projectId]", "Registered project id")
+  .option("--project <path>", "Inspect an unregistered project path")
+  .action(async (projectId: string | undefined, options: { project?: string }) => {
+    const result = await app.projectScopeStatus({
+      ...(projectId ? { projectId } : {}),
+      ...(options.project ? { projectPath: options.project } : {}),
+    });
+    if (!result.ok) {
+      printErrors(result.errors);
+      process.exitCode = 1;
+      return;
+    }
+    const status = result.data.scopeStatus;
+    console.log(`Git: ${status.git.kind} (${status.git.status})`);
+    console.log(`Worktrees: ${status.git.worktrees.length}`);
+    console.log(`Exclude: ${status.exclude.status}`);
+    console.log(`Claude overrides: ${status.overrides.supported ? "supported" : "unavailable"}`);
+    printWarnings(result.warnings.map((warning) => warning.message));
+  });
+
+program
+  .command("sync-project-scope")
+  .argument("<projectId>", "Registered project id")
+  .option("--mode <mode>", "check, apply, or cleanup", "apply")
+  .action(async (projectId: string, options: { mode: string }) => {
+    if (options.mode !== "check" && options.mode !== "apply" && options.mode !== "cleanup") {
+      console.error("Mode must be check, apply, or cleanup.");
+      process.exitCode = 1;
+      return;
+    }
+    const result = await app.syncProjectScope({ projectId, mode: options.mode });
+    if (!result.ok) {
+      printErrors(result.errors);
+      process.exitCode = 1;
+      return;
+    }
+    console.log(`Exclude: ${result.data.scopeStatus.exclude.status}`);
+    console.log(`Mutations: ${result.data.mutations.length}`);
+    printWarnings(result.warnings.map((warning) => warning.message));
+  });
+
+program
   .command("uninstall")
   .argument("<sourceIds...>", "Skills group ids to remove")
   .action(async (sourceIds: string[]) => {

@@ -392,6 +392,7 @@ struct MainView: View {
 
     @State private var updateButtonRotation: Double = 0
     @State private var projectToForget: String?
+    @State private var projectScopePopoverProjectId: String?
     @State private var searchFocusResetToken = 0
     @State private var isHomeSidebarVisible = true
     @State private var homeAgentDragFrames: [String: CGRect] = [:]
@@ -2305,6 +2306,33 @@ struct MainView: View {
                 .help(projectPath)
                 .accessibilityLabel(projectPath)
             }
+            if let projectId {
+                Button {
+                    projectScopePopoverProjectId = projectId
+                    Task { await viewModel.refreshProjectScopeStatus(projectId: projectId) }
+                } label: {
+                    Image(systemName: projectScopeStatusIcon(for: projectId))
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(projectScopeStatusColor(for: projectId))
+                        .frame(width: 22, height: 22)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help(t("project_scope.status.open"))
+                .accessibilityLabel(t("project_scope.status.accessibility"))
+                .popover(isPresented: Binding(
+                    get: { projectScopePopoverProjectId == projectId },
+                    set: { if !$0 { projectScopePopoverProjectId = nil } }
+                )) {
+                    ProjectScopeStatusPopover(
+                        title: title,
+                        summary: viewModel.projectScopeStatusByProjectId[projectId],
+                        onRefresh: { await viewModel.refreshProjectScopeStatus(projectId: projectId) }
+                    )
+                    .padding(14)
+                    .frame(width: 300)
+                }
+            }
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 8)
@@ -2689,6 +2717,16 @@ extension MainView {
             reservedHorizontalPadding: homeMainHeaderHorizontalPadding,
             includesSidebarToggle: false
         )
+    }
+
+    private func projectScopeStatusIcon(for projectId: String) -> String {
+        guard let summary = viewModel.projectScopeStatusByProjectId[projectId] else { return "circle.dashed" }
+        return summary.issueCount > 0 || summary.excludeStatus == "drifted" ? "exclamationmark.triangle" : "checkmark.circle"
+    }
+
+    private func projectScopeStatusColor(for projectId: String) -> Color {
+        guard let summary = viewModel.projectScopeStatusByProjectId[projectId] else { return AppTheme.textMuted(for: theme) }
+        return summary.issueCount > 0 || summary.excludeStatus == "drifted" ? .orange : .green
     }
 
     nonisolated static func homeGridAvailableWidth(
@@ -3804,6 +3842,41 @@ enum AppTheme {
     private static func grayscaleColor(_ value: Double) -> Color {
         let channel = value / 255.0
         return Color(red: channel, green: channel, blue: channel)
+    }
+}
+
+private struct ProjectScopeStatusPopover: View {
+    let title: String
+    let summary: MainViewModel.ProjectScopeStatusSummary?
+    let onRefresh: () async -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(title)
+                .font(.system(size: 13, weight: .semibold))
+            if let summary {
+                Text(String(format: String(localized: "project_scope.status.git"), summary.gitKind, summary.gitStatus))
+                    .font(.system(size: 11))
+                Text(String(format: String(localized: "project_scope.status.worktrees"), summary.worktreeCount))
+                    .font(.system(size: 11))
+                Text(String(format: String(localized: "project_scope.status.exclude"), summary.excludeStatus))
+                    .font(.system(size: 11))
+                Text(String(format: String(localized: "project_scope.status.overrides"), summary.overrideSupported ? String(localized: "project_scope.status.supported") : String(localized: "project_scope.status.unavailable")))
+                    .font(.system(size: 11))
+                if summary.issueCount > 0 {
+                    Label(String(format: String(localized: "project_scope.status.attention"), summary.issueCount), systemImage: "exclamationmark.triangle")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(.orange)
+                }
+            } else {
+                ProgressView()
+                    .controlSize(.small)
+            }
+            Button(String(localized: "project_scope.status.check")) {
+                Task { await onRefresh() }
+            }
+            .buttonStyle(.bordered)
+        }
     }
 }
 

@@ -8,6 +8,7 @@ import { buildProjectedSkillNameCandidates, getHostedGitOwner } from "@skill-flo
 import { getMergedTargetDefinitions, resolveDocumentedProjectSkillPath } from "@skill-flow/integration/utils/constants";
 import type { StateStore } from "@skill-flow/storage/state-store";
 import { DeploymentReconciler } from "./deployment-reconciler.js";
+import { ProjectScopeSyncService } from "@skill-flow/core-engine/services/project-scope-sync-service";
 
 export type ExpectedProjectSkill = {
   path: string;
@@ -41,6 +42,7 @@ export async function checkProjectHealth(requestedPath: string, store: StateStor
   let projectPath = normalizedPath ? path.resolve(normalizedPath) : "";
   let managedSkillCount = 0;
   let externalSkillCount = 0;
+  let projectScope: DoctorReport["projectScope"];
   const inspection: ProjectInspection = {
     issues,
     incomplete(affectedPath, error, context = {}) {
@@ -55,6 +57,7 @@ export async function checkProjectHealth(requestedPath: string, store: StateStor
     status: projectDoctorStatus(issues), issues, scope: "project", projectPath,
     ...(projectId ? { projectId } : {}), baseline, coverage: { complete, roots },
     managedSkillCount, externalSkillCount,
+    ...(projectScope ? { projectScope } : {}),
   });
   try {
     if (!normalizedPath) throw new Error("Project path is empty");
@@ -231,6 +234,29 @@ export async function checkProjectHealth(requestedPath: string, store: StateStor
       if (expected.has(skillPath)) continue;
       if (await inspectExternalProjectSkill(skillPath, root.targets, inspection)) externalSkillCount++;
     }
+  }
+  if (projectId && state) {
+    const existingPolicy = state.preferences.projectScopePolicies?.[projectId];
+    const policy = existingPolicy ?? {
+      projectId,
+      exclude: {
+        enabled: true,
+        includeManagedProjectTargets: true,
+        includeManagedAgentFiles: true,
+        propagateToWorktrees: false,
+      },
+      worktreeMode: "current-only" as const,
+      skillOverrides: [],
+      updatedAt: new Date(0).toISOString(),
+    };
+    const scope = await new ProjectScopeSyncService().status({
+      projectId,
+      projectPath,
+      policy,
+      projections: state.lockFile.projections,
+    });
+    projectScope = scope.status;
+    issues.push(...scope.status.issues);
   }
   return finish(baseline, projectId);
 }

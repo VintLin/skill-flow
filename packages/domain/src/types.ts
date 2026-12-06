@@ -124,6 +124,95 @@ export type ProjectScope =
   | { kind: "global" }
   | { kind: "project"; projectId: string };
 
+export type ProjectGitRepositoryKind =
+  | "none"
+  | "repository"
+  | "linked-worktree"
+  | "bare-worktree"
+  | "submodule";
+
+export type ProjectGitStatus = "detected" | "unavailable" | "unreadable" | "unsupported";
+
+export type ProjectWorktreeRecord = {
+  worktreeId: string;
+  topPath: string;
+  projectPath: string;
+  relativeProjectPath: string;
+  isCurrent: boolean;
+  isMain: boolean;
+  exists: boolean;
+  writable: boolean;
+};
+
+export type ProjectGitIdentity = {
+  status: ProjectGitStatus;
+  kind: ProjectGitRepositoryKind;
+  topPath?: string;
+  commonDir?: string;
+  canonicalRepositoryKey?: string;
+  currentRelativeProjectPath?: string;
+  worktrees: ProjectWorktreeRecord[];
+  detectedAt: string;
+};
+
+export type ProjectExcludePolicy = {
+  enabled: boolean;
+  includeManagedProjectTargets: boolean;
+  includeManagedAgentFiles: boolean;
+  propagateToWorktrees: boolean;
+};
+
+export type ProjectSkillOverride = {
+  sourceId: SourceId;
+  leafId: SkillLeafId;
+  target: DeploymentTargetId;
+  skillName: string;
+  state: "off";
+  ownership: "skillflow";
+  lastAppliedValue: "off";
+  updatedAt: string;
+};
+
+export type ProjectLocalOverrideState = {
+  supported: boolean;
+  settingsPath?: string;
+  entries: ProjectSkillOverride[];
+  conflicts: Array<{
+    skillName: string;
+    existingValue: unknown;
+    reason: "user-owned" | "invalid-file" | "ambiguous-name";
+  }>;
+  checkedAt?: string;
+};
+
+export type ProjectScopePolicy = {
+  projectId: string;
+  exclude: ProjectExcludePolicy;
+  worktreeMode: "current-only" | "same-repository";
+  skillOverrides: ProjectSkillOverride[];
+  updatedAt: string;
+};
+
+export type ProjectScopeStatus = {
+  projectId: string;
+  projectPath: string;
+  git: ProjectGitIdentity;
+  exclude: {
+    status: "in-sync" | "drifted" | "unavailable" | "not-applicable";
+    managedEntries: string[];
+    foreignEntries: string[];
+    path?: string;
+  };
+  overrides: ProjectLocalOverrideState;
+  externalSkills: Array<{
+    target: DeploymentTargetId;
+    path: string;
+    name: string;
+    valid: boolean;
+  }>;
+  issues: DoctorIssue[];
+};
+
 export const PROJECT_PATH_STATUSES = [
   "usable",
   "missing",
@@ -603,6 +692,7 @@ export type DoctorReport = {
   externalSkillCount?: number;
   status: "HEALTHY" | "PARTIAL" | "BLOCKED";
   issues: DoctorIssue[];
+  projectScope?: ProjectScopeStatus;
 };
 
 export type ConfigBootFailure = {
@@ -1178,6 +1268,16 @@ export type ProjectionRecord = {
   updatedAt: string;
 };
 
+export type ProjectFileEvidence = {
+  projectId: string;
+  role: "git-exclude" | "claude-settings";
+  path: string;
+  ownership: "skillflow";
+  beforeFingerprint?: string;
+  mutationFingerprint?: string;
+  updatedAt: string;
+};
+
 export type SourceLockRecord = {
   sourceId: SourceId;
   canonicalLocator: string;
@@ -1218,6 +1318,7 @@ export interface LockFile {
   sources: Record<SourceId, SourceLockRecord>;
   leafInventory: LeafRecord[];
   projections: ProjectionRecord[];
+  projectFileEvidence?: ProjectFileEvidence[];
 }
 
 export type ProjectSourceDraft = {
@@ -1266,6 +1367,7 @@ export type PreferencesFile = {
   projectSourceDrafts: Record<string, Record<SourceId, ProjectSourceDraft>>;
   customTargets: CustomTargetDefinition[];
   agentDisplayOrder: DeploymentTargetId[];
+  projectScopePolicies?: Record<string, ProjectScopePolicy>;
 };
 
 export type SkillCollectionMemberOrigin = {

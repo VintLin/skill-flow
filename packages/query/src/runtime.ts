@@ -35,6 +35,9 @@ import type {
   ManifestFile,
   PreferencesFile,
   ProjectScope,
+  ProjectScopePolicy,
+  ProjectScopeStatus,
+  ProjectSkillOverride,
   ProjectionRecord,
   RecentProject,
   Result,
@@ -170,6 +173,7 @@ import {
   type SourceUninstallResult,
 } from "./source-lifecycle.js";
 import { ProjectScopeRegistry } from "./project-scope-registry.js";
+import { ProjectScopeSyncService } from "@skill-flow/core-engine/services/project-scope-sync-service";
 import {
   SkillCollectionMemberOriginMissingError,
   materializeSkillCollectionMembers,
@@ -367,7 +371,30 @@ function normalizePreferencesFile(preferences: PreferencesFile): PreferencesFile
     projectSourceDrafts: normalizeProjectSourceDrafts(preferences.projectSourceDrafts),
     customTargets: preferences.customTargets.map((target) => ({ ...target })),
     agentDisplayOrder: [...preferences.agentDisplayOrder],
+    projectScopePolicies: normalizeProjectScopePolicies(preferences.projectScopePolicies),
   };
+}
+
+function normalizeProjectScopePolicies(
+  policies: PreferencesFile["projectScopePolicies"],
+): NonNullable<PreferencesFile["projectScopePolicies"]> {
+  const normalized: NonNullable<PreferencesFile["projectScopePolicies"]> = {};
+  for (const [projectId, policy] of Object.entries(policies ?? {})) {
+    if (!projectId || !policy || policy.projectId !== projectId) continue;
+    normalized[projectId] = {
+      projectId,
+      exclude: {
+        enabled: policy.exclude?.enabled ?? true,
+        includeManagedProjectTargets: policy.exclude?.includeManagedProjectTargets ?? true,
+        includeManagedAgentFiles: policy.exclude?.includeManagedAgentFiles ?? true,
+        propagateToWorktrees: policy.exclude?.propagateToWorktrees ?? false,
+      },
+      worktreeMode: policy.worktreeMode === "same-repository" ? "same-repository" : "current-only",
+      skillOverrides: (policy.skillOverrides ?? []).filter((entry) => entry.target === "claude-code" && entry.state === "off").map((entry) => ({ ...entry })),
+      updatedAt: policy.updatedAt || new Date(0).toISOString(),
+    };
+  }
+  return normalized;
 }
 
 function normalizeRecentProjects(value: PreferencesFile["recentProjects"]): RecentProject[] {
@@ -465,6 +492,7 @@ export class SkillFlowApp {
   readonly workflowService: WorkflowService;
   readonly recentProjectService: RecentProjectService;
   readonly projectScopeRegistry: ProjectScopeRegistry;
+  readonly projectScopeSyncService: ProjectScopeSyncService;
   readonly workspaceBootstrapService: WorkspaceBootstrapService;
   readonly configCoordinator: ConfigCoordinator;
   readonly usageService: SkillUsageService;
@@ -531,6 +559,7 @@ export class SkillFlowApp {
     this.workflowService = new WorkflowService();
     this.recentProjectService = new RecentProjectService();
     this.projectScopeRegistry = new ProjectScopeRegistry();
+    this.projectScopeSyncService = new ProjectScopeSyncService();
     this.workspaceBootstrapService = new WorkspaceBootstrapService({
       stateRoot: this.stateStore.rootPath,
     });
@@ -3638,6 +3667,7 @@ export class SkillFlowApp {
     sourceId: string,
     draft: DraftBinding,
     scope: ProjectScope = { kind: "global" },
+    options: { syncProjectScope?: boolean } = {},
   ): Promise<Result<ApplyDraftResult>> {
     return this.runAuditedMutation(
       "apply-draft",
@@ -3647,7 +3677,7 @@ export class SkillFlowApp {
         enabledTargets: draft.enabledTargets,
         scope,
       },
-      () => this.applyDraftAuditedImpl(sourceId, draft, scope),
+      () => this.applyDraftAuditedImpl(sourceId, draft, scope, options),
     );
   }
 
@@ -3655,6 +3685,7 @@ export class SkillFlowApp {
     sourceId: string,
     draft: DraftBinding,
     scope: ProjectScope,
+    options: { syncProjectScope?: boolean },
   ): Promise<AuditedMutationResult<ApplyDraftResult>> {
     const beforeView = await this.readRuntimeAuthorityView();
     const before = await this.captureSourceAuditSnapshot(beforeView.manifest, beforeView.lockFile, sourceId);
@@ -3664,7 +3695,7 @@ export class SkillFlowApp {
       onWrittenSnapshot: (snapshot) => {
         writtenSnapshot = snapshot;
       },
-    });
+    }, options);
     const afterView = writtenSnapshot ?? await this.readRuntimeAuthorityView();
     const after = await this.captureSourceAuditSnapshot(afterView.manifest, afterView.lockFile, sourceId);
 
@@ -3689,6 +3720,7 @@ export class SkillFlowApp {
       initialView?: RuntimeAuthoritySnapshot;
       onWrittenSnapshot?: (snapshot: RuntimeAuthoritySnapshot) => void;
     },
+    options: { syncProjectScope?: boolean } = {},
   ): Promise<Result<ApplyDraftResult>> {
     if (scope.kind === "project") {
       const runtimeView = perfHooks?.initialView ?? await this.readRuntimeAuthorityView();
@@ -3768,7 +3800,7 @@ export class SkillFlowApp {
           message: `Project draft '${scope.projectId}/${sourceId}' changed while the previous update was in progress. Refresh the project configuration and try again.`,
         });
       }
-      const nextPreferences = this.projectScopeRegistry.commitProjectDraft(
+      const committedPreferences = this.projectScopeRegistry.commitProjectDraft(
         preferences,
         scope.projectId,
         sourceId,
@@ -3776,12 +3808,16 @@ export class SkillFlowApp {
         new Date().toISOString(),
         draft.expectedUpdatedAt,
       );
-      if (!nextPreferences) {
+      if (!committedPreferences) {
         return fail({
           code: "PROJECT_DRAFT_CONFLICT",
           message: `Project draft '${scope.projectId}/${sourceId}' changed while the previous update was in progress. Refresh the project configuration and try again.`,
         });
       }
+      const nextPreferences = this.projectScopeRegistry.commitPolicy(
+        committedPreferences,
+        this.projectScopeRegistry.resolvePolicy(committedPreferences, scope.projectId),
+      ) ?? committedPreferences;
       const committedDraft = nextPreferences.projectSourceDrafts[scope.projectId]?.[sourceId];
       const appliedDraft: DraftBinding = committedDraft
         ? { ...prepared.data.draft, expectedUpdatedAt: committedDraft.updatedAt }
@@ -3836,6 +3872,9 @@ export class SkillFlowApp {
           preferences: nextPreferences,
         };
         await this.stateStore.writeState(nextState);
+        const scopeSync = options.syncProjectScope === false
+          ? undefined
+          : await this.syncProjectScopeFiles(nextState, scope.projectId, this.projectScopeRegistry.resolvePolicy(nextPreferences, scope.projectId));
         const afterSnapshot: RuntimeAuthoritySnapshot = {
           manifest: nextState.manifest,
           lockFile: nextState.lockFile,
@@ -3852,7 +3891,7 @@ export class SkillFlowApp {
             ...(freshState.summary ? { summary: freshState.summary } : {}),
             ...(freshState.inspect ? { inspect: freshState.inspect } : {}),
           },
-          scopedApply.warnings,
+          [...scopedApply.warnings, ...(scopeSync?.warnings ?? [])],
         );
       }
 
@@ -3867,6 +3906,9 @@ export class SkillFlowApp {
         preferences: nextPreferences,
       };
       await this.stateStore.writeState(nextState);
+      const scopeSync = options.syncProjectScope === false
+        ? undefined
+        : await this.syncProjectScopeFiles(nextState, scope.projectId, this.projectScopeRegistry.resolvePolicy(nextPreferences, scope.projectId));
       const afterSnapshot: RuntimeAuthoritySnapshot = {
         manifest: nextState.manifest,
         lockFile: nextState.lockFile,
@@ -3883,7 +3925,7 @@ export class SkillFlowApp {
           ...(freshState.summary ? { summary: freshState.summary } : {}),
           ...(freshState.inspect ? { inspect: freshState.inspect } : {}),
         },
-        prepared.warnings,
+        [...prepared.warnings, ...(scopeSync?.warnings ?? [])],
       );
     }
 
@@ -4216,7 +4258,7 @@ export class SkillFlowApp {
     return this.sourceLifecycle.updateSources(sourceIds, onProgress);
   }
 
-  async doctor(options: { projectPath?: string } = {}): Promise<Result<DoctorReport>> {
+  async doctor(options: { projectPath?: string; includeProjectScope?: boolean } = {}): Promise<Result<DoctorReport>> {
     if (options.projectPath !== undefined) {
       return ok(await checkProjectHealth(options.projectPath, this.stateStore));
     }
@@ -4260,6 +4302,164 @@ export class SkillFlowApp {
       },
       [...pruned.warnings, ...reconciled.warnings, ...orphanWarnings, ...doctor.warnings],
     );
+  }
+
+  async projectScopeStatus(options: {
+    projectId?: string;
+    projectPath?: string;
+    includeWorktrees?: boolean;
+  } = {}): Promise<Result<{ scopeStatus: ProjectScopeStatus }>> {
+    try {
+      const state = await this.stateStore.readStateReadonly();
+      const project = options.projectId
+        ? state?.preferences.recentProjects.find((item) => item.projectId === options.projectId)
+        : options.projectPath
+          ? state?.preferences.recentProjects.find((item) => item.projectPath && path.resolve(item.projectPath) === path.resolve(options.projectPath!))
+          : undefined;
+      const projectPath = project?.projectPath ?? options.projectPath;
+      if (!projectPath) {
+        return fail({ code: "PROJECT_NOT_FOUND", message: "A registered projectId or projectPath is required." });
+      }
+      const projectId = project?.projectId ?? options.projectId ?? path.resolve(projectPath);
+      const policy = this.projectScopeRegistry.resolvePolicy(state?.preferences ?? this.emptyPreferencesForScope(), projectId);
+      const status = await this.projectScopeSyncService.status({
+        projectId,
+        projectPath,
+        policy,
+        projections: state?.lockFile.projections ?? [],
+      });
+      return ok({ scopeStatus: status.status }, status.warnings);
+    } catch (error) {
+      return fail({ code: "PROJECT_SCOPE_STATUS_FAILED", message: error instanceof Error ? error.message : String(error) });
+    }
+  }
+
+  async syncProjectScope(input: {
+    projectId: string;
+    mode?: "check" | "apply" | "cleanup";
+    includeWorktrees?: boolean;
+    expectedPolicyUpdatedAt?: string;
+  }): Promise<Result<{ scopeStatus: ProjectScopeStatus; mutations: unknown[] }>> {
+    return this.runSerializedMutation(async () => {
+      const state = await this.stateStore.readState();
+      const project = state.preferences.recentProjects.find((item) => item.projectId === input.projectId);
+      if (!project?.projectPath) return fail({ code: "PROJECT_NOT_FOUND", message: `Project '${input.projectId}' is not registered or has no usable path.` });
+      const policy = this.projectScopeRegistry.resolvePolicy(state.preferences, input.projectId);
+      if (input.expectedPolicyUpdatedAt !== undefined && policy.updatedAt !== input.expectedPolicyUpdatedAt) {
+        return fail({ code: "PROJECT_SCOPE_POLICY_CONFLICT", message: `Project scope policy '${input.projectId}' changed while the operation was in progress.` });
+      }
+      if ((input.mode ?? "apply") === "check") {
+        const status = await this.projectScopeSyncService.status({ projectId: input.projectId, projectPath: project.projectPath, policy, projections: state.lockFile.projections });
+        return ok({ scopeStatus: status.status, mutations: [] }, status.warnings);
+      }
+      const synced = await this.syncProjectScopeFiles(state, input.projectId, policy);
+      if (!synced.ok) return fail(synced.errors, synced.warnings);
+      return ok({ scopeStatus: synced.data.scopeStatus, mutations: synced.data.mutations }, synced.warnings);
+    });
+  }
+
+  async setProjectSkillOverride(input: {
+    projectId: string;
+    target: "claude-code";
+    entries: Array<{ sourceId: string; leafId: string; skillName: string; state: "off" | "inherit" }>;
+    expectedPolicyUpdatedAt?: string;
+  }): Promise<Result<{ scopeStatus: ProjectScopeStatus; mutations: unknown[] }>> {
+    return this.runSerializedMutation(async () => {
+      const state = await this.stateStore.readState();
+      const project = state.preferences.recentProjects.find((item) => item.projectId === input.projectId);
+      if (!project?.projectPath) return fail({ code: "PROJECT_NOT_FOUND", message: `Project '${input.projectId}' is not registered or has no usable path.` });
+      const previousPolicy = this.projectScopeRegistry.resolvePolicy(state.preferences, input.projectId);
+      if (input.expectedPolicyUpdatedAt !== undefined && previousPolicy.updatedAt !== input.expectedPolicyUpdatedAt) {
+        return fail({ code: "PROJECT_SCOPE_POLICY_CONFLICT", message: `Project scope policy '${input.projectId}' changed while the operation was in progress.` });
+      }
+      const nextEntries = new Map(previousPolicy.skillOverrides.map((entry) => [`${entry.sourceId}\0${entry.leafId}\0${entry.skillName}`, entry]));
+      const now = new Date().toISOString();
+      for (const entry of input.entries) {
+        const key = `${entry.sourceId}\0${entry.leafId}\0${entry.skillName}`;
+        if (entry.state === "inherit") nextEntries.delete(key);
+        else nextEntries.set(key, {
+          sourceId: entry.sourceId,
+          leafId: entry.leafId,
+          target: input.target,
+          skillName: entry.skillName,
+          state: "off",
+          ownership: "skillflow",
+          lastAppliedValue: "off",
+          updatedAt: now,
+        });
+      }
+      const policy = {
+        ...previousPolicy,
+        skillOverrides: [...nextEntries.values()],
+        updatedAt: now,
+      } satisfies ProjectScopePolicy;
+      const preferences = this.projectScopeRegistry.commitPolicy(state.preferences, policy, input.expectedPolicyUpdatedAt);
+      if (!preferences) return fail({ code: "PROJECT_SCOPE_POLICY_CONFLICT", message: `Project scope policy '${input.projectId}' changed while the operation was in progress.` });
+      const nextState = { ...state, preferences };
+      await this.stateStore.writeState(nextState);
+      const synced = await this.syncProjectScopeFiles(nextState, input.projectId, policy, previousPolicy.skillOverrides);
+      if (!synced.ok) return fail(synced.errors, synced.warnings);
+      return ok({ scopeStatus: synced.data.scopeStatus, mutations: synced.data.mutations }, synced.warnings);
+    });
+  }
+
+  private async syncProjectScopeFiles(
+    state: RuntimeAuthoritySnapshot["state"],
+    projectId: string,
+    policy: ProjectScopePolicy,
+    ownedSkillOverrides: ProjectSkillOverride[] = policy.skillOverrides,
+    projectPathOverride?: string,
+  ): Promise<Result<{ scopeStatus: ProjectScopeStatus; mutations: unknown[] }>> {
+    const project = state.preferences.recentProjects.find((item) => item.projectId === projectId);
+    const projectPath = projectPathOverride ?? project?.projectPath;
+    if (!projectPath) return fail({ code: "PROJECT_NOT_FOUND", message: `Project '${projectId}' is not registered or has no usable path.` });
+    const synced = await this.projectScopeSyncService.sync({
+      projectId,
+      projectPath,
+      policy,
+      projections: state.lockFile.projections,
+      ownedSkillOverrides,
+    });
+    const warnings = [
+      ...synced.warnings,
+      ...synced.errors.map((error) => ({ code: error.code, message: error.message })),
+    ];
+    const evidence = synced.evidence.map((entry) => ({
+      projectId,
+      role: entry.role,
+      path: entry.path,
+      ownership: "skillflow" as const,
+      ...(entry.beforeFingerprint ? { beforeFingerprint: entry.beforeFingerprint } : {}),
+      ...(entry.mutationFingerprint ? { mutationFingerprint: entry.mutationFingerprint } : {}),
+      updatedAt: new Date().toISOString(),
+    }));
+    const latest = await this.stateStore.readState();
+    const nextLock = {
+      ...latest.lockFile,
+      projectFileEvidence: [
+        ...(latest.lockFile.projectFileEvidence ?? []).filter((item) => item.projectId !== projectId),
+        ...evidence,
+      ],
+    };
+    if (JSON.stringify(nextLock) !== JSON.stringify(latest.lockFile)) {
+      await this.stateStore.writeState({ ...latest, lockFile: nextLock });
+    }
+    const status = await this.projectScopeSyncService.status({ projectId, projectPath, policy, projections: nextLock.projections });
+    return ok({ scopeStatus: status.status, mutations: evidence }, warnings);
+  }
+
+  private emptyPreferencesForScope(): PreferencesFile {
+    return {
+      schemaVersion: 2,
+      migrationGeneration: "mg_unregistered" as PreferencesFile["migrationGeneration"],
+      pinnedSourceIds: [],
+      selectedProjectScope: { kind: "global" },
+      recentProjects: [],
+      projectSourceDrafts: {},
+      customTargets: [],
+      agentDisplayOrder: [],
+      projectScopePolicies: {},
+    };
   }
 
   private async detectBrokenSymlinkIssues(state: {
@@ -4580,21 +4780,36 @@ export class SkillFlowApp {
       }
 
       const cleanup = await this.forgetProjectDeployments(state, normalizedProjectId);
+      const project = state.preferences.recentProjects.find((item) => item.projectId === normalizedProjectId);
+      const previousPolicy = this.projectScopeRegistry.resolvePolicy(state.preferences, normalizedProjectId);
       const preferences = this.projectScopeRegistry.forgetProject(
         state.preferences,
         normalizedProjectId,
       );
-      await this.stateStore.writeState({
+      const nextState = {
         ...state,
         lockFile: cleanup.lockFile,
         preferences,
-      });
+      };
+      await this.stateStore.writeState(nextState);
+      const scopeCleanup = project?.projectPath
+        ? await this.syncProjectScopeFiles(
+          nextState,
+          normalizedProjectId,
+          { ...previousPolicy, exclude: { ...previousPolicy.exclude, enabled: false }, skillOverrides: [] },
+          previousPolicy.skillOverrides,
+          project.projectPath,
+        )
+        : undefined;
       return ok({
         recentProjects: preferences.recentProjects,
         selectedProjectScope: preferences.selectedProjectScope,
         projectDrafts: this.projectDraftsForPreferences(preferences),
-        projectCleanup: cleanup.result,
-      }, []);
+        projectCleanup: {
+          ...cleanup.result,
+          ...(scopeCleanup?.warnings.length ? { message: scopeCleanup.warnings.map((warning) => warning.message).join(" ") } : {}),
+        },
+      }, scopeCleanup?.warnings ?? []);
     });
   }
 
