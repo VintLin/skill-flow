@@ -209,40 +209,53 @@ export class DeploymentReconciler {
       return warnings;
     }
 
-    for (const adapter of input.adapters) {
-      const detection = await adapter.detect();
-      if (!detection.available || !(await pathExists(detection.rootPath))) {
-        continue;
-      }
-      const entries = await fs.readdir(detection.rootPath, { withFileTypes: true }).catch(() => []);
-      for (const entry of entries) {
-        const targetPath = path.join(detection.rootPath, entry.name);
-        const resolvedTargetPath = path.resolve(targetPath);
-        const linkTarget = await this.resolveLinkTarget(targetPath);
-        if (!linkTarget) {
-          continue;
-        }
-        const ownerSourceId = [...checkoutRoots.entries()].find(([, checkoutPath]) =>
-          linkTarget === checkoutPath || isPathInside(checkoutPath, linkTarget),
-        )?.[0];
-        if (!ownerSourceId) {
-          continue;
-        }
-        const matchingProjection = input.lockFile.projections.some(
-          (projection) =>
-            projection.sourceId === ownerSourceId &&
-            path.resolve(projection.targetPath) === resolvedTargetPath,
-        );
-        if (matchingProjection) {
-          continue;
-        }
+    const checkoutRootEntries = [...checkoutRoots.entries()];
+    const activeProjectionKeys = new Set(
+      input.lockFile.projections.map(
+        (projection) => `${projection.sourceId}\u0000${path.resolve(projection.targetPath)}`,
+      ),
+    );
 
-        await removePath(targetPath);
-        warnings.push({
-          code: "DETACHED_TARGET_SYMLINK_REMOVED",
-          message: `Removed detached target symlink ${targetPath} because it points to source '${ownerSourceId}' without a matching projection.`,
-        });
-      }
+    const adapterWarnings = await Promise.all(
+      input.adapters.map(async (adapter): Promise<Warning[]> => {
+        const localWarnings: Warning[] = [];
+        const detection = await adapter.detect();
+        if (!detection.available || !(await pathExists(detection.rootPath))) {
+          return localWarnings;
+        }
+        const entries = await fs.readdir(detection.rootPath, { withFileTypes: true }).catch(() => []);
+        const symlinkEntries = entries.filter((entry) => entry.isSymbolicLink());
+        await Promise.all(
+          symlinkEntries.map(async (entry) => {
+            const targetPath = path.join(detection.rootPath, entry.name);
+            const resolvedTargetPath = path.resolve(targetPath);
+            const linkTarget = await this.resolveLinkTarget(targetPath);
+            if (!linkTarget) {
+              return;
+            }
+            const ownerSourceId = checkoutRootEntries.find(([, checkoutPath]) =>
+              linkTarget === checkoutPath || isPathInside(checkoutPath, linkTarget),
+            )?.[0];
+            if (!ownerSourceId) {
+              return;
+            }
+            if (activeProjectionKeys.has(`${ownerSourceId}\u0000${resolvedTargetPath}`)) {
+              return;
+            }
+
+            await removePath(targetPath);
+            localWarnings.push({
+              code: "DETACHED_TARGET_SYMLINK_REMOVED",
+              message: `Removed detached target symlink ${targetPath} because it points to source '${ownerSourceId}' without a matching projection.`,
+            });
+          }),
+        );
+        return localWarnings;
+      }),
+    );
+
+    for (const localWarnings of adapterWarnings) {
+      warnings.push(...localWarnings);
     }
 
     return warnings;
@@ -296,6 +309,7 @@ export class DeploymentReconciler {
     lockFile: LockFile,
   ): Map<DeploymentTargetId, Map<string, string>> {
     const maps = new Map<DeploymentTargetId, Map<string, string>>();
+    const leafById = new Map(lockFile.leafInventory.map((leaf) => [leaf.id, leaf]));
     const targets = new Set<DeploymentTargetId>(
       Object.values(manifest.bindings).flatMap((binding) => binding.enabledTargets),
     );
@@ -314,7 +328,7 @@ export class DeploymentReconciler {
               ? sourceLock.leafIds
               : binding.selectedLeafIds;
             return leafIds
-              .map((leafId) => lockFile.leafInventory.find((leaf) => leaf.id === leafId))
+              .map((leafId) => leafById.get(leafId))
               .filter((leaf): leaf is LockFile["leafInventory"][number] => Boolean(leaf))
               .map((leaf) => ({
                 leafId: leaf.id,

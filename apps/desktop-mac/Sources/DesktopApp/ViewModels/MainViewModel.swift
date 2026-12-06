@@ -1,6 +1,33 @@
 import Foundation
 import Observation
 
+private actor EnrichmentPrefetchLimiter {
+    private var availablePermits: Int
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+
+    init(maxConcurrent: Int) {
+        availablePermits = max(1, maxConcurrent)
+    }
+
+    func acquire() async {
+        if availablePermits > 0 {
+            availablePermits -= 1
+            return
+        }
+        await withCheckedContinuation { continuation in
+            waiters.append(continuation)
+        }
+    }
+
+    func release() {
+        if waiters.isEmpty {
+            availablePermits += 1
+        } else {
+            waiters.removeFirst().resume()
+        }
+    }
+}
+
 @MainActor
 @Observable
 final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
@@ -72,6 +99,8 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
     private var detectedTargets: Set<String> = []
     private var detailProjectionBySource: [ScopedSourceKey: DetailProjection] = [:]
     private var detailEnrichmentPayloadBySourceId: [String: [String: Any]] = [:]
+    @ObservationIgnored private var parsedSourceSnapshotBySourceId: [String: SourceSnapshotData] = [:]
+    @ObservationIgnored private let enrichmentPrefetchLimiter = EnrichmentPrefetchLimiter(maxConcurrent: 2)
     @ObservationIgnored private var detailEnrichmentTasksBySourceId: [String: Task<Void, Never>] = [:]
     @ObservationIgnored private var detailEnrichmentTokensBySourceId: [String: UInt64] = [:]
     @ObservationIgnored private var detailEnrichmentTokenSeed: UInt64 = 0
@@ -361,6 +390,7 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
         sourceManagement.invalidateInspectState(for: sourceId)
         invalidateDetailEnrichmentRequest(sourceId: sourceId)
         detailEnrichmentPayloadBySourceId.removeValue(forKey: sourceId)
+        parsedSourceSnapshotBySourceId.removeValue(forKey: sourceId)
         detailEnrichmentTokensBySourceId.removeValue(forKey: sourceId)
         refreshedDetailEnrichmentSourceIds.remove(sourceId)
         detailLogic.invalidatePreparedDetailContent(for: sourceId)
@@ -624,10 +654,37 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
 
     func groupCards(matching rawQuery: String) -> [GroupCardModel] {
         let normalizedQuery = rawQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-        let queryKey = normalizedQuery.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
-        return sourceRows(matching: rawQuery).compactMap { row -> GroupCardModel? in
-            guard let summary = sourceManagement.summary(for: row.id), let draft = draft(for: row.id) else { return nil }
+        let queryKey = normalizedQuery.isEmpty
+            ? ""
+            : normalizedQuery.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
+        let rows = sourceRows(matching: rawQuery)
+        guard !rows.isEmpty else { return [] }
 
+        let scope = currentProjectScope()
+        let customAgents = routeState?.settings.customAgents ?? []
+        let resolvedVisibleTargetIds = visibleTargetIds()
+        let visibleTargetTemplates: [(id: String, label: String, shortLabel: String)] = resolvedVisibleTargetIds.map { targetId in
+            (
+                id: targetId,
+                label: AgentDisplayCatalog.label(for: targetId, customAgents: customAgents),
+                shortLabel: AgentDisplayCatalog.shortLabel(for: targetId, customAgents: customAgents)
+            )
+        }
+        let pinnedSet = Set(pinnedSourceIds)
+        let recentlyUpdatedSet = sourceManagement.recentlyUpdatedSourceIds(scope: scope)
+        let needsSourceTitles = rows.contains {
+            $0.kind.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "collection"
+        }
+        let sourceTitlesById: [String: String] = needsSourceTitles
+            ? Dictionary(uniqueKeysWithValues: sourceManagement.summaries().map { ($0.sourceId, $0.sourceDisplayName) })
+            : [:]
+
+        return rows.compactMap { row -> GroupCardModel? in
+            guard let summary = sourceManagement.summary(for: row.id),
+                  let configState = groupConfiguration.state(for: row.id, scope: scope) else {
+                return nil
+            }
+            let draft = configState.configuration
             let enabledLeafIds = Set(draft.selectedLeafIds)
             let enabledTargets = Set(draft.enabledTargets)
             let isExternal = summary.ownership == "external"
@@ -638,34 +695,48 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
             let lockPayload = summaryPayload["lock"] as? [String: Any] ?? [:]
             let leafPayloads = payload["leafs"] as? [[String: Any]] ?? []
             let groupPath = cachedGroupPath ?? preferredGroupPath(lockPayload: lockPayload, leafPayloads: leafPayloads)
-            let sourceTitlesById = Dictionary(uniqueKeysWithValues: sourceManagement.summaries().map { ($0.sourceId, $0.sourceDisplayName) })
             let showsSkillSourceTitles = row.kind.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "collection"
+
+            let allLeafIds = summary.leafs.map(\.id)
+            let skillSelection = getParentSelectionState(
+                TreeSelectionState(allLeafIds: allLeafIds, selectedLeafIds: draft.selectedLeafIds)
+            )
+            let targetSelection: SelectionState
+            if isExternal || resolvedVisibleTargetIds.isEmpty {
+                targetSelection = .empty
+            } else {
+                let selectedVisibleTargets = resolvedVisibleTargetIds.filter { enabledTargets.contains($0) }
+                targetSelection = selectionState(allIds: resolvedVisibleTargetIds, selectedIds: selectedVisibleTargets)
+            }
 
             return GroupCardModel(
                 id: row.id,
                 title: row.displayName,
-                showsRecentlyUpdatedIndicator: recentlyUpdatedSourceIds.contains(row.id),
+                showsRecentlyUpdatedIndicator: recentlyUpdatedSet.contains(row.id),
                 originalDisplayName: summary.sourceOriginalDisplayName,
                 byline: metadata.byline,
                 headerMetaLine: isExternal ? "Externally managed · target projection unavailable" : nil,
                 groupPath: groupPath,
                 sourceKind: row.kind,
                 sourceLocator: row.locator,
-                isPinned: pinnedSourceIds.contains(row.id),
+                isPinned: pinnedSet.contains(row.id),
                 health: row.status,
                 warningCount: row.warningCount,
                 errorCount: row.errorCount,
-                skillSelection: skillSelectionState(sourceId: row.id),
-                targetSelection: isExternal ? .empty : targetSelectionState(sourceId: row.id),
+                skillSelection: skillSelection,
+                targetSelection: targetSelection,
                 stats: metadata.stats,
                 skillsLoading: false,
                 targetsLoading: false,
                 skills: sortedGroupCardSkills(summary.leafs.map { leaf in
-                    let nameKey = leaf.name.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
-                    let linkNameKey = leaf.linkName.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
-                    let matchesQuery = !queryKey.isEmpty && (
-                        nameKey.contains(queryKey) || linkNameKey.contains(queryKey)
-                    )
+                    let matchesQuery: Bool
+                    if queryKey.isEmpty {
+                        matchesQuery = false
+                    } else {
+                        let nameKey = leaf.name.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
+                        let linkNameKey = leaf.linkName.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
+                        matchesQuery = nameKey.contains(queryKey) || linkNameKey.contains(queryKey)
+                    }
                     return GroupCardSkill(
                         id: leaf.id,
                         label: leaf.name,
@@ -679,15 +750,15 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
                         highlightQuery: matchesQuery ? normalizedQuery : nil
                     )
                 }),
-                targets: isExternal ? [] : visibleTargetIds().map { targetId in
+                targets: isExternal ? [] : visibleTargetTemplates.map { target in
                     GroupCardTarget(
-                        id: targetId,
-                        label: AgentDisplayCatalog.label(for: targetId, customAgents: routeState?.settings.customAgents ?? []),
-                        shortLabel: AgentDisplayCatalog.shortLabel(for: targetId, customAgents: routeState?.settings.customAgents ?? []),
-                        isEnabled: enabledTargets.contains(targetId)
+                        id: target.id,
+                        label: target.label,
+                        shortLabel: target.shortLabel,
+                        isEnabled: enabledTargets.contains(target.id)
                     )
                 },
-                saveState: saveState(for: row.id)
+                saveState: SaveState(groupConfigurationPhase: configState.phase, detail: configState.detail)
             )
         }
     }
@@ -1170,8 +1241,6 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
         guard let state = groupConfiguration.state(for: sourceId, scope: scope) else { return }
         if let response = state.failureResponse {
             showBridgeCommandFailure(response)
-        } else if state.phase == .saved {
-            showToast(style: .neutral, text: .plain("Configuration saved"))
         }
     }
 
@@ -1775,14 +1844,25 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
         )
     }
 
+    @ObservationIgnored private static let iso8601DateFormatter = ISO8601DateFormatter()
+    @ObservationIgnored private static var relativeDateFormattersByLocaleId: [String: RelativeDateTimeFormatter] = [:]
+
     func relativeUpdateLabel(_ updatedAt: String) -> String {
-        guard let date = ISO8601DateFormatter().date(from: updatedAt) else {
+        guard let date = Self.iso8601DateFormatter.date(from: updatedAt) else {
             return localized("detail.updated.unavailable")
         }
 
-        let formatter = RelativeDateTimeFormatter()
-        formatter.locale = Self.presentationLocale
-        formatter.unitsStyle = .full
+        let locale = Self.presentationLocale
+        let formatter: RelativeDateTimeFormatter
+        if let cached = Self.relativeDateFormattersByLocaleId[locale.identifier] {
+            formatter = cached
+        } else {
+            let created = RelativeDateTimeFormatter()
+            created.locale = locale
+            created.unitsStyle = .full
+            Self.relativeDateFormattersByLocaleId[locale.identifier] = created
+            formatter = created
+        }
 
         let referenceDate = Self.currentDateProvider()
         let effectiveDate = date > referenceDate ? referenceDate : date
@@ -1993,6 +2073,7 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
             )
             if !mergedPayload.isEmpty {
                 detailEnrichmentPayloadBySourceId[sourceId] = mergedPayload
+                updateParsedSourceSnapshotCache(for: sourceId, payload: mergedPayload)
             }
         }
     }
@@ -2096,9 +2177,14 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
     private func uniqueSorted(_ values: [String]) -> [String] { Array(Set(values)).sorted() }
 
     private func sortedSourceRows(_ rows: [SourceRow]) -> [SourceRow] {
-        rows.sorted { lhs, rhs in
-            let leftRank = pinnedSourceIds.firstIndex(of: lhs.id) ?? Int.max
-            let rightRank = pinnedSourceIds.firstIndex(of: rhs.id) ?? Int.max
+        var pinRanks: [String: Int] = [:]
+        pinRanks.reserveCapacity(pinnedSourceIds.count)
+        for (index, id) in pinnedSourceIds.enumerated() where pinRanks[id] == nil {
+            pinRanks[id] = index
+        }
+        return rows.sorted { lhs, rhs in
+            let leftRank = pinRanks[lhs.id] ?? Int.max
+            let rightRank = pinRanks[rhs.id] ?? Int.max
             if leftRank != rightRank { return leftRank < rightRank }
             return lhs.displayName.localizedCaseInsensitiveCompare(rhs.displayName) == .orderedAscending
         }
@@ -2193,13 +2279,26 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
         let token = detailEnrichmentTokenSeed
         detailEnrichmentTokensBySourceId[sourceId] = token
 
+        let useLimiter = !force && projectionKey == nil
         let task = Task { @MainActor [weak self] in
             guard let self else { return }
+            if useLimiter {
+                await self.enrichmentPrefetchLimiter.acquire()
+            }
             defer {
+                if useLimiter {
+                    let limiter = self.enrichmentPrefetchLimiter
+                    Task { await limiter.release() }
+                }
                 if self.detailEnrichmentTokensBySourceId[sourceId] == token {
                     self.detailEnrichmentTasksBySourceId.removeValue(forKey: sourceId)
                     self.detailEnrichmentTokensBySourceId.removeValue(forKey: sourceId)
                 }
+            }
+            guard !Task.isCancelled,
+                  self.detailEnrichmentTokensBySourceId[sourceId] == token,
+                  self.isEnrichmentIdentityCurrent(sourceId: sourceId, projectionKey: projectionKey) else {
+                return
             }
             do {
                 let response = try await self.detailEnrichmentQuery.inspectEnrichment(sourceId: sourceId)
@@ -2210,13 +2309,17 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
                 }
                 if let payload = response.data?.value as? [String: Any] {
                     let normalizedPayload = self.metadataOnlyEnrichmentPayload(payload)
-                    self.detailEnrichmentPayloadBySourceId[sourceId] = DetailPayloadOverlay.merge(
+                    let mergedPayload = DetailPayloadOverlay.merge(
                         self.detailEnrichmentPayloadBySourceId[sourceId] ?? [:],
                         with: normalizedPayload
                     )
+                    self.detailEnrichmentPayloadBySourceId[sourceId] = mergedPayload
+                    self.updateParsedSourceSnapshotCache(for: sourceId, payload: mergedPayload)
                 }
                 self.refreshedDetailEnrichmentSourceIds.insert(sourceId)
-                self.stateManager.setLatestWarnings(response.warnings)
+                if !response.warnings.isEmpty || !self.stateManager.latestWarnings.isEmpty {
+                    self.stateManager.setLatestWarnings(response.warnings)
+                }
                 self.scheduleActiveDetailWarmupIfNeeded(sourceId: sourceId)
             } catch {
                 guard !Task.isCancelled,
@@ -2310,24 +2413,36 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
         return normalizedKind
     }
 
+    nonisolated private static let authorHandleRegexes: [NSRegularExpression] = [
+        #"github\.com/([^/\s]+)/"#,
+        #"git@github\.com:([^/\s]+)/"#,
+        #"clawhub/([^/\s]+)/"#,
+    ].compactMap { try? NSRegularExpression(pattern: $0) }
+
     nonisolated private static func authorHandle(from locator: String) -> String? {
         let trimmed = locator.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
-        let patterns = [#"github\.com/([^/\s]+)/"#, #"git@github\.com:([^/\s]+)/"#, #"clawhub/([^/\s]+)/"#]
-        for pattern in patterns {
-            if let regex = try? NSRegularExpression(pattern: pattern) {
-                let nsRange = NSRange(trimmed.startIndex..<trimmed.endIndex, in: trimmed)
-                if let match = regex.firstMatch(in: trimmed, range: nsRange), match.numberOfRanges > 1, let range = Range(match.range(at: 1), in: trimmed) {
-                    return "@\(trimmed[range])"
-                }
+        let nsRange = NSRange(trimmed.startIndex..<trimmed.endIndex, in: trimmed)
+        for regex in authorHandleRegexes {
+            if let match = regex.firstMatch(in: trimmed, range: nsRange), match.numberOfRanges > 1, let range = Range(match.range(at: 1), in: trimmed) {
+                return "@\(trimmed[range])"
             }
         }
         return nil
     }
 
+    private func updateParsedSourceSnapshotCache(for sourceId: String, payload: [String: Any]) {
+        if let snapshot = BridgePayloadDecoder.sourceSnapshot(from: payload["sourceSnapshot"] as? [String: Any]) {
+            parsedSourceSnapshotBySourceId[sourceId] = snapshot
+        } else {
+            parsedSourceSnapshotBySourceId.removeValue(forKey: sourceId)
+        }
+    }
+
     func groupCardMetadata(sourceId: String, summary: SourceManagement.WorkflowSummary, row: SourceRow) -> (byline: String?, stats: GroupCardStats) {
         let payload = detailEnrichmentPayloadBySourceId[sourceId] ?? [:]
-        let sourceSnapshot = BridgePayloadDecoder.sourceSnapshot(from: payload["sourceSnapshot"] as? [String: Any])
+        let sourceSnapshot = parsedSourceSnapshotBySourceId[sourceId]
+            ?? BridgePayloadDecoder.sourceSnapshot(from: payload["sourceSnapshot"] as? [String: Any])
         let sourceMetadata = (payload["sourceMetadata"] as? [String: Any])?["data"] as? [String: Any]
         let cachedGroupPath = (payload["groupPath"] as? String)?.nonEmpty
         let summaryPayload = payload["summary"] as? [String: Any] ?? [:]

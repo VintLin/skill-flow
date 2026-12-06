@@ -116,6 +116,7 @@ final class SourceManagement {
     private weak var delegate: SourceManagementDelegate?
 
     private var allSummaries: [WorkflowSummary] = []
+    @ObservationIgnored private var summariesById: [String: WorkflowSummary] = [:]
     private var detectedTargets: Set<String> = []
     private var recentlyUpdatedSourceKeys: Set<ScopedSourceKey> = []
     private var renamedSourceDisplayNameOverridesBySourceId: [String: String] = [:]
@@ -157,7 +158,8 @@ final class SourceManagement {
         guard let sourceId = resolveSourceId(sourceId) else {
             return nil
         }
-        return allSummaries.first(where: { $0.sourceId == sourceId })
+        _ = allSummaries.count
+        return summariesById[sourceId]
     }
 
     func summaries() -> [WorkflowSummary] {
@@ -303,6 +305,7 @@ final class SourceManagement {
         let renamed = existing.renamed(displayName: displayName, originalDisplayName: originalDisplayName)
         if let index = allSummaries.firstIndex(where: { $0.sourceId == sourceId }) {
             allSummaries[index] = renamed
+            summariesById[sourceId] = renamed
         }
     }
 
@@ -466,6 +469,7 @@ final class SourceManagement {
 
     private func applySummaries(_ summaries: [WorkflowSummary]) {
         pruneStateMaps(allowedSourceIds: Set(summaries.map(\.sourceId)))
+        summariesById = Dictionary(summaries.map { ($0.sourceId, $0) }, uniquingKeysWith: { first, _ in first })
         allSummaries = summaries
         delegate?.applyGroupConfigurationSummaries(summaries)
         delegate?.updateSourceIds(summaries.map(\.sourceId))

@@ -713,10 +713,12 @@ export class SkillFlowApp {
         runtimeView.manifest.sources.some((source) => source.id === sourceId),
       ),
     });
-    await this.stateStore.writeState({
-      ...runtimeView.state,
-      preferences: nextPreferences,
-    });
+    if (JSON.stringify(nextPreferences) !== JSON.stringify(runtimeView.preferences)) {
+      await this.stateStore.writeState({
+        ...runtimeView.state,
+        preferences: nextPreferences,
+      });
+    }
     return nextPreferences;
   }
 
@@ -1726,6 +1728,7 @@ export class SkillFlowApp {
   private async inspectSourceImpl(
     sourceId: string,
     scope: ProjectScope,
+    providedView?: RuntimeAuthoritySnapshot,
   ): Promise<
     Result<{
       summary: WorkflowSummary;
@@ -1735,7 +1738,7 @@ export class SkillFlowApp {
       deployments: DeploymentSummaryRecord[];
     }>
   > {
-    const runtimeView = await this.readRuntimeAuthorityView();
+    const runtimeView = providedView ?? await this.readRuntimeAuthorityView();
     const { manifest, lockFile, preferences, collections } = runtimeView;
     const source = manifest.sources.find((item) => item.id === sourceId);
     if (!source) {
@@ -3546,29 +3549,16 @@ export class SkillFlowApp {
     draft: DraftBinding,
     scope: ProjectScope,
   ): Promise<AuditedMutationResult<ApplyDraftResult>> {
-    if (scope.kind === "global") {
-      const beforeView = await this.readRuntimeAuthorityView();
-      const before = await this.captureSourceAuditSnapshot(beforeView.manifest, beforeView.lockFile, sourceId);
-      const result = await this.applyDraftImpl(sourceId, draft, scope);
-      const afterView = await this.readRuntimeAuthorityView();
-      const after = await this.captureSourceAuditSnapshot(afterView.manifest, afterView.lockFile, sourceId);
-
-      return {
-        result,
-        auditDetails: {
-          stateTransition: {
-            before,
-            after,
-          },
-          actionSummary: this.summarizeDeploymentActions(result.ok ? result.data.actions : []),
-        },
-      };
-    }
-
     const beforeView = await this.readRuntimeAuthorityView();
     const before = await this.captureSourceAuditSnapshot(beforeView.manifest, beforeView.lockFile, sourceId);
-    const result = await this.applyDraftImpl(sourceId, draft, scope);
-    const afterView = await this.readRuntimeAuthorityView();
+    let writtenSnapshot: RuntimeAuthoritySnapshot | undefined;
+    const result = await this.applyDraftImpl(sourceId, draft, scope, undefined, {
+      initialView: beforeView,
+      onWrittenSnapshot: (snapshot) => {
+        writtenSnapshot = snapshot;
+      },
+    });
+    const afterView = writtenSnapshot ?? await this.readRuntimeAuthorityView();
     const after = await this.captureSourceAuditSnapshot(afterView.manifest, afterView.lockFile, sourceId);
 
     return {
@@ -3588,9 +3578,13 @@ export class SkillFlowApp {
     draft: DraftBinding,
     scope: ProjectScope,
     transaction?: OperationRecoveryTransaction,
+    perfHooks?: {
+      initialView?: RuntimeAuthoritySnapshot;
+      onWrittenSnapshot?: (snapshot: RuntimeAuthoritySnapshot) => void;
+    },
   ): Promise<Result<ApplyDraftResult>> {
     if (scope.kind === "project") {
-      const runtimeView = await this.readRuntimeAuthorityView();
+      const runtimeView = perfHooks?.initialView ?? await this.readRuntimeAuthorityView();
       const { state, manifest: authorityManifest, lockFile: authorityLockFile, preferences } = runtimeView;
       const manifest = this.cloneAuthorityManifest(state.manifest);
       const lockFile = this.cloneLockFile(state.lockFile);
@@ -3729,12 +3723,21 @@ export class SkillFlowApp {
             })),
           ],
         };
-        await this.stateStore.writeState({
+        const nextState = {
           ...state,
           lockFile: nextLockFile,
           preferences: nextPreferences,
-        });
-        const freshState = await this.buildApplyDraftFreshState(sourceId, scope);
+        };
+        await this.stateStore.writeState(nextState);
+        const afterSnapshot: RuntimeAuthoritySnapshot = {
+          manifest: nextState.manifest,
+          lockFile: nextState.lockFile,
+          preferences: nextState.preferences,
+          collections: nextState.collections,
+          state: nextState,
+        };
+        perfHooks?.onWrittenSnapshot?.(afterSnapshot);
+        const freshState = await this.buildApplyDraftFreshState(sourceId, scope, afterSnapshot);
         return ok(
           {
             actions: scopedApply.data.actions,
@@ -3746,7 +3749,7 @@ export class SkillFlowApp {
         );
       }
 
-      await this.stateStore.writeState({
+      const nextState = {
         ...state,
         lockFile: {
           ...lockFile,
@@ -3755,8 +3758,17 @@ export class SkillFlowApp {
           ),
         },
         preferences: nextPreferences,
-      });
-      const freshState = await this.buildApplyDraftFreshState(sourceId, scope);
+      };
+      await this.stateStore.writeState(nextState);
+      const afterSnapshot: RuntimeAuthoritySnapshot = {
+        manifest: nextState.manifest,
+        lockFile: nextState.lockFile,
+        preferences: nextState.preferences,
+        collections: nextState.collections,
+        state: nextState,
+      };
+      perfHooks?.onWrittenSnapshot?.(afterSnapshot);
+      const freshState = await this.buildApplyDraftFreshState(sourceId, scope, afterSnapshot);
       return ok(
         {
           actions: [],
@@ -3768,7 +3780,7 @@ export class SkillFlowApp {
       );
     }
 
-    const state = await this.stateStore.readState();
+    const state = perfHooks?.initialView?.state ?? await this.stateStore.readState();
     const manifest = this.cloneAuthorityManifest(state.manifest);
     const lockFile = this.cloneLockFile(state.lockFile);
     const projectProjections = lockFile.projections.filter((projection) => projection.projectId);
@@ -3787,7 +3799,7 @@ export class SkillFlowApp {
       {
         // The planner still derives projected names from the full manifest, but a
         // protected import transaction may only mutate its own group.
-        ...(transaction ? { transaction } : {}),
+        ...(transaction ? { transaction } : { previousManifest: state.manifest }),
       },
     );
     if (!reconciled.ok) {
@@ -3820,16 +3832,25 @@ export class SkillFlowApp {
       }),
     );
 
-    await this.stateStore.writeState({
+    const nextState = {
       ...state,
       manifest: prepared.data.manifest,
       lockFile: {
         ...lockFile,
         projections: [...lockFile.projections, ...projectProjections],
       },
-    });
+    };
+    await this.stateStore.writeState(nextState);
+    const afterSnapshot: RuntimeAuthoritySnapshot = {
+      manifest: nextState.manifest,
+      lockFile: nextState.lockFile,
+      preferences: nextState.preferences,
+      collections: nextState.collections,
+      state: nextState,
+    };
+    perfHooks?.onWrittenSnapshot?.(afterSnapshot);
 
-    const freshState = await this.buildApplyDraftFreshState(sourceId, scope);
+    const freshState = await this.buildApplyDraftFreshState(sourceId, scope, afterSnapshot);
     return ok(
       {
         actions: reconciled.data.actions,
@@ -3848,8 +3869,9 @@ export class SkillFlowApp {
   private async buildApplyDraftFreshState(
     sourceId: string,
     scope: ProjectScope,
+    providedView?: RuntimeAuthoritySnapshot,
   ): Promise<Pick<ApplyDraftResult, "summary" | "inspect">> {
-    const inspected = await this.inspectSourceImpl(sourceId, scope);
+    const inspected = await this.inspectSourceImpl(sourceId, scope, providedView);
     if (!inspected.ok) {
       return {};
     }
@@ -5654,13 +5676,21 @@ export class SkillFlowApp {
     preferences: Pick<PreferencesFile, "customTargets" | "agentDisplayOrder">,
     options: {
       transaction?: OperationRecoveryTransaction;
+      previousManifest?: ManifestFile;
     } = {},
   ): Promise<Result<{ actions: DeploymentAction[] }>> {
     const sourceIds = options.transaction
       ? [primarySourceId]
-      : manifest.sources
-        .map((source) => source.id)
-        .filter((sourceId) => sourceId === primarySourceId || this.hasActiveTargets(manifest, sourceId));
+      : options.previousManifest
+        ? this.selectAffectedReconcileSourceIds(
+          options.previousManifest,
+          manifest,
+          lockFile,
+          primarySourceId,
+        )
+        : manifest.sources
+          .map((source) => source.id)
+          .filter((sourceId) => sourceId === primarySourceId || this.hasActiveTargets(manifest, sourceId));
 
     const adapters = this.createAdaptersForPreferences(preferences);
     const planned = await this.deploymentReconciler.plan({
@@ -5680,6 +5710,62 @@ export class SkillFlowApp {
       return fail(applied.errors, [...planned.warnings, ...applied.warnings]);
     }
     return ok({ actions: planned.data.actions }, [...planned.warnings, ...applied.warnings]);
+  }
+
+  private selectAffectedReconcileSourceIds(
+    previousManifest: ManifestFile,
+    nextManifest: ManifestFile,
+    lockFile: LockFile,
+    primarySourceId: string,
+  ): string[] {
+    const affected = new Set<string>([primarySourceId]);
+    const leafById = new Map(lockFile.leafInventory.map((leaf) => [leaf.id, leaf]));
+    const primaryLeafIds = lockFile.sources[primarySourceId]?.leafIds ?? [];
+    const primaryLinkNames = new Set(
+      primaryLeafIds
+        .map((leafId) => leafById.get(leafId)?.linkName)
+        .filter((name): name is string => Boolean(name)),
+    );
+
+    const previousMaps = this.deploymentReconciler.projectedLinkNameMaps(previousManifest, lockFile);
+    const nextMaps = this.deploymentReconciler.projectedLinkNameMaps(nextManifest, lockFile);
+    const allTargets = new Set<DeploymentTargetId>([...previousMaps.keys(), ...nextMaps.keys()]);
+
+    for (const target of allTargets) {
+      const prevMap = previousMaps.get(target);
+      const nextMap = nextMaps.get(target);
+      const leafIds = new Set<string>([
+        ...(prevMap ? prevMap.keys() : []),
+        ...(nextMap ? nextMap.keys() : []),
+      ]);
+      for (const leafId of leafIds) {
+        if (prevMap?.get(leafId) !== nextMap?.get(leafId)) {
+          const ownerSourceId = leafById.get(leafId)?.sourceId;
+          if (ownerSourceId) {
+            affected.add(ownerSourceId);
+          }
+        }
+      }
+    }
+
+    if (primaryLinkNames.size > 0) {
+      for (const source of nextManifest.sources) {
+        if (affected.has(source.id) || !this.hasActiveTargets(nextManifest, source.id)) {
+          continue;
+        }
+        const sourceLeafIds = lockFile.sources[source.id]?.leafIds ?? [];
+        if (sourceLeafIds.some((leafId) => {
+          const linkName = leafById.get(leafId)?.linkName;
+          return linkName ? primaryLinkNames.has(linkName) : false;
+        })) {
+          affected.add(source.id);
+        }
+      }
+    }
+
+    return nextManifest.sources
+      .map((source) => source.id)
+      .filter((sourceId) => affected.has(sourceId) && (sourceId === primarySourceId || this.hasActiveTargets(nextManifest, sourceId)));
   }
 
   private getEnabledTargetsForSource(

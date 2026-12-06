@@ -6,6 +6,7 @@ private final class DesktopTagCollectionSnapshot {
 
 private final class DesktopFileMigrationState {
     var blocked = false
+    var verified = false
 }
 
 private struct DesktopWorkspaceFile: Codable {
@@ -171,12 +172,12 @@ struct DesktopWorkspaceMemoryStore {
     func saveTagCollection(_ tagCollection: GroupTagCollection) {
         ensureMigratedFromLegacyDomains()
         if stateRootURL != nil {
-            updateDesktopFile { file in
+            let written = updateDesktopFile { file in
                 var next = file
                 next.groupTags = mergeTagCollection(tagCollection, onto: file.groupTags, baseline: tagCollectionSnapshot.value)
                 return next
             }
-            tagCollectionSnapshot.value = readDesktopFile()?.groupTags
+            tagCollectionSnapshot.value = written?.groupTags
             return
         }
 
@@ -193,13 +194,18 @@ struct DesktopWorkspaceMemoryStore {
             ensureSuiteMigratedFromLegacyDomains()
             return
         }
-        guard !fileMigrationState.blocked else { return }
+        guard !fileMigrationState.blocked, !fileMigrationState.verified else { return }
         let fileURL = desktopFileURL(for: stateRootURL)
         guard !FileManager.default.fileExists(atPath: fileURL.path) else {
-            if readDesktopFile() == nil { fileMigrationState.blocked = true }
+            if readDesktopFile() == nil {
+                fileMigrationState.blocked = true
+            } else {
+                fileMigrationState.verified = true
+            }
             return
         }
         writeDesktopFile(migrateLegacyCandidates(legacyCandidates()))
+        fileMigrationState.verified = true
     }
 
     func suiteHasWorkspaceMemoryData() -> Bool {
@@ -233,15 +239,19 @@ struct DesktopWorkspaceMemoryStore {
         }
     }
 
-    private func updateDesktopFile(_ update: (DesktopWorkspaceFile) -> DesktopWorkspaceFile) {
-        guard let stateRootURL, !fileMigrationState.blocked else { return }
+    @discardableResult
+    private func updateDesktopFile(_ update: (DesktopWorkspaceFile) -> DesktopWorkspaceFile) -> DesktopWorkspaceFile? {
+        guard let stateRootURL, !fileMigrationState.blocked else { return nil }
         do {
-            try withDesktopFileLock(stateRootURL: stateRootURL) {
-                guard let current = readDesktopFile() else { return }
-                try encoder.encode(update(current)).write(to: desktopFileURL(for: stateRootURL), options: .atomic)
+            return try withDesktopFileLock(stateRootURL: stateRootURL) {
+                guard let current = readDesktopFile() else { return nil }
+                let updated = update(current)
+                try encoder.encode(updated).write(to: desktopFileURL(for: stateRootURL), options: .atomic)
+                return updated
             }
         } catch {
             assertionFailure("DesktopWorkspaceMemoryStore failed to update desktop.json: \(error)")
+            return nil
         }
     }
 

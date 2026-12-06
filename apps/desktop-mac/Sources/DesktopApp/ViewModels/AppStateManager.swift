@@ -159,10 +159,14 @@ final class AppStateManager {
     }
 
     func setHealthStatus(_ status: HealthStatus) {
+        guard healthStatus != status else { return }
         healthStatus = status
     }
 
     func setLatestWarnings(_ warnings: [BridgeIssue]) {
+        if warnings.isEmpty, latestWarnings.isEmpty {
+            return
+        }
         latestWarnings = warnings
         latestWarningPresentations = warnings.map { warning in
             let presentation = DesktopIssuePresentationCatalog.presentation(forInternalCode: warning.code)

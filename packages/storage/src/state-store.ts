@@ -379,22 +379,24 @@ async function writeAuthorityStateTransaction(
   }));
 
   try {
-    for (const file of files) {
-      await fs.writeFile(
-        file.stagedPath,
-        `${JSON.stringify(file.payload, null, 2)}\n`,
-        "utf8",
-      );
-    }
+    await Promise.all(
+      files.map((file) =>
+        fs.writeFile(
+          file.stagedPath,
+          `${JSON.stringify(file.payload, null, 2)}\n`,
+          "utf8",
+        ),
+      ),
+    );
   } catch (error) {
     await cleanupAuthorityTransactionFiles(files);
     throw error;
   }
 
   try {
-    for (const file of files) {
-      await fs.copyFile(file.targetPath, file.backupPath);
-    }
+    await Promise.all(
+      files.map((file) => fs.copyFile(file.targetPath, file.backupPath)),
+    );
   } catch (error) {
     await cleanupAuthorityTransactionFiles(files);
     throw error;

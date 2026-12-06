@@ -104,18 +104,20 @@ private struct DesktopMotionButtonStyledLabel<Label: View>: View {
         label
             .scaleEffect(scale)
             .overlay {
-                RoundedRectangle(cornerRadius: kind.cornerRadius)
-                    .fill(AppTheme.toolbarButtonBackground(for: theme))
-                    .opacity(overlayOpacity)
+                if overlayOpacity > 0 {
+                    RoundedRectangle(cornerRadius: kind.cornerRadius)
+                        .fill(AppTheme.toolbarButtonBackground(for: theme))
+                        .opacity(overlayOpacity)
+                }
             }
             .animation(.easeOut(duration: DesktopMotionTokens.hoverDuration), value: isHovered)
             .animation(.easeInOut(duration: DesktopMotionTokens.pressDuration), value: isPressed)
             .onHover { hovering in
                 guard isEnabled, !isActive else {
-                    isHovered = false
+                    if isHovered { isHovered = false }
                     return
                 }
-                isHovered = hovering
+                if isHovered != hovering { isHovered = hovering }
             }
     }
 }
@@ -253,18 +255,20 @@ private struct DesktopMotionChipStyledLabel<Label: View>: View {
         label
             .scaleEffect(scale)
             .overlay {
-                RoundedRectangle(cornerRadius: 8)
-                    .fill(AppTheme.toolbarButtonBackground(for: theme))
-                    .opacity(overlayOpacity)
+                if overlayOpacity > 0 {
+                    RoundedRectangle(cornerRadius: 8)
+                        .fill(AppTheme.toolbarButtonBackground(for: theme))
+                        .opacity(overlayOpacity)
+                }
             }
             .animation(.easeOut(duration: DesktopMotionTokens.hoverDuration), value: isHovered)
             .animation(.easeInOut(duration: DesktopMotionTokens.pressDuration), value: isPressed)
             .onHover { hovering in
                 guard isEnabled else {
-                    isHovered = false
+                    if isHovered { isHovered = false }
                     return
                 }
-                isHovered = hovering
+                if isHovered != hovering { isHovered = hovering }
             }
     }
 }

@@ -5,6 +5,8 @@ enum DesktopResourceLocator {
 
     private final class BundleMarker {}
 
+    private static let cachedRuntimeResourceBundle: Bundle? = resolveRuntimeResourceBundle()
+
     static func resourceDirectories(
         subdirectory: String? = nil,
         bundle: Bundle? = nil,
@@ -49,6 +51,10 @@ enum DesktopResourceLocator {
     }
 
     static func runtimeResourceBundle() -> Bundle? {
+        cachedRuntimeResourceBundle
+    }
+
+    private static func resolveRuntimeResourceBundle() -> Bundle? {
         let fileManager = FileManager.default
         let markerBundle = Bundle(for: BundleMarker.self)
         let candidates = [

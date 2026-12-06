@@ -393,13 +393,28 @@ final class HomeScreenContainer {
         return snapshot.tagRankByID[firstTag.id] ?? Int.max - 1
     }
 
+    private static var homeNameSortKeyCache: [String: String] = [:]
+
     private static func homeNameSortKey(_ title: String) -> String {
+        if let cached = homeNameSortKeyCache[title] {
+            return cached
+        }
         let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        let latin = trimmed.applyingTransform(.mandarinToLatin, reverse: false) ?? trimmed
-        let stripped = latin.applyingTransform(.stripCombiningMarks, reverse: false) ?? latin
-        return stripped.folding(
-            options: [.caseInsensitive, .diacriticInsensitive],
-            locale: Locale(identifier: "en_US_POSIX")
-        )
+        let key: String
+        if trimmed.utf8.allSatisfy({ $0 < 0x80 }) {
+            key = trimmed.lowercased()
+        } else {
+            let latin = trimmed.applyingTransform(.mandarinToLatin, reverse: false) ?? trimmed
+            let stripped = latin.applyingTransform(.stripCombiningMarks, reverse: false) ?? latin
+            key = stripped.folding(
+                options: [.caseInsensitive, .diacriticInsensitive],
+                locale: Locale(identifier: "en_US_POSIX")
+            )
+        }
+        if homeNameSortKeyCache.count >= 2048 {
+            homeNameSortKeyCache.removeAll(keepingCapacity: true)
+        }
+        homeNameSortKeyCache[title] = key
+        return key
     }
 }

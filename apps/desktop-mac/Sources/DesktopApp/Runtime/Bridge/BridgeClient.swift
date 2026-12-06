@@ -16,8 +16,11 @@ enum BridgeClientError: Error, LocalizedError {
     case missingDependency(RuntimeDependency)
 
     private var locale: Locale {
-        let rawValue = UserDefaults.standard.string(forKey: DesktopLanguage.storageKey) ?? DesktopLanguage.system.rawValue
-        return DesktopLanguage(storageValue: rawValue).locale
+        let rawValue = UserDefaults.standard.string(forKey: DesktopLanguage.storageKey)
+        if rawValue == nil, ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil {
+            return DesktopLanguage.en.locale
+        }
+        return DesktopLanguage(storageValue: rawValue ?? DesktopLanguage.system.rawValue).locale
     }
 
     var errorDescription: String? {
@@ -222,7 +225,41 @@ final class BridgeClient: @unchecked Sendable {
         }
     }
 
+    private final class EnvironmentResolutionCache: @unchecked Sendable {
+        struct Key: Equatable {
+            let helperOverride: String?
+            let nodeOverride: String?
+            let currentDirectoryPath: String
+        }
+
+        struct Resolved {
+            let helperURL: URL
+            let nodeExecutable: String
+            let bundledNodeBinDirectory: String?
+            let isNodeAvailable: Bool
+        }
+
+        private let lock = NSLock()
+        private var cachedKey: Key?
+        private var cachedResolved: Resolved?
+
+        func lookup(for key: Key) -> Resolved? {
+            lock.lock()
+            defer { lock.unlock() }
+            guard cachedKey == key else { return nil }
+            return cachedResolved
+        }
+
+        func store(_ resolved: Resolved, for key: Key) {
+            lock.lock()
+            cachedKey = key
+            cachedResolved = resolved
+            lock.unlock()
+        }
+    }
+
     private let mutationCoordinator = MutationCoordinator()
+    private let environmentCache = EnvironmentResolutionCache()
     private let commandTimeoutMilliseconds: UInt64
     private let importCommandTimeoutMilliseconds: UInt64
     private let updateSourceTimeoutMilliseconds: UInt64
@@ -566,17 +603,44 @@ final class BridgeClient: @unchecked Sendable {
         if activeHelper.shouldCancelBeforeLaunch(command) {
             throw BridgeClientError.commandFailed("Protected operation cancelled because Skill Flow is terminating.")
         }
-        let helperURL = try resolveHelperURL()
+        let env = ProcessInfo.processInfo.environment
+        let cacheKey = EnvironmentResolutionCache.Key(
+            helperOverride: env["SKILL_FLOW_DESKTOP_HELPER_OVERRIDE"],
+            nodeOverride: env["SKILL_FLOW_DESKTOP_NODE_OVERRIDE"],
+            currentDirectoryPath: FileManager.default.currentDirectoryPath
+        )
+        let helperURL: URL
+        let nodeExecutable: String
+        let bundledNodeBinDirectory: String?
+        if let cached = environmentCache.lookup(for: cacheKey),
+           cached.isNodeAvailable,
+           FileManager.default.fileExists(atPath: cached.helperURL.path) {
+            helperURL = cached.helperURL
+            nodeExecutable = cached.nodeExecutable
+            bundledNodeBinDirectory = cached.bundledNodeBinDirectory
+            try validateLocatorDependencies(payload: payload, bundledNodeBinDirectory: bundledNodeBinDirectory)
+        } else {
+            helperURL = try resolveHelperURL()
+            nodeExecutable = Self.resolveNodeExecutable()
+            bundledNodeBinDirectory = Self.resolveBundledNodeBinDirectory()
+            try validateEnvironment(
+                command: command,
+                payload: payload,
+                nodeExecutable: nodeExecutable,
+                bundledNodeBinDirectory: bundledNodeBinDirectory
+            )
+            environmentCache.store(
+                EnvironmentResolutionCache.Resolved(
+                    helperURL: helperURL,
+                    nodeExecutable: nodeExecutable,
+                    bundledNodeBinDirectory: bundledNodeBinDirectory,
+                    isNodeAvailable: true
+                ),
+                for: cacheKey
+            )
+        }
         let request = BridgeRequest(command: command, payload: payload)
         let requestData = try JSONEncoder().encode(request)
-        let nodeExecutable = Self.resolveNodeExecutable()
-        let bundledNodeBinDirectory = Self.resolveBundledNodeBinDirectory()
-        try validateEnvironment(
-            command: command,
-            payload: payload,
-            nodeExecutable: nodeExecutable,
-            bundledNodeBinDirectory: bundledNodeBinDirectory
-        )
 
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/bin/sh")
@@ -993,6 +1057,13 @@ final class BridgeClient: @unchecked Sendable {
             throw BridgeClientError.missingDependency(.node)
         }
 
+        try validateLocatorDependencies(payload: payload, bundledNodeBinDirectory: bundledNodeBinDirectory)
+    }
+
+    private func validateLocatorDependencies(
+        payload: [String: AnyCodable]?,
+        bundledNodeBinDirectory: String?
+    ) throws {
         guard let locator = locator(from: payload) else {
             return
         }

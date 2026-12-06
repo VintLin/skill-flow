@@ -391,7 +391,6 @@ struct MainView: View {
     let detailContainer: DetailScreenContainer
 
     @State private var updateButtonRotation: Double = 0
-    @State private var projectScopeRefreshButtonRotation: Double = 0
     @State private var projectToForget: String?
     @State private var searchFocusResetToken = 0
     @State private var isHomeSidebarVisible = true
@@ -575,15 +574,7 @@ struct MainView: View {
                     .zIndex(60)
                 }
 
-                if let toast = viewModel.toast {
-                    toastBanner(toast)
-                        .padding(.top, 16)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-                        .transition(.move(edge: .top).combined(with: .opacity))
-                        .onTapGesture {
-                            viewModel.dismissToast()
-                        }
-                }
+                MainToastOverlayView(viewModel: viewModel, theme: theme)
             }
         }
         .onChange(of: viewModel.pendingDetailRename) {
@@ -641,12 +632,6 @@ struct MainView: View {
             }
         }
         .background(WindowFirstResponderResetter(resetToken: searchFocusResetToken))
-        .task(id: viewModel.toast?.id) {
-            guard let toast = viewModel.toast, toast.style != .loading else { return }
-            let toastId = toast.id
-            try? await Task.sleep(for: .seconds(2))
-            viewModel.dismissToast(id: toastId)
-        }
         .onChange(of: viewModel.isUpdatingCurrentGroup) { _, isUpdating in
             if isUpdating {
                 withAnimation(.linear(duration: 0.9).repeatForever(autoreverses: false)) {
@@ -655,29 +640,6 @@ struct MainView: View {
             } else {
                 withAnimation(.easeInOut(duration: 0.28)) {
                     updateButtonRotation = 0
-                }
-            }
-        }
-        .onChange(of: viewModel.isRefreshing) { _, isRefreshing in
-            if isRefreshing {
-                withAnimation(.linear(duration: 0.9).repeatForever(autoreverses: false)) {
-                    projectScopeRefreshButtonRotation = 360
-                }
-            } else {
-                withAnimation(.easeInOut(duration: 0.28)) {
-                    projectScopeRefreshButtonRotation = 0
-                }
-            }
-        }
-        .task(id: isImportPage) {
-            guard isImportPage, localizedImportSearchPrompts.count > 1 else { return }
-            while !Task.isCancelled, isImportPage {
-                try? await Task.sleep(for: .seconds(2.2))
-                guard !Task.isCancelled, isImportPage else { break }
-                await MainActor.run {
-                    withAnimation(.easeInOut(duration: 0.28)) {
-                        importScreenState.placeholderIndex = (importScreenState.placeholderIndex + 1) % localizedImportSearchPrompts.count
-                    }
                 }
             }
         }
@@ -907,9 +869,14 @@ struct MainView: View {
                 .foregroundStyle(AppTheme.textMuted(for: theme))
             ZStack(alignment: .leading) {
                 if Self.shouldShowSearchPrompt(query: importScreenState.searchText, isFocused: focusedSearchField == .importPage) {
-                    importSearchPromptLabel(activeImportSearchPrompt)
-                        .font(.system(size: 12, weight: .regular, design: .monospaced))
-                        .allowsHitTesting(false)
+                    ImportSearchPromptRotatorView(
+                        importScreenState: importScreenState,
+                        locale: locale,
+                        accent: accent,
+                        theme: theme
+                    )
+                    .font(.system(size: 12, weight: .regular, design: .monospaced))
+                    .allowsHitTesting(false)
                 }
 
                 TextField("", text: $importScreenState.searchText)
@@ -1626,6 +1593,7 @@ struct MainView: View {
                                     homeContainer.setSelectedHomeTagFilterKey(item.id)
                                 }
                             )
+                            .equatable()
                         }
                     }
                     .task(id: groupCards.map(\.id).joined(separator: "|")) {
@@ -2128,7 +2096,9 @@ struct MainView: View {
             guard onMoveAgent != nil else {
                 return
             }
-            homeAgentDragFrames = frames
+            if homeAgentDragFrames != frames {
+                homeAgentDragFrames = frames
+            }
         }
     }
 
@@ -2332,34 +2302,14 @@ struct MainView: View {
     }
 
     private var homeProjectScopeRefreshButton: some View {
-        Button {
-            Task {
+        HomeProjectScopeRefreshButtonView(
+            viewModel: viewModel,
+            theme: theme,
+            accent: accent,
+            onRefresh: {
                 await homeContainer.refreshProjectScopes()
             }
-        } label: {
-            actionIcon(.update, size: 12)
-                .foregroundStyle(AppTheme.textPrimary(for: theme))
-                .rotationEffect(.degrees(projectScopeRefreshButtonRotation))
-                .frame(width: Self.homeProjectScopeRefreshButtonSize, height: Self.homeProjectScopeRefreshButtonSize)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .desktopMotionButton(kind: .icon, theme: theme, accent: accent, isEnabled: !viewModel.isRefreshing)
-        .disabled(viewModel.isRefreshing)
-        .opacity(viewModel.isRefreshing ? 0.62 : 1.0)
-        .background(
-            viewModel.isRefreshing
-                ? AppTheme.brand(for: accent, in: theme).opacity(theme == .dark ? 0.24 : 0.18)
-                : AppTheme.scopePillBackground(isSelected: false, for: theme)
         )
-        .clipShape(RoundedRectangle(cornerRadius: Self.homeProjectPillCornerRadius))
-        .overlay {
-            RoundedRectangle(cornerRadius: Self.homeProjectPillCornerRadius)
-                .stroke(
-                    viewModel.isRefreshing ? AppTheme.brand(for: accent, in: theme).opacity(0.35) : Color.clear,
-                    lineWidth: 0.5
-                )
-        }
     }
 
     private func homeProjectScopeRow(
@@ -2550,69 +2500,7 @@ struct MainView: View {
     }
 
     private func toastBanner(_ toast: ToastState) -> some View {
-        HStack(spacing: 10) {
-            if toast.style == .loading {
-                ProgressView()
-                    .controlSize(.small)
-            }
-            Text(toast.message)
-                .font(.system(size: 12, weight: .semibold))
-                .lineLimit(2)
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
-        .background(toastBackground(toast.style))
-        .clipShape(Capsule())
-        .overlay(
-            Capsule()
-                .stroke(toastBorder(toast.style), lineWidth: 1)
-        )
-        .foregroundStyle(toastForeground(toast.style))
-    }
-
-    private func toastBackground(_ style: ToastStyle) -> Color {
-        switch style {
-        case .loading:
-            return AppTheme.surface(for: theme)
-        case .success:
-            return theme == .dark
-                ? Color(red: 20.0 / 255.0, green: 83.0 / 255.0, blue: 45.0 / 255.0)
-                : Color(red: 220.0 / 255.0, green: 252.0 / 255.0, blue: 231.0 / 255.0)
-        case .neutral:
-            return AppTheme.surface(for: theme)
-        case .error:
-            return theme == .dark
-                ? Color(red: 127.0 / 255.0, green: 29.0 / 255.0, blue: 29.0 / 255.0)
-                : Color(red: 254.0 / 255.0, green: 242.0 / 255.0, blue: 242.0 / 255.0)
-        }
-    }
-
-    private func toastBorder(_ style: ToastStyle) -> Color {
-        switch style {
-        case .loading:
-            return AppTheme.border(for: theme).opacity(theme == .dark ? 0.55 : 0.45)
-        case .success:
-            return theme == .dark
-                ? Color(red: 74.0 / 255.0, green: 222.0 / 255.0, blue: 128.0 / 255.0).opacity(0.26)
-                : Color(red: 34.0 / 255.0, green: 197.0 / 255.0, blue: 94.0 / 255.0).opacity(0.18)
-        case .neutral:
-            return AppTheme.border(for: theme).opacity(theme == .dark ? 0.48 : 0.38)
-        case .error:
-            return theme == .dark
-                ? Color(red: 252.0 / 255.0, green: 165.0 / 255.0, blue: 165.0 / 255.0).opacity(0.24)
-                : Color(red: 239.0 / 255.0, green: 68.0 / 255.0, blue: 68.0 / 255.0).opacity(0.16)
-        }
-    }
-
-    private func toastForeground(_ style: ToastStyle) -> Color {
-        switch style {
-        case .success:
-            return theme == .dark
-                ? Color(red: 220.0 / 255.0, green: 252.0 / 255.0, blue: 231.0 / 255.0)
-                : Color(red: 22.0 / 255.0, green: 101.0 / 255.0, blue: 52.0 / 255.0)
-        case .loading, .neutral, .error:
-            return AppTheme.textPrimary(for: theme)
-        }
+        MainToastBannerView(toast: toast, theme: theme)
     }
 
     @ViewBuilder
@@ -2915,6 +2803,224 @@ extension MainView {
         return 304 * columns + spacing
     }
 
+}
+
+private struct MainToastOverlayView: View {
+    let viewModel: MainViewModel
+    let theme: DesktopThemeMode
+
+    var body: some View {
+        Group {
+            if let toast = viewModel.toast {
+                MainToastBannerView(toast: toast, theme: theme)
+                    .padding(.top, 16)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                    .transition(.move(edge: .top).combined(with: .opacity))
+                    .onTapGesture {
+                        viewModel.dismissToast()
+                    }
+            }
+        }
+        .task(id: viewModel.toast?.id) {
+            guard let toast = viewModel.toast, toast.style != .loading else { return }
+            let toastId = toast.id
+            try? await Task.sleep(for: .seconds(2))
+            viewModel.dismissToast(id: toastId)
+        }
+    }
+}
+
+private struct MainToastBannerView: View {
+    let toast: ToastState
+    let theme: DesktopThemeMode
+
+    var body: some View {
+        HStack(spacing: 10) {
+            if toast.style == .loading {
+                ProgressView()
+                    .controlSize(.small)
+            }
+            Text(toast.message)
+                .font(.system(size: 12, weight: .semibold))
+                .lineLimit(2)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .background(toastBackground(toast.style))
+        .clipShape(Capsule())
+        .overlay(
+            Capsule()
+                .stroke(toastBorder(toast.style), lineWidth: 1)
+        )
+        .foregroundStyle(toastForeground(toast.style))
+    }
+
+    private func toastBackground(_ style: ToastStyle) -> Color {
+        switch style {
+        case .loading:
+            return AppTheme.surface(for: theme)
+        case .success:
+            return theme == .dark
+                ? Color(red: 20.0 / 255.0, green: 83.0 / 255.0, blue: 45.0 / 255.0)
+                : Color(red: 220.0 / 255.0, green: 252.0 / 255.0, blue: 231.0 / 255.0)
+        case .neutral:
+            return AppTheme.surface(for: theme)
+        case .error:
+            return theme == .dark
+                ? Color(red: 127.0 / 255.0, green: 29.0 / 255.0, blue: 29.0 / 255.0)
+                : Color(red: 254.0 / 255.0, green: 242.0 / 255.0, blue: 242.0 / 255.0)
+        }
+    }
+
+    private func toastBorder(_ style: ToastStyle) -> Color {
+        switch style {
+        case .loading:
+            return AppTheme.border(for: theme).opacity(theme == .dark ? 0.55 : 0.45)
+        case .success:
+            return theme == .dark
+                ? Color(red: 74.0 / 255.0, green: 222.0 / 255.0, blue: 128.0 / 255.0).opacity(0.26)
+                : Color(red: 34.0 / 255.0, green: 197.0 / 255.0, blue: 94.0 / 255.0).opacity(0.18)
+        case .neutral:
+            return AppTheme.border(for: theme).opacity(theme == .dark ? 0.48 : 0.38)
+        case .error:
+            return theme == .dark
+                ? Color(red: 252.0 / 255.0, green: 165.0 / 255.0, blue: 165.0 / 255.0).opacity(0.24)
+                : Color(red: 239.0 / 255.0, green: 68.0 / 255.0, blue: 68.0 / 255.0).opacity(0.16)
+        }
+    }
+
+    private func toastForeground(_ style: ToastStyle) -> Color {
+        switch style {
+        case .success:
+            return theme == .dark
+                ? Color(red: 220.0 / 255.0, green: 252.0 / 255.0, blue: 231.0 / 255.0)
+                : Color(red: 22.0 / 255.0, green: 101.0 / 255.0, blue: 52.0 / 255.0)
+        case .loading, .neutral, .error:
+            return AppTheme.textPrimary(for: theme)
+        }
+    }
+}
+
+private struct HomeProjectScopeRefreshButtonView: View {
+    let viewModel: MainViewModel
+    let theme: DesktopThemeMode
+    let accent: DesktopAccentColor
+    let onRefresh: () async -> Void
+
+    @State private var rotation: Double = 0
+
+    var body: some View {
+        let isRefreshing = viewModel.isRefreshing
+        Button {
+            Task {
+                await onRefresh()
+            }
+        } label: {
+            Group {
+                if let image = ActionIcon.update.image(size: 12) {
+                    Image(nsImage: image)
+                        .renderingMode(.template)
+                        .resizable()
+                        .interpolation(.high)
+                        .scaledToFit()
+                        .frame(width: 12, height: 12)
+                } else {
+                    Color.clear.frame(width: 12, height: 12)
+                }
+            }
+            .foregroundStyle(AppTheme.textPrimary(for: theme))
+            .rotationEffect(.degrees(rotation))
+            .frame(width: MainView.homeProjectScopeRefreshButtonSize, height: MainView.homeProjectScopeRefreshButtonSize)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .desktopMotionButton(kind: .icon, theme: theme, accent: accent, isEnabled: !isRefreshing)
+        .disabled(isRefreshing)
+        .opacity(isRefreshing ? 0.62 : 1.0)
+        .background(
+            isRefreshing
+                ? AppTheme.brand(for: accent, in: theme).opacity(theme == .dark ? 0.24 : 0.18)
+                : AppTheme.scopePillBackground(isSelected: false, for: theme)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: MainView.homeProjectPillCornerRadius))
+        .overlay {
+            RoundedRectangle(cornerRadius: MainView.homeProjectPillCornerRadius)
+                .stroke(
+                    isRefreshing ? AppTheme.brand(for: accent, in: theme).opacity(0.35) : Color.clear,
+                    lineWidth: 0.5
+                )
+        }
+        .onChange(of: isRefreshing) { _, refreshing in
+            if refreshing {
+                withAnimation(.linear(duration: 0.9).repeatForever(autoreverses: false)) {
+                    rotation = 360
+                }
+            } else {
+                withAnimation(.easeInOut(duration: 0.28)) {
+                    rotation = 0
+                }
+            }
+        }
+    }
+}
+
+private struct ImportSearchPromptRotatorView: View {
+    let importScreenState: ImportScreenState
+    let locale: Locale
+    let accent: DesktopAccentColor
+    let theme: DesktopThemeMode
+
+    private var prompts: [MainView.ImportSearchPrompt] {
+        MainView.importSearchPrompts(locale: locale)
+    }
+
+    private var activePrompt: MainView.ImportSearchPrompt {
+        guard !prompts.isEmpty else {
+            return MainView.ImportSearchPrompt(leadingText: "", fixedText: "", trailingText: "")
+        }
+        return prompts[importScreenState.placeholderIndex % prompts.count]
+    }
+
+    var body: some View {
+        let prompt = activePrompt
+        HStack(spacing: 0) {
+            ZStack {
+                Text(prompt.leadingText)
+                    .id("leading-\(prompt.id)")
+                    .transition(.asymmetric(
+                        insertion: .move(edge: .bottom).combined(with: .opacity),
+                        removal: .move(edge: .top).combined(with: .opacity)
+                    ))
+            }
+            .foregroundStyle(AppTheme.importSearchPromptText(for: accent, in: theme))
+            .frame(width: MainView.importPromptLeadingWidth(for: locale), alignment: .center)
+            Text(prompt.fixedText)
+                .foregroundStyle(AppTheme.importSearchPromptFixedText(for: theme))
+            ZStack {
+                Text(prompt.trailingText)
+                    .id("trailing-\(prompt.id)")
+                    .transition(.asymmetric(
+                        insertion: .move(edge: .bottom).combined(with: .opacity),
+                        removal: .move(edge: .top).combined(with: .opacity)
+                    ))
+            }
+            .foregroundStyle(AppTheme.importSearchPromptText(for: accent, in: theme))
+            .frame(width: MainView.importPromptTrailingWidth(for: locale), alignment: .center)
+        }
+        .task(id: locale.identifier) {
+            let count = prompts.count
+            guard count > 1 else { return }
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(2.2))
+                guard !Task.isCancelled else { break }
+                await MainActor.run {
+                    withAnimation(.easeInOut(duration: 0.28)) {
+                        importScreenState.placeholderIndex = (importScreenState.placeholderIndex + 1) % count
+                    }
+                }
+            }
+        }
+    }
 }
 
 private struct LayoutMetrics {

@@ -3,11 +3,59 @@ import Foundation
 enum L10n {
     private static let table = "Localizable"
 
+    private final class Cache: @unchecked Sendable {
+        private let lock = NSLock()
+        private var bundlesByIdentifier: [String: Bundle?] = [:]
+        private var resolvedStrings: [String: String] = [:]
+
+        func bundle(for identifier: String, loader: () -> Bundle?) -> Bundle? {
+            lock.lock()
+            if let cached = bundlesByIdentifier[identifier] {
+                lock.unlock()
+                return cached
+            }
+            lock.unlock()
+
+            let loaded = loader()
+            lock.lock()
+            bundlesByIdentifier[identifier] = loaded
+            lock.unlock()
+            return loaded
+        }
+
+        func localizedString(cacheKey: String, loader: () -> String) -> String {
+            lock.lock()
+            if let cached = resolvedStrings[cacheKey] {
+                lock.unlock()
+                return cached
+            }
+            lock.unlock()
+
+            let resolved = loader()
+            lock.lock()
+            resolvedStrings[cacheKey] = resolved
+            lock.unlock()
+            return resolved
+        }
+    }
+
+    private static let cache = Cache()
+    private static let cachedResourceBundle: Bundle = DesktopResourceLocator.runtimeResourceBundle() ?? Bundle.main
+    private static let cachedFallbackBundle: Bundle = resolveBundle(forLocalizationIdentifier: DesktopLanguage.fallback.localeIdentifier) ?? cachedResourceBundle
+    private static let formatSpecifierRegex: NSRegularExpression? = try? NSRegularExpression(
+        pattern: #"%(?:(\d+)\$)?[-+#0 ]*(?:(\*(?:(\d+)\$)?)|\d+)?(?:\.(?:(\*(?:(\d+)\$)?)|\d+))?(?:hh|h|ll|l|q|t|z|j)?([@dDiIuUxXoOfFeEgGaAcCsSpn%])"#
+    )
+
     static func string(_ key: String, locale: Locale? = nil, arguments: [CVarArg] = []) -> String {
-        let localizedFormat = localizedBundle(for: locale).localizedString(forKey: key, value: key, table: table)
-        let format = localizedFormat == key
-            ? fallbackBundle.localizedString(forKey: key, value: key, table: table)
-            : localizedFormat
+        let supportedIdentifier = locale.flatMap { DesktopLanguage.supportedIdentifier(for: $0.identifier) }
+        let cacheKey = "\(supportedIdentifier ?? "_")\u{001F}\(key)"
+        let format = cache.localizedString(cacheKey: cacheKey) {
+            let localizedFormat = localizedBundle(forSupportedIdentifier: supportedIdentifier)
+                .localizedString(forKey: key, value: key, table: table)
+            return localizedFormat == key
+                ? fallbackBundle.localizedString(forKey: key, value: key, table: table)
+                : localizedFormat
+        }
         guard !arguments.isEmpty else {
             return format
         }
@@ -64,8 +112,7 @@ enum L10n {
     }
 
     static func parseFormatSpecifiers(in format: String) -> [FormatSpecifier] {
-        let pattern = #"%(?:(\d+)\$)?[-+#0 ]*(?:(\*(?:(\d+)\$)?)|\d+)?(?:\.(?:(\*(?:(\d+)\$)?)|\d+))?(?:hh|h|ll|l|q|t|z|j)?([@dDiIuUxXoOfFeEgGaAcCsSpn%])"#
-        guard let regex = try? NSRegularExpression(pattern: pattern) else { return [] }
+        guard let regex = formatSpecifierRegex else { return [] }
         let nsFormat = format as NSString
         let matches = regex.matches(in: format, range: NSRange(location: 0, length: nsFormat.length))
         var result: [FormatSpecifier] = []
@@ -185,22 +232,24 @@ enum L10n {
         }
     }
 
-    private static func localizedBundle(for locale: Locale?) -> Bundle {
-        guard
-            let locale,
-            let identifier = DesktopLanguage.supportedIdentifier(for: locale.identifier),
-            let bundle = bundle(forLocalizationIdentifier: identifier)
-        else {
+    private static func localizedBundle(forSupportedIdentifier identifier: String?) -> Bundle {
+        guard let identifier, let bundle = bundle(forLocalizationIdentifier: identifier) else {
             return resourceBundle
         }
         return bundle
     }
 
     private static var fallbackBundle: Bundle {
-        bundle(forLocalizationIdentifier: DesktopLanguage.fallback.localeIdentifier) ?? resourceBundle
+        cachedFallbackBundle
     }
 
     private static func bundle(forLocalizationIdentifier identifier: String) -> Bundle? {
+        cache.bundle(for: identifier) {
+            resolveBundle(forLocalizationIdentifier: identifier)
+        }
+    }
+
+    private static func resolveBundle(forLocalizationIdentifier identifier: String) -> Bundle? {
         let candidates = [identifier, identifier.lowercased()]
         for candidate in candidates {
             guard let path = resourceBundle.path(forResource: candidate, ofType: "lproj") else {
@@ -214,6 +263,6 @@ enum L10n {
     }
 
     private static var resourceBundle: Bundle {
-        DesktopResourceLocator.runtimeResourceBundle() ?? Bundle.main
+        cachedResourceBundle
     }
 }

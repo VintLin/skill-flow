@@ -48,9 +48,19 @@ enum AgentIconLibrary {
         "goose": "goose.svg",
     ]
 
+    private struct RenderAssetCacheKey: Hashable {
+        let targetId: String
+        let rgba: UInt32
+        let cropToVisibleBounds: Bool
+    }
+
     private static let cache = NSCache<NSString, NSImage>()
     private static let symbolCache = NSCache<NSString, NSImage>()
     private static let templateCache = NSCache<NSString, NSImage>()
+    private static let cachedResourceDirectories = resourceDirectories()
+    private static var renderAssetCache: [RenderAssetCacheKey: AgentIconRenderAsset] = [:]
+    private static var missingBaseImageFileNames = Set<String>()
+    private static var missingTemplateFileNames = Set<String>()
     private static let templateRenderTargetIds: Set<String> = [
         "hermes-agent", "minimax-code", "kimi-code", "workbuddy", "codebuddy", "grok-build",
         "pi", "openclaw", "deepseek-harness", "antigravity", "goose", "junie",
@@ -68,8 +78,11 @@ enum AgentIconLibrary {
         if let cached = cache.object(forKey: fileName as NSString) {
             return cached
         }
+        if missingBaseImageFileNames.contains(fileName) {
+            return nil
+        }
 
-        for directory in resourceDirectories() {
+        for directory in cachedResourceDirectories {
             let url = directory.appendingPathComponent(fileName)
             if let image = loadImage(from: url, targetId: targetId) {
                 cache.setObject(image, forKey: fileName as NSString)
@@ -77,6 +90,7 @@ enum AgentIconLibrary {
             }
         }
 
+        missingBaseImageFileNames.insert(fileName)
         return nil
     }
 
@@ -89,6 +103,20 @@ enum AgentIconLibrary {
             return AgentIconRenderAsset(image: image, usesTemplateRendering: true)
         }
 
+        guard iconFileNames[targetId] != nil else {
+            return nil
+        }
+
+        let rgba = quantizedRGBA(foreground)
+        let cacheKey = RenderAssetCacheKey(
+            targetId: targetId,
+            rgba: rgba,
+            cropToVisibleBounds: cropToVisibleBounds
+        )
+        if let cached = renderAssetCache[cacheKey] {
+            return cached
+        }
+
         guard let image = symbolImage(
             for: targetId,
             foreground: foreground,
@@ -96,7 +124,9 @@ enum AgentIconLibrary {
         ) else {
             return nil
         }
-        return AgentIconRenderAsset(image: image, usesTemplateRendering: false)
+        let asset = AgentIconRenderAsset(image: image, usesTemplateRendering: false)
+        renderAssetCache[cacheKey] = asset
+        return asset
     }
 
     private static func templateImage(for targetId: String) -> NSImage? {
@@ -112,14 +142,18 @@ enum AgentIconLibrary {
         if let cached = templateCache.object(forKey: cacheKey) {
             return cached
         }
+        if missingTemplateFileNames.contains(fileName) {
+            return nil
+        }
 
-        for directory in resourceDirectories() {
+        for directory in cachedResourceDirectories {
             let url = directory.appendingPathComponent(fileName)
             if let image = NSImage(contentsOf: url) {
                 templateCache.setObject(image, forKey: cacheKey)
                 return image
             }
         }
+        missingTemplateFileNames.insert(fileName)
         return nil
     }
 
@@ -309,16 +343,17 @@ enum AgentIconLibrary {
         return max(0, min(1, normalized * sourceAlpha))
     }
 
+    private static func quantizedRGBA(_ color: NSColor) -> UInt32 {
+        let rgb = color.usingColorSpace(.deviceRGB) ?? color
+        let r = UInt32(UInt8(clamping: Int(round(rgb.redComponent * 255))))
+        let g = UInt32(UInt8(clamping: Int(round(rgb.greenComponent * 255))))
+        let b = UInt32(UInt8(clamping: Int(round(rgb.blueComponent * 255))))
+        let a = UInt32(UInt8(clamping: Int(round(rgb.alphaComponent * 255))))
+        return (r << 24) | (g << 16) | (b << 8) | a
+    }
+
     private static func colorKey(_ color: NSColor) -> String {
-        let color = color.usingColorSpace(.deviceRGB) ?? color
-        return [
-            color.redComponent,
-            color.greenComponent,
-            color.blueComponent,
-            color.alphaComponent,
-        ]
-        .map { String(format: "%.4f", $0) }
-        .joined(separator: ",")
+        String(quantizedRGBA(color), radix: 16)
     }
 
     private static func resourceDirectories() -> [URL] {

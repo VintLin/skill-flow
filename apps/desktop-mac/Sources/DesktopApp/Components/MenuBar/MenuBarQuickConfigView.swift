@@ -34,10 +34,13 @@ struct MenuBarQuickConfigView: View {
     }
 
     var body: some View {
+        let cards = groupCards
+        let tagSnapshot = groupTagController.homeSnapshot(sourceIds: cards.map(\.id), locale: locale)
+
         ZStack {
             ScrollView {
                 LazyVStack(spacing: 8) {
-                    ForEach(groupCards) { card in
+                    ForEach(cards) { card in
                         SharedGroupCard(
                             card: card,
                             theme: theme,
@@ -79,7 +82,7 @@ struct MenuBarQuickConfigView: View {
                             onRetryConfiguration: {
                                 viewModel.retryConfiguration(sourceId: card.id)
                             },
-                            groupTagItems: groupTagController.resolvedTags(forSourceId: card.id, locale: locale),
+                            groupTagItems: tagSnapshot.tagsBySourceID[card.id] ?? [],
                             groupTagSuggestions: [],
                             canCreateGroupTag: false,
                             canDeleteGroupTags: false,
@@ -87,6 +90,7 @@ struct MenuBarQuickConfigView: View {
                             onDeleteGroupTag: nil,
                             onSelectGroupTag: nil
                         )
+                        .equatable()
                         .onHover { isHovering in
                             if isHovering {
                                 scheduleHoverExpansion(for: card.id)

@@ -27,7 +27,16 @@ struct ImportRecommendationEntry: Codable, Equatable, Sendable {
 }
 
 enum ImportRecommendationLoader {
+    private static let defaultCachedEntries: [ImportRecommendationEntry] = loadFromDisk(bundle: nil)
+
     static func load(bundle: Bundle? = nil) -> [ImportRecommendationEntry] {
+        guard let bundle else {
+            return defaultCachedEntries
+        }
+        return loadFromDisk(bundle: bundle)
+    }
+
+    private static func loadFromDisk(bundle: Bundle?) -> [ImportRecommendationEntry] {
         let bundleCandidates = [
             bundle,
             DesktopResourceLocator.runtimeResourceBundle(),

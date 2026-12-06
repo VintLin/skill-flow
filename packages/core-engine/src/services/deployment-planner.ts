@@ -160,6 +160,10 @@ export class DeploymentPlanner {
       }
     }
 
+    const resolvedTargetRootPath = desiredLeafs.length > 0
+      ? await fs.realpath(rootPath).catch(() => path.resolve(rootPath))
+      : path.resolve(rootPath);
+
     for (const leaf of desiredLeafs) {
       const existing = previousByLeafId.get(leaf.id);
       const targetPathCandidates = buildProjectedSkillNameCandidates({
@@ -175,7 +179,6 @@ export class DeploymentPlanner {
       const preferredTargetPath =
         targetPathCandidates[0]?.targetPath ?? adapter.resolveTargetPath(rootPath, leaf.linkName);
       const targetRootPath = rootPath;
-      const resolvedTargetRootPath = await fs.realpath(rootPath).catch(() => path.resolve(rootPath));
       const namedExternalPath = this.protectedExternalPaths.find((externalPath) =>
         path.dirname(externalPath) === resolvedTargetRootPath && path.basename(externalPath) === leaf.linkName,
       );

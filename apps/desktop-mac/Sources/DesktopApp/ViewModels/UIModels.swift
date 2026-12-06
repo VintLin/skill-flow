@@ -501,7 +501,7 @@ struct SourceRow: Identifiable {
     let errorCount: Int
 }
 
-struct GroupCardSkill: Identifiable {
+struct GroupCardSkill: Identifiable, Equatable {
     let id: String
     let label: String
     let description: String
@@ -526,7 +526,7 @@ struct GroupCardSkill: Identifiable {
     }
 }
 
-struct GroupCardTarget: Identifiable {
+struct GroupCardTarget: Identifiable, Equatable {
     let id: String
     let label: String
     let shortLabel: String
@@ -540,7 +540,7 @@ struct GroupCardStats: Equatable {
     let localPath: String?
 }
 
-struct GroupCardModel: Identifiable {
+struct GroupCardModel: Identifiable, Equatable {
     let id: String
     let title: String
     let showsRecentlyUpdatedIndicator: Bool

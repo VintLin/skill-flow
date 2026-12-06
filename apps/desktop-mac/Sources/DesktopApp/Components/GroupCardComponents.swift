@@ -32,32 +32,6 @@ private struct GroupCardActionButtonFrameKey: PreferenceKey {
     }
 }
 
-private struct GroupCardSectionViewportWidthKey: PreferenceKey {
-    static let defaultValue: [SharedGroupCard.BodySection: CGFloat] = [:]
-
-    static func reduce(
-        value: inout [SharedGroupCard.BodySection: CGFloat],
-        nextValue: () -> [SharedGroupCard.BodySection: CGFloat]
-    ) {
-        for (section, width) in nextValue() where width.isFinite {
-            value[section] = width
-        }
-    }
-}
-
-private struct GroupCardSectionContentWidthKey: PreferenceKey {
-    static let defaultValue: [SharedGroupCard.BodySection: CGFloat] = [:]
-
-    static func reduce(
-        value: inout [SharedGroupCard.BodySection: CGFloat],
-        nextValue: () -> [SharedGroupCard.BodySection: CGFloat]
-    ) {
-        for (section, width) in nextValue() where width.isFinite {
-            value[section] = width
-        }
-    }
-}
-
 enum GroupCardActionFrameTracking {
     static func shouldMeasure(isHovered: Bool, isMenuOpen: Bool) -> Bool {
         isHovered || isMenuOpen
@@ -414,6 +388,7 @@ struct SharedGroupCard: View {
     let onSelectGroupTag: ((GroupTagDisplayItem) -> Void)?
     let recommendationBadgeItems: [ImportViewModel.RecommendationBadgeItem]
     let recommendationDescription: String?
+    private let handlerPresenceMask: UInt8
 
     @State private var isActionMenuOpen = false
     @State private var isActionButtonHovered = false
@@ -421,9 +396,13 @@ struct SharedGroupCard: View {
     @State private var isDeletingTags = false
     @State private var actionMenuPlacement: GroupCardActionMenuPlacement = .below
     @State private var actionButtonFrame: CGRect = .zero
-    @State private var sectionViewportWidths: [BodySection: CGFloat] = [:]
-    @State private var sectionContentWidths: [BodySection: CGFloat] = [:]
     @State private var openOverflowSection: BodySection?
+
+    private static let decimalNumberFormatter: NumberFormatter = {
+        let formatter = NumberFormatter()
+        formatter.numberStyle = .decimal
+        return formatter
+    }()
 
     private let actionMenuWidth: CGFloat = 176
     private let overflowPopoverWidth: CGFloat = 320
@@ -497,6 +476,15 @@ struct SharedGroupCard: View {
         self.onSelectGroupTag = onSelectGroupTag
         self.recommendationBadgeItems = recommendationBadgeItems
         self.recommendationDescription = recommendationDescription
+        var mask: UInt8 = 0
+        if onOpen != nil { mask |= 1 << 0 }
+        if onRename != nil { mask |= 1 << 1 }
+        if onActionButton != nil { mask |= 1 << 2 }
+        if onRetryConfiguration != nil { mask |= 1 << 3 }
+        if onCreateGroupTag != nil { mask |= 1 << 4 }
+        if onDeleteGroupTag != nil { mask |= 1 << 5 }
+        if onSelectGroupTag != nil { mask |= 1 << 6 }
+        self.handlerPresenceMask = mask
     }
 
     private var scale: GroupCardScale {
@@ -573,23 +561,13 @@ struct SharedGroupCard: View {
                 }
             }
         }
-        .onPreferenceChange(GroupCardSectionViewportWidthKey.self) { widths in
-            if sectionViewportWidths != widths {
-                sectionViewportWidths = widths
-            }
-        }
-        .onPreferenceChange(GroupCardSectionContentWidthKey.self) { widths in
-            if sectionContentWidths != widths {
-                sectionContentWidths = widths
-            }
-        }
         .onChange(of: skillsCollapsed) { _, collapsed in
             if collapsed, openOverflowSection == .skills {
                 openOverflowSection = nil
             }
         }
         .opacity(busyContentOpacity)
-        .blur(radius: isBusy ? 0.8 : 0)
+        .modifier(ConditionalBlurModifier(isBlurred: isBusy, radius: 0.8))
         .padding(scale.cardInset)
         .frame(minHeight: minimumHeight, alignment: .topLeading)
         .background(AppTheme.groupCardFill(for: theme))
@@ -612,19 +590,19 @@ struct SharedGroupCard: View {
                 onOpen: onOpen
             )
         )
-        .onReceive(NotificationCenter.default.publisher(for: .groupTagEditorRequested)) { notification in
-            guard let sourceId = notification.userInfo?["sourceId"] as? String, sourceId != card.id else {
-                return
+        .background {
+            if isEditingTags || isDeletingTags {
+                GroupTagEditorNotificationObserver(
+                    sourceId: card.id,
+                    onDismiss: {
+                        isEditingTags = false
+                        isDeletingTags = false
+                    }
+                )
             }
-            isEditingTags = false
-            isDeletingTags = false
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .groupTagEditorDismissRequested)) { _ in
-            isEditingTags = false
-            isDeletingTags = false
         }
         .overlay {
-            if (isBusy || isSaving) && displayMode.busyMessageStyle != .downloading {
+            if isBusy && displayMode.busyMessageStyle != .downloading {
                 RoundedRectangle(cornerRadius: scale.cornerRadius)
                     .fill(Self.busyOverlayScrimColor(for: theme))
                     .overlay {
@@ -648,6 +626,37 @@ struct SharedGroupCard: View {
                         )
                     }
                     .allowsHitTesting(false)
+            } else if isSaving && displayMode.busyMessageStyle != .downloading {
+                VStack {
+                    Spacer(minLength: 0)
+                    HStack {
+                        Spacer(minLength: 0)
+                        HStack(spacing: 5) {
+                            ProgressView()
+                                .controlSize(.mini)
+                                .tint(AppTheme.textPrimary(for: theme))
+                            Text(loadingMessage)
+                                .font(.system(size: max(10, scale.metaSize - 1), weight: .semibold))
+                        }
+                        .foregroundStyle(AppTheme.textPrimary(for: theme))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(Self.busyOverlayBadgeBackground(for: theme))
+                        .clipShape(Capsule())
+                        .overlay {
+                            Capsule()
+                                .stroke(AppTheme.cardBorder(for: theme), lineWidth: 0.5)
+                        }
+                        .shadow(
+                            color: Self.busyOverlayBadgeShadowColor(for: theme),
+                            radius: 6,
+                            x: 0,
+                            y: 2
+                        )
+                    }
+                }
+                .padding(8)
+                .allowsHitTesting(false)
             }
         }
     }
@@ -1162,13 +1171,23 @@ struct SharedGroupCard: View {
         onToggleAll: @escaping () -> Void,
         action: @escaping (String, Bool, Bool) -> Void
     ) -> some View {
-        let isOverflowing = sectionOverflows(section: section, itemCount: items.count, loading: loading)
+        let resolvedTitle = sectionTitleText(baseTitle: title, compact: compact)
+        let rowHeight = compact ? scale.targetScrollerHeight : scale.chipHeight
+        let canOverflow = !loading && !items.isEmpty
 
-        return VStack(alignment: .leading, spacing: scale.rowSpacing) {
-            if displayMode.showsSectionTitles || isOverflowing {
+        return GroupCardOverflowRow(
+            showsSectionTitles: displayMode.showsSectionTitles,
+            canOverflow: canOverflow,
+            rowSpacing: scale.rowSpacing,
+            height: rowHeight,
+            fadeWidth: scale.fadeWidth,
+            fill: AppTheme.groupCardFill(for: theme),
+            contentPadding: scale.cardInset,
+            isBusy: isBusy,
+            header: { isOverflowing in
                 sectionHeader(
                     section: section,
-                    title: sectionTitleText(baseTitle: title, compact: compact),
+                    title: resolvedTitle,
                     selection: selection,
                     items: items,
                     compact: compact,
@@ -1177,9 +1196,8 @@ struct SharedGroupCard: View {
                     onToggleAll: onToggleAll,
                     action: action
                 )
-            }
-
-            cardScroller(height: compact ? scale.targetScrollerHeight : scale.chipHeight) {
+            },
+            content: {
                 sectionItemRow(
                     selection: selection,
                     items: items,
@@ -1188,39 +1206,8 @@ struct SharedGroupCard: View {
                     onToggleAll: onToggleAll,
                     action: action
                 )
-                .background {
-                    GeometryReader { proxy in
-                        Color.clear.preference(
-                            key: GroupCardSectionContentWidthKey.self,
-                            value: [section: proxy.size.width]
-                        )
-                    }
-                }
             }
-            .background {
-                GeometryReader { proxy in
-                    Color.clear.preference(
-                        key: GroupCardSectionViewportWidthKey.self,
-                        value: [section: proxy.size.width]
-                    )
-                }
-            }
-            .opacity(isBusy ? 0.68 : 1.0)
-            .allowsHitTesting(!isBusy)
-        }
-    }
-
-    private func sectionOverflows(section: BodySection, itemCount: Int, loading: Bool) -> Bool {
-        guard !loading,
-              itemCount > 0,
-              let viewportWidth = sectionViewportWidths[section],
-              let contentWidth = sectionContentWidths[section],
-              viewportWidth > 0,
-              contentWidth > 0 else {
-            return false
-        }
-
-        return contentWidth + (scale.cardInset * 2) > viewportWidth + 0.5
+        )
     }
 
     private func sectionHeader(
@@ -1296,6 +1283,7 @@ struct SharedGroupCard: View {
         )
     }
 
+    @ViewBuilder
     private func sectionItemRow(
         selection: SelectionState,
         items: [RowItem],
@@ -1304,15 +1292,24 @@ struct SharedGroupCard: View {
         onToggleAll: @escaping () -> Void,
         action: @escaping (String, Bool, Bool) -> Void
     ) -> some View {
-        HStack(spacing: scale.rowSpacing) {
-            triStateSwitch(selection, loading: false, action: onToggleAll)
-            if loading {
-                ForEach(0..<3, id: \.self) { _ in
-                    loadingPill
-                }
-            } else {
+        if !loading && items.count > 8 {
+            LazyHStack(spacing: scale.rowSpacing) {
+                triStateSwitch(selection, loading: false, action: onToggleAll)
                 ForEach(items, id: \.id) { item in
                     sectionItemButton(item: item, compact: compact, action: action)
+                }
+            }
+        } else {
+            HStack(spacing: scale.rowSpacing) {
+                triStateSwitch(selection, loading: false, action: onToggleAll)
+                if loading {
+                    ForEach(0..<3, id: \.self) { _ in
+                        loadingPill
+                    }
+                } else {
+                    ForEach(items, id: \.id) { item in
+                        sectionItemButton(item: item, compact: compact, action: action)
+                    }
                 }
             }
         }
@@ -1636,9 +1633,7 @@ struct SharedGroupCard: View {
     }
 
     private func countText(_ value: Int) -> String {
-        let formatter = NumberFormatter()
-        formatter.numberStyle = .decimal
-        return formatter.string(from: NSNumber(value: value)) ?? String(value)
+        Self.decimalNumberFormatter.string(from: NSNumber(value: value)) ?? String(value)
     }
 
     private func cardScroller<Content: View>(
@@ -2037,12 +2032,19 @@ struct SharedHorizontalFadeScroll<Content: View>: View {
     let fadeWidth: CGFloat
     let fill: Color
     let contentPadding: CGFloat
+    var onOverflowChanged: ((Bool) -> Void)? = nil
     @ViewBuilder let content: () -> Content
 
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             content()
                 .padding(.horizontal, contentPadding)
+        }
+        .onScrollGeometryChange(for: Bool.self) { geometry in
+            geometry.containerSize.width > 0
+                && geometry.contentSize.width > geometry.containerSize.width + 0.5
+        } action: { _, isOverflowing in
+            onOverflowChanged?(isOverflowing)
         }
         .overlay(alignment: .leading) {
             LinearGradient(
@@ -2072,5 +2074,105 @@ struct SharedHorizontalFadeScroll<Content: View>: View {
         }
         .frame(height: height)
         .clipped()
+    }
+}
+
+private struct GroupCardOverflowRow<Header: View, RowContent: View>: View {
+    let showsSectionTitles: Bool
+    let canOverflow: Bool
+    let rowSpacing: CGFloat
+    let height: CGFloat
+    let fadeWidth: CGFloat
+    let fill: Color
+    let contentPadding: CGFloat
+    let isBusy: Bool
+    @ViewBuilder let header: (Bool) -> Header
+    @ViewBuilder let content: () -> RowContent
+
+    @State private var measuredOverflow = false
+
+    private var isOverflowing: Bool {
+        canOverflow && measuredOverflow
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: rowSpacing) {
+            if showsSectionTitles || isOverflowing {
+                header(isOverflowing)
+            }
+
+            SharedHorizontalFadeScroll(
+                height: height,
+                fadeWidth: fadeWidth,
+                fill: fill,
+                contentPadding: contentPadding,
+                onOverflowChanged: { overflowing in
+                    if measuredOverflow != overflowing {
+                        measuredOverflow = overflowing
+                    }
+                },
+                content: content
+            )
+            .opacity(isBusy ? 0.68 : 1.0)
+            .allowsHitTesting(!isBusy)
+        }
+    }
+}
+
+private struct ConditionalBlurModifier: ViewModifier {
+    let isBlurred: Bool
+    let radius: CGFloat
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if isBlurred {
+            content.blur(radius: radius)
+        } else {
+            content
+        }
+    }
+}
+
+private struct GroupTagEditorNotificationObserver: View {
+    let sourceId: String
+    let onDismiss: () -> Void
+
+    var body: some View {
+        Color.clear
+            .onReceive(NotificationCenter.default.publisher(for: .groupTagEditorRequested)) { notification in
+                guard let activeSourceId = notification.userInfo?["sourceId"] as? String,
+                      activeSourceId != sourceId else {
+                    return
+                }
+                onDismiss()
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .groupTagEditorDismissRequested)) { _ in
+                onDismiss()
+            }
+    }
+}
+
+extension SharedGroupCard: Equatable {
+    nonisolated static func == (lhs: SharedGroupCard, rhs: SharedGroupCard) -> Bool {
+        lhs.card == rhs.card
+            && lhs.theme == rhs.theme
+            && lhs.accent == rhs.accent
+            && lhs.displayMode == rhs.displayMode
+            && lhs.clickPolicy == rhs.clickPolicy
+            && lhs.skillsCollapsed == rhs.skillsCollapsed
+            && lhs.isUpdating == rhs.isUpdating
+            && lhs.isQueued == rhs.isQueued
+            && lhs.canDelete == rhs.canDelete
+            && lhs.actionButtonTitle == rhs.actionButtonTitle
+            && lhs.actionButtonHelpText == rhs.actionButtonHelpText
+            && lhs.actionButtonIcon == rhs.actionButtonIcon
+            && lhs.isActionButtonDisabled == rhs.isActionButtonDisabled
+            && lhs.groupTagItems == rhs.groupTagItems
+            && lhs.groupTagSuggestions == rhs.groupTagSuggestions
+            && lhs.canCreateGroupTag == rhs.canCreateGroupTag
+            && lhs.canDeleteGroupTags == rhs.canDeleteGroupTags
+            && lhs.recommendationBadgeItems == rhs.recommendationBadgeItems
+            && lhs.recommendationDescription == rhs.recommendationDescription
+            && lhs.handlerPresenceMask == rhs.handlerPresenceMask
     }
 }
