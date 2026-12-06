@@ -31,6 +31,7 @@ final class GroupOperationCoordinator {
     private var pendingImportRequestsByGroupId: [String: PendingImportRequest] = [:]
     @ObservationIgnored private var importPreparationTasksByGroupId: [String: Task<Void, Never>] = [:]
     private var isDraining = false
+    private var drainGeneration = 0
     private var hosts: Hosts?
     private(set) var bulkUpdateId: UUID?
     private var bulkUpdatePhases: [String: GroupOperationQueue.Phase] = [:]
@@ -154,6 +155,7 @@ final class GroupOperationCoordinator {
     /// must be cancelled before AppKit may finish terminating.
     @discardableResult
     func shutdownForTermination() -> GroupOperationQueue.Operation? {
+        drainGeneration &+= 1
         let active = queue.shutdown()
         pendingImportRequestsByGroupId.removeAll()
         importPreparationTasksByGroupId.values.forEach { $0.cancel() }
@@ -163,6 +165,8 @@ final class GroupOperationCoordinator {
     }
 
     func resumeAfterRecovery() {
+        drainGeneration &+= 1
+        isDraining = false
         queue.resumeAfterRecovery()
         bulkUpdateId = nil
         bulkUpdatePhases = [:]
@@ -174,16 +178,19 @@ final class GroupOperationCoordinator {
         guard !isDraining else {
             return
         }
+        let generation = drainGeneration
         isDraining = true
         defer {
-            isDraining = false
-            publishPhases()
-            if queue.hasQueuedWork {
-                Task { await self.drain() }
+            if drainGeneration == generation {
+                isDraining = false
+                publishPhases()
+                if queue.hasQueuedWork {
+                    Task { await self.drain() }
+                }
             }
         }
 
-        while let operation = queue.startNext() {
+        while drainGeneration == generation, let operation = queue.startNext() {
             publishPhases()
             switch operation {
             case .update(let sourceId):
@@ -193,6 +200,7 @@ final class GroupOperationCoordinator {
             case .importGroup(let groupId):
                 await runImport(groupId: groupId)
             }
+            guard drainGeneration == generation else { return }
             queue.completeRunning()
             publishPhases()
         }

@@ -31,6 +31,7 @@ final class DesktopAppUpdater {
     @ObservationIgnored private var currentRelease: DesktopReleaseSummary?
     @ObservationIgnored private var currentStagedBundleURL: URL?
     @ObservationIgnored private var installedPendingRelaunchVersion: String?
+    @ObservationIgnored private var prepareGeneration = 0
 
     static let latestReleasesURL = URL(string: "https://github.com/VintLin/skill-flow/releases/latest")!
 
@@ -162,6 +163,8 @@ final class DesktopAppUpdater {
                 .appendingPathComponent(release.version, isDirectory: true)
             try FileManager.default.createDirectory(at: versionDownloadDirectory, withIntermediateDirectories: true)
             let destinationURL = versionDownloadDirectory.appendingPathComponent(archiveURL.lastPathComponent)
+            prepareGeneration &+= 1
+            let generation = prepareGeneration
             setSnapshot(phase: .preparing(release: release, step: .downloading(receivedBytes: 0, totalBytes: release.assetSize, speedBytesPerSecond: 0)))
             try await archiveDownloader.download(
                 from: archiveURL,
@@ -169,7 +172,8 @@ final class DesktopAppUpdater {
                 expectedSize: release.assetSize
             ) { [weak self] progress in
                 Task { @MainActor [weak self] in
-                    guard let self else { return }
+                    guard let self, self.prepareGeneration == generation,
+                          case .preparing = self.snapshot.phase else { return }
                     if let attempt = progress.retryAttempt {
                         self.setSnapshot(phase: .preparing(release: release, step: .retrying(attempt: attempt, maxAttempts: 5)))
                     } else {
@@ -193,13 +197,16 @@ final class DesktopAppUpdater {
             do {
                 stagedURL = try await bundlePlatform.prepare(archiveURL: destinationURL, release: release) { [weak self] step in
                     Task { @MainActor [weak self] in
-                        self?.setSnapshot(phase: .preparing(release: release, step: step))
+                        guard let self, self.prepareGeneration == generation,
+                              case .preparing = self.snapshot.phase else { return }
+                        self.setSnapshot(phase: .preparing(release: release, step: step))
                     }
                 }
             } catch {
                 try? FileManager.default.removeItem(at: destinationURL)
                 throw error
             }
+            prepareGeneration &+= 1
             currentStagedBundleURL = stagedURL
             store.pendingUpdate = PendingUpdate(release: release, archiveURL: destinationURL, stagedBundleURL: stagedURL)
             let installability = bundlePlatform.assessInstallability(for: currentBundleURL)
@@ -215,6 +222,7 @@ final class DesktopAppUpdater {
                 await check(trigger: .manual)
             }
         } catch {
+            prepareGeneration &+= 1
             setSnapshot(phase: .failed(UpdateFailure(
                 stage: .download,
                 recovery: .retryDownload,
@@ -285,6 +293,7 @@ final class DesktopAppUpdater {
                 gate: isProtectedOperationActive() ? .blockedByOperation : .ready
             ))
         } catch {
+            prepareGeneration &+= 1
             setSnapshot(phase: .failed(UpdateFailure(
                 stage: .install,
                 recovery: .retryInstall,
@@ -397,6 +406,7 @@ final class DesktopAppUpdater {
         do {
             return try bundlePlatform.installOnQuit(stagedBundleURL: stagedURL, currentBundleURL: currentBundleURL)
         } catch {
+            prepareGeneration &+= 1
             setSnapshot(phase: .failed(UpdateFailure(
                 stage: .install,
                 recovery: .retryInstall,
@@ -557,8 +567,12 @@ final class DesktopAppUpdater {
         }
         let expectedFileName = release.archiveURL?.lastPathComponent ?? archiveURL.lastPathComponent
         let expected = text.split(whereSeparator: \.isNewline).compactMap { line -> String? in
-            let parts = line.split(whereSeparator: { $0 == " " || $0 == "\t" })
-            guard parts.count >= 2, parts[1].trimmingCharacters(in: CharacterSet(charactersIn: "*")) == expectedFileName else { return nil }
+            let parts = line.split(maxSplits: 1, whereSeparator: { $0 == " " || $0 == "\t" })
+            guard parts.count == 2 else { return nil }
+            let rawName = parts[1]
+                .trimmingCharacters(in: CharacterSet.whitespaces)
+                .trimmingCharacters(in: CharacterSet(charactersIn: "*"))
+            guard rawName == expectedFileName else { return nil }
             return String(parts[0])
         }.first
         guard let expected else { throw AppUpdatePreparationError.checksumUnavailable }
@@ -604,13 +618,16 @@ private extension String {
     }
 }
 
-private struct Version: Comparable, Sendable {
+struct UpdaterSemVer: Comparable, Sendable {
     let components: [Int]
     let prerelease: [String]
 
     init?(_ raw: String) {
         var value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         if value.hasPrefix("v") || value.hasPrefix("V") { value.removeFirst() }
+        if let plusIndex = value.firstIndex(of: "+") {
+            value = String(value[..<plusIndex])
+        }
         let split = value.split(separator: "-", maxSplits: 1, omittingEmptySubsequences: false)
         let values = split[0].split(separator: ".")
         guard values.count >= 2, values.allSatisfy({ Int($0) != nil }) else { return nil }
@@ -618,9 +635,24 @@ private struct Version: Comparable, Sendable {
         self.prerelease = split.count == 2 ? split[1].split(separator: ".").map(String.init) : []
     }
 
-    static func < (lhs: Version, rhs: Version) -> Bool {
-        for (left, right) in zip(lhs.components, rhs.components) where left != right { return left < right }
+    static func < (lhs: UpdaterSemVer, rhs: UpdaterSemVer) -> Bool {
+        let count = max(lhs.components.count, rhs.components.count)
+        for index in 0..<count {
+            let left = index < lhs.components.count ? lhs.components[index] : 0
+            let right = index < rhs.components.count ? rhs.components[index] : 0
+            if left != right { return left < right }
+        }
         if lhs.prerelease.isEmpty != rhs.prerelease.isEmpty { return !lhs.prerelease.isEmpty }
-        return lhs.prerelease.lexicographicallyPrecedes(rhs.prerelease)
+        for (left, right) in zip(lhs.prerelease, rhs.prerelease) where left != right {
+            switch (Int(left), Int(right)) {
+            case let (l?, r?): return l < r
+            case (_?, nil): return true
+            case (nil, _?): return false
+            case (nil, nil): return left < right
+            }
+        }
+        return lhs.prerelease.count < rhs.prerelease.count
     }
 }
+
+private typealias Version = UpdaterSemVer

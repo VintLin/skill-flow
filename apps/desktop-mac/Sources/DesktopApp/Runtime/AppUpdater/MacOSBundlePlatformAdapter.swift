@@ -249,7 +249,18 @@ final class MacOSBundlePlatformAdapter: BundlePlatformAdapter, @unchecked Sendab
             i=$((i + 1))
           done
         fi
-        if [ -f "$marker" ] && [ -d "$old_backup" ] && ! /usr/bin/pgrep -f "$exec_path" >/dev/null 2>&1; then
+        is_new_app_running() {
+          TARGET_EXEC="$exec_path" /bin/ps -axo pid=,command= 2>/dev/null | /usr/bin/awk -v self="$$" '
+            BEGIN { target = ENVIRON["TARGET_EXEC"]; tlen = length(target) }
+            {
+              p = $1
+              sub(/^[[:space:]]*[0-9]+[[:space:]]+/, "")
+              if (p != self && tlen > 0 && ($0 == target || substr($0, 1, tlen + 1) == (target " "))) { found = 1; exit 0 }
+            }
+            END { exit(found ? 0 : 1) }
+          '
+        }
+        if [ -f "$marker" ] && [ -d "$old_backup" ] && ! is_new_app_running; then
           echo "new app failed to start, rolling back to previous version" >> "$log"
           rm -rf "$app"
           if mv "$old_backup" "$app" >> "$log" 2>&1; then

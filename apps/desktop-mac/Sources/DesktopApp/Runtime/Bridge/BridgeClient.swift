@@ -690,8 +690,8 @@ final class BridgeClient: @unchecked Sendable {
 
         try activeHelper.run(process, command: command)
         defer { activeHelper.clear(ifMatching: process) }
-        inputPipe.fileHandleForWriting.write(requestData)
-        inputPipe.fileHandleForWriting.closeFile()
+        try? inputPipe.fileHandleForWriting.write(contentsOf: requestData)
+        try? inputPipe.fileHandleForWriting.close()
 
         let activeTimeoutMilliseconds = timeoutMilliseconds(for: command, payload: payload)
         let didExit = await waitForProcessExit(
@@ -749,7 +749,7 @@ final class BridgeClient: @unchecked Sendable {
             throw BridgeClientError.emptyResponse
         }
 
-        let response = try JSONDecoder().decode(BridgeResponse.self, from: outputData)
+        let response = try BridgeResponse.decodeFast(from: outputData)
         if response.ok {
             return response
         }
@@ -930,6 +930,13 @@ final class BridgeClient: @unchecked Sendable {
         }
 
         let fallbackCandidates = [
+            Bundle.main.bundleURL
+                .deletingLastPathComponent()
+                .deletingLastPathComponent()
+                .deletingLastPathComponent()
+                .appending(path: "apps/cli/dist/desktop-bridge.js"),
+            URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+                .appending(path: "apps/cli/dist/desktop-bridge.js"),
             Bundle.main.bundleURL
                 .deletingLastPathComponent()
                 .deletingLastPathComponent()

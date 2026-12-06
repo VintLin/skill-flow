@@ -1021,15 +1021,18 @@ async function collectIncrementalJsonlObservations(
   }
 
   const incremental = samePrefix && previous.size < stat.size;
-  const offset = incremental ? Math.min(previous.offset, stat.size) : 0;
+  const offset = incremental ? Math.max(0, Math.min(previous.offset, stat.size)) : 0;
   const chunk = await readFileBytes(filePath, offset, stat.size - offset);
-  const combined = chunk.toString("utf8");
-  const lastNewline = combined.lastIndexOf("\n");
-  const completeText = lastNewline >= 0 ? combined.slice(0, lastNewline) : "";
-  const remainder = lastNewline >= 0 ? combined.slice(lastNewline + 1) : combined;
+  const lastNewlineByte = chunk.lastIndexOf(0x0a);
+  const completeByteCount = lastNewlineByte >= 0 ? lastNewlineByte + 1 : 0;
+  const completeText = completeByteCount > 0 ? chunk.subarray(0, completeByteCount).toString("utf8") : "";
+  const remainderBuffer = chunk.subarray(completeByteCount);
+  const remainder = remainderBuffer.toString("utf8");
+  const fallbackTs = (await statMtimeIso(filePath)) ?? new Date(0).toISOString();
   const addedObservations = completeText
-    ? parseContent(`${completeText}\n`, (await statMtimeIso(filePath)) ?? new Date(0).toISOString())
+    ? parseContent(completeText, fallbackTs)
     : [];
+  const nextOffset = offset + completeByteCount;
   const observations = incremental
     ? [...previous.observations, ...addedObservations]
     : addedObservations;
@@ -1041,12 +1044,12 @@ async function collectIncrementalJsonlObservations(
       ...(typeof stat.ino === "number" ? { ino: stat.ino } : {}),
       prefixLength,
       prefixHash,
-      offset: stat.size - Buffer.byteLength(remainder),
+      offset: nextOffset,
       remainder,
       observations,
     },
     mode: incremental ? "incremental" : "full",
-    bytesRead: stat.size - offset,
+    bytesRead: chunk.length,
   };
 }
 
@@ -1212,6 +1215,25 @@ export async function collectProjectObservationScan(
       } satisfies ProjectObservationSourceStatus & { observations: ProjectObservation[]; files: Record<string, ProjectObservationFileCache>; stats: ObservationScanStats };
     }
 
+    const cachedSource = cached?.sources[source.sourceId];
+    if (
+      cachedSource &&
+      signatures &&
+      cachedSource.parserRevision === source.parserRevision &&
+      cachedSource.signature === signatures[source.sourceId]
+    ) {
+      return {
+        observations: cachedSource.observations,
+        files: cachedSource.files,
+        stats: {
+          ...emptyObservationScanStats(),
+          reusedFiles: Object.keys(cachedSource.files).length,
+        },
+        status: "complete" as const,
+        sourceId: source.sourceId,
+      } satisfies ProjectObservationSourceStatus & { observations: ProjectObservation[]; files: Record<string, ProjectObservationFileCache>; stats: ObservationScanStats };
+    }
+
     try {
       const result = await (async () => {
       switch (source.discovery) {
@@ -1291,19 +1313,24 @@ export async function collectProjectObservations(
 }
 
 async function projectObservationSourceSignatures(homeDir: string): Promise<Record<string, string>> {
-  const signatures: Record<string, string> = {};
-  for (const source of PROJECT_OBSERVATION_SOURCES) {
-    const files = (await Promise.all(
-      source.roots(homeDir).map((root) => collectFilesMatching(root, source.includeFile ?? (() => true), 6)),
-    )).flat().sort();
-    const parts: string[] = [];
-    for (const filePath of files) {
-      const stat = await fs.stat(filePath).catch(() => null);
-      if (stat) parts.push(`${filePath}:${stat.size}:${stat.mtimeMs}:${stat.ino}`);
-    }
-    signatures[source.sourceId] = `${source.parserRevision}|${parts.join("|")}`;
-  }
-  return signatures;
+  const entries = await Promise.all(
+    PROJECT_OBSERVATION_SOURCES.map(async (source): Promise<[string, string]> => {
+      if (source.discovery === "none") {
+        return [source.sourceId, `${source.parserRevision}|`];
+      }
+      const files = (await Promise.all(
+        source.roots(homeDir).map((root) => collectFilesMatching(root, source.includeFile ?? (() => true), 6)),
+      )).flat().sort();
+      const stats = await Promise.all(files.map((filePath) => fs.stat(filePath).catch(() => null)));
+      const parts: string[] = [];
+      for (let i = 0; i < files.length; i++) {
+        const stat = stats[i];
+        if (stat) parts.push(`${files[i]}:${stat.size}:${stat.mtimeMs}:${stat.ino}`);
+      }
+      return [source.sourceId, `${source.parserRevision}|${parts.join("|")}`];
+    }),
+  );
+  return Object.fromEntries(entries);
 }
 
 function cacheMatches(cache: ProjectObservationCache, signatures: Record<string, string>): boolean {
@@ -1343,7 +1370,7 @@ async function writeProjectObservationCache(
     files: bySource.get(source.sourceId)?.files ?? {},
   }]));
   await fs.mkdir(path.dirname(filePath), { recursive: true });
-  const tempPath = `${filePath}.${process.pid}.tmp`;
+  const tempPath = `${filePath}.${process.pid}.${crypto.randomUUID()}.tmp`;
   try {
     await fs.writeFile(tempPath, `${JSON.stringify({ schemaVersion: 2, sources })}\n`, "utf8");
     await fs.rename(tempPath, filePath);

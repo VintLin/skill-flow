@@ -237,6 +237,9 @@ export class ExternalSourceLifecycle {
   ): Promise<Result<ExternalObservedPath[]>> {
     if (input.length === 0) return fail({ code: "EXTERNAL_PATH_REQUIRED", message: "At least one external source path is required." });
     const seen = new Set<string>();
+    const realStateRoot = await fs.realpath(this.options.stateStore.rootPath).catch(() =>
+      path.resolve(this.options.stateStore.rootPath),
+    );
     const prepared: ExternalObservedPath[] = [];
     for (const selectedPath of input) {
       if (!path.isAbsolute(selectedPath)) return fail({ code: "EXTERNAL_PATH_NOT_ABSOLUTE", message: `External source path must be absolute: ${selectedPath}` });
@@ -248,7 +251,11 @@ export class ExternalSourceLifecycle {
       } catch {
         return fail({ code: "EXTERNAL_PATH_MISSING", message: `External source path does not exist: ${selectedPath}` });
       }
-      if (isPathInside(this.options.stateStore.rootPath, realPath)) {
+      if (
+        realPath === realStateRoot ||
+        isPathInside(realStateRoot, realPath) ||
+        isPathInside(this.options.stateStore.rootPath, realPath)
+      ) {
         return fail({ code: "EXTERNAL_PATH_MANAGED", message: `External source path resolves inside Skill Flow state: ${selectedPath}` });
       }
       if (seen.has(realPath) || prepared.some((item) => this.pathsOverlap(item.realPath, realPath))) {
@@ -402,8 +409,10 @@ export class ExternalSourceLifecycle {
 
   private compareSemver(left: string, right: string) {
     const parse = (value: string) => {
-      const [core, prerelease] = value.split("-", 2);
-      return { core: core!.split(".").map(Number), prerelease };
+      const dashIndex = value.indexOf("-");
+      const core = dashIndex === -1 ? value : value.slice(0, dashIndex);
+      const prerelease = dashIndex === -1 ? undefined : value.slice(dashIndex + 1);
+      return { core: core.split(".").map(Number), prerelease };
     };
     const leftVersion = parse(left);
     const rightVersion = parse(right);

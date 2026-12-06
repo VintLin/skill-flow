@@ -635,10 +635,6 @@ struct DetailScreen: View {
         .frame(height: detailHeaderMetaSize + 4, alignment: .leading)
     }
 
-    private func detailSkillVersionRow(_ version: String?) -> some View {
-        detailInfoRow(version: version, documentContent: nil, fontSize: detailHeaderMetaSize)
-    }
-
     private var emptyStats: GroupCardStats {
         .init(downloadCount: nil, starCount: nil, githubURL: nil, localPath: nil)
     }
@@ -793,12 +789,6 @@ struct DetailScreen: View {
                 .foregroundStyle(AppTheme.textMuted(for: theme))
                 .lineLimit(1)
         }
-    }
-
-    private func formattedStarCount(_ value: Int) -> String {
-        let formatter = NumberFormatter()
-        formatter.numberStyle = .decimal
-        return formatter.string(from: NSNumber(value: value)) ?? String(value)
     }
 
     private func formattedCount(_ value: Int) -> String {
@@ -1186,11 +1176,6 @@ struct DetailScreen: View {
         DetailSidebarLayout.indicatorFrame(itemId: itemId, skillIds: detail?.skills.map(\.id) ?? [])
     }
 
-    private func detailSkillIndex(from itemId: String, detail: DetailViewModel) -> Int {
-        let skillId = itemId.replacingOccurrences(of: "skill:", with: "")
-        return detail.skills.firstIndex(where: { $0.id == skillId }) ?? 0
-    }
-
     private func openPath(_ path: String) {
         let url = URL(fileURLWithPath: path)
         NSWorkspace.shared.open(url)
@@ -1433,12 +1418,6 @@ struct DetailScreen: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    private func detailLoadingBlock(width: CGFloat) -> some View {
-        RoundedRectangle(cornerRadius: 5)
-            .fill(AppTheme.toolbarButtonBackground(for: theme))
-            .frame(width: width, height: 10)
     }
 
     private func placeholderLineWidth(for index: Int) -> CGFloat {

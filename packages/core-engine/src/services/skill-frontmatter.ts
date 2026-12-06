@@ -67,11 +67,22 @@ export function parseSkillFrontmatterScalar(value: string): string {
   if (trimmed.startsWith("\"") && trimmed.endsWith("\"")) {
     return trimmed
       .slice(1, -1)
-      .replace(/\\n/g, "\n")
-      .replace(/\\r/g, "\r")
-      .replace(/\\t/g, "\t")
-      .replace(/\\"/g, "\"")
-      .replace(/\\\\/g, "\\");
+      .replace(/\\([nrt"\\])/g, (_match, escaped: string) => {
+        switch (escaped) {
+          case "n":
+            return "\n";
+          case "r":
+            return "\r";
+          case "t":
+            return "\t";
+          case "\"":
+            return "\"";
+          case "\\":
+            return "\\";
+          default:
+            return escaped;
+        }
+      });
   }
 
   if (trimmed.startsWith("'") && trimmed.endsWith("'")) {

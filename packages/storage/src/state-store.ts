@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -61,7 +62,7 @@ export class StateStoreError extends Error {
 export class StateStore {
   private initPromise: Promise<void> | undefined;
   private ioQueue: Promise<void> = Promise.resolve();
-  private mutationLockDepth = 0;
+  private readonly mutationLockContext = new AsyncLocalStorage<boolean>();
 
   constructor(private readonly stateRoot: string) {}
 
@@ -87,7 +88,10 @@ export class StateStore {
 
   async init(): Promise<void> {
     if (!this.initPromise) {
-      this.initPromise = this.initializeState();
+      this.initPromise = this.initializeState().catch((error) => {
+        this.initPromise = undefined;
+        throw error;
+      });
     }
     await this.initPromise;
   }
@@ -231,16 +235,11 @@ export class StateStore {
 
   async withMutationLock<T>(task: () => Promise<T>): Promise<T> {
     await this.init();
-    if (this.mutationLockDepth > 0) {
+    if (this.mutationLockContext.getStore()) {
       return task();
     }
     return withFileLock(path.join(this.stateRoot, ".mutation.lock"), async () => {
-      this.mutationLockDepth += 1;
-      try {
-        return await task();
-      } finally {
-        this.mutationLockDepth -= 1;
-      }
+      return this.mutationLockContext.run(true, task);
     }, {
       metadata: {
         command: process.argv.join(" "),

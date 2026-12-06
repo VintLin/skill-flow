@@ -87,14 +87,21 @@ export function extractExplicitSkillCommands(args: {
     : /(^|[\s([{])([$/])([a-zA-Z0-9][a-zA-Z0-9._:-]{1,120})(?=$|[\s\])}>.,;:!?])/g;
   for (let textIndex = 0; textIndex < args.texts.length; textIndex += 1) {
     const text = args.texts[textIndex] ?? "";
+    commandPattern.lastIndex = 0;
     let match: RegExpExecArray | null;
     while ((match = commandPattern.exec(text))) {
       const rawSkillName = (args.position === "leading" ? match[2] : match[3])?.replace(/[.,;!?]+$/, "");
       if (!rawSkillName) {
+        if (args.position === "leading") {
+          break;
+        }
         continue;
       }
       const dedupeKey = `${args.agent}:${args.observedAt}:${args.rawProjectPath ?? ""}:${rawSkillName}:${match.index}:${sha256(text)}`;
       if (args.seenDedupeKeys?.has(dedupeKey)) {
+        if (args.position === "leading") {
+          break;
+        }
         continue;
       }
       args.seenDedupeKeys?.add(dedupeKey);

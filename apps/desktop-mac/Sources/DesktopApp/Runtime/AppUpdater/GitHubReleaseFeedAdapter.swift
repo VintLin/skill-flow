@@ -205,20 +205,43 @@ struct GitHubReleaseFeedAdapter: ReleaseFeedAdapter {
         return candidates.first { isExecutable($0) }
     }
 
-    private static func isAllowedReleaseURL(_ url: URL) -> Bool {
-        guard url.scheme?.lowercased() == "https",
-              url.host?.lowercased() == "github.com" else {
-            return false
-        }
-        return url.path.hasPrefix("/VintLin/skill-flow/releases")
-    }
-
-    private static func isAllowedAssetURL(_ url: URL, assetName: String) -> Bool {
+    static func isAllowedReleaseURL(_ url: URL) -> Bool {
         guard url.scheme?.lowercased() == "https",
               url.host?.lowercased() == "github.com",
-              url.path.hasPrefix("/VintLin/skill-flow/releases/download/"),
+              url.user == nil,
+              url.password == nil,
+              url.port == nil,
+              !url.pathComponents.contains("..") else {
+            return false
+        }
+        let standardizedPath = url.standardized.path
+        return standardizedPath == "/VintLin/skill-flow/releases"
+            || standardizedPath.hasPrefix("/VintLin/skill-flow/releases/")
+    }
+
+    static func isAllowedAssetURL(_ url: URL, assetName: String) -> Bool {
+        guard url.scheme?.lowercased() == "https",
+              url.host?.lowercased() == "github.com",
+              url.user == nil,
+              url.password == nil,
+              url.port == nil,
+              !url.pathComponents.contains(".."),
               !assetName.isEmpty,
-              url.lastPathComponent == assetName else {
+              !assetName.contains("/"),
+              !assetName.contains("..") else {
+            return false
+        }
+        let components = url.standardized.pathComponents
+        guard components.count == 7,
+              components[0] == "/",
+              components[1] == "VintLin",
+              components[2] == "skill-flow",
+              components[3] == "releases",
+              components[4] == "download",
+              !components[5].isEmpty,
+              components[5] != ".",
+              components[5] != "..",
+              components[6] == assetName else {
             return false
         }
         return true

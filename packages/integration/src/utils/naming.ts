@@ -104,7 +104,7 @@ export function parseGitHubRepo(locator: string): { owner: string; repo: string 
   if (shorthandMatch) {
     const owner = shorthandMatch[1];
     const rawRepo = shorthandMatch[2];
-    if (!owner || !rawRepo) {
+    if (!owner || !rawRepo || owner === "~" || owner === "." || owner === "..") {
       return null;
     }
     return {
@@ -183,15 +183,22 @@ export function resolveProjectedSkillNames(
     bySkillName.set(item.skillName, group);
   }
 
+  const reservedNames = new Set<string>();
+  const collidingGroups: ProjectedSkillInput[][] = [];
+
   for (const group of bySkillName.values()) {
     if (group.length <= 1) {
       const item = group[0];
       if (item) {
         result.set(item.leafId, item.skillName);
+        reservedNames.add(item.skillName);
       }
       continue;
     }
+    collidingGroups.push(group);
+  }
 
+  for (const group of collidingGroups) {
     const preferredNames = group.map((item) => ({
       item,
       projectedName: buildProjectedSkillName(
@@ -199,35 +206,62 @@ export function resolveProjectedSkillNames(
         item.skillName,
         item.groupAuthor,
       ),
+      repoAuthorProjectedName: buildRepoAuthorProjectedSkillName(
+        item.groupName,
+        item.skillName,
+        item.groupAuthor,
+      ),
     }));
+
     const projectedNameCounts = new Map<string, number>();
+    const repoAuthorNameCounts = new Map<string, number>();
     for (const preferred of preferredNames) {
       projectedNameCounts.set(
         preferred.projectedName,
         (projectedNameCounts.get(preferred.projectedName) ?? 0) + 1,
       );
+      if (preferred.repoAuthorProjectedName) {
+        repoAuthorNameCounts.set(
+          preferred.repoAuthorProjectedName,
+          (repoAuthorNameCounts.get(preferred.repoAuthorProjectedName) ?? 0) + 1,
+        );
+      }
     }
 
+    const assignUnique = (leafId: string, baseName: string): void => {
+      let candidate = baseName;
+      let suffix = 2;
+      while (reservedNames.has(candidate)) {
+        candidate = `${baseName}-${suffix}`;
+        suffix += 1;
+      }
+      reservedNames.add(candidate);
+      result.set(leafId, candidate);
+    };
+
     for (const preferred of preferredNames) {
-      if ((projectedNameCounts.get(preferred.projectedName) ?? 0) === 1) {
+      if (
+        (projectedNameCounts.get(preferred.projectedName) ?? 0) === 1 &&
+        !reservedNames.has(preferred.projectedName)
+      ) {
+        reservedNames.add(preferred.projectedName);
         result.set(preferred.item.leafId, preferred.projectedName);
         continue;
       }
 
-      const repoAuthorProjectedName = buildRepoAuthorProjectedSkillName(
-        preferred.item.groupName,
-        preferred.item.skillName,
-        preferred.item.groupAuthor,
-      );
+      const repoAuthorProjectedName = preferred.repoAuthorProjectedName;
       if (
         repoAuthorProjectedName &&
-        (projectedNameCounts.get(repoAuthorProjectedName) ?? 0) === 0
+        (projectedNameCounts.get(repoAuthorProjectedName) ?? 0) === 0 &&
+        (repoAuthorNameCounts.get(repoAuthorProjectedName) ?? 0) === 1 &&
+        !reservedNames.has(repoAuthorProjectedName)
       ) {
+        reservedNames.add(repoAuthorProjectedName);
         result.set(preferred.item.leafId, repoAuthorProjectedName);
         continue;
       }
 
-      result.set(preferred.item.leafId, `${preferred.item.groupId}-${preferred.item.skillName}`);
+      assignUnique(preferred.item.leafId, `${preferred.item.groupId}-${preferred.item.skillName}`);
     }
   }
 

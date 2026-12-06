@@ -815,13 +815,30 @@ function expectOptionalSafeInteger(value: JsonValue | undefined, field: string):
 }
 
 function sanitizeForJson<T>(value: T): JsonValue {
-  return JSON.parse(JSON.stringify(value)) as JsonValue;
+  return stripUndefinedForJson(value);
 }
 
-export function buildBridgeParseFailure(command: string, failure: BridgeFailure): BridgeResponse {
-  return buildBridgeResponse({
-    command: command as BridgeRequest["command"],
-    ok: false,
-    errors: [failure],
-  });
+function stripUndefinedForJson(value: unknown): JsonValue {
+  if (value === null || typeof value === "string" || typeof value === "boolean") {
+    return value;
+  }
+  if (typeof value === "number") {
+    return Number.isFinite(value) ? value : null;
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => (item === undefined ? null : stripUndefinedForJson(item)));
+  }
+  if (typeof value === "object") {
+    if (value instanceof Date) {
+      return value.toISOString();
+    }
+    const out: { [key: string]: JsonValue } = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (v !== undefined) {
+        out[k] = stripUndefinedForJson(v);
+      }
+    }
+    return out;
+  }
+  return null;
 }

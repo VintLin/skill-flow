@@ -45,20 +45,6 @@ enum DesktopCardClickPolicy {
     }
 }
 
-struct DesktopRowHoverModifier: ViewModifier {
-    let isHovered: Bool
-    let overlayColor: Color
-
-    func body(content: Content) -> some View {
-        content
-            .overlay {
-                overlayColor
-                    .opacity(isHovered ? DesktopMotionTokens.rowHoverOpacityDelta : 0)
-            }
-            .animation(.easeOut(duration: DesktopMotionTokens.hoverDuration), value: isHovered)
-    }
-}
-
 private struct DesktopMotionButtonStyle: ButtonStyle {
     let kind: DesktopMotionButtonKind
     let theme: DesktopThemeMode

@@ -141,7 +141,7 @@ struct DesktopWorkspaceMemoryStore {
         if stateRootURL != nil {
             updateDesktopFile { file in
                 var next = file
-                next.agentDisplayVisibility = Dictionary(uniqueKeysWithValues: preferences.map { ($0.targetId, $0.isVisible) })
+                next.agentDisplayVisibility = Dictionary(preferences.map { ($0.targetId, $0.isVisible) }, uniquingKeysWith: { _, latest in latest })
                 return next
             }
             return

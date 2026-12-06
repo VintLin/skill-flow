@@ -51,84 +51,110 @@ export class DeploymentApplier {
     }
     const targetRoots = await this.resolveTrustedTargetRoots(actionableTargets);
 
+    const projectionsByKey = new Map<string, ProjectionRecord>();
+    const activeKeysByTargetPath = new Map<string, Set<string>>();
+    for (const projection of lockFile.projections) {
+      const key = this.projectionKey(projection);
+      projectionsByKey.set(key, projection);
+      if (projection.status === "active") {
+        this.addActivePathIndex(activeKeysByTargetPath, projection.targetPath, key);
+      }
+    }
+
+    const plannedActionByKey = new Map<string, DeploymentAction>();
     for (const action of actions) {
-      if (action.kind === "noop") {
-        continue;
-      }
+      plannedActionByKey.set(this.projectionKey(action), action);
+    }
 
-      this.assertManagedTargetPath(
-        action.target,
-        action.targetPath,
-        targetRoots,
-        action.kind === "remove" ? action.targetRootPath : undefined,
-      );
+    const ensuredDirs = new Set<string>();
+    const ensureDirOnce = async (dirPath: string): Promise<void> => {
+      if (ensuredDirs.has(dirPath)) return;
+      await ensureDir(dirPath);
+      ensuredDirs.add(dirPath);
+    };
 
-      if (action.kind === "blocked") {
-        this.upsertProjection(lockFile, action, "blocked");
-        applied.push(action);
-        continue;
-      }
+    try {
+      for (const action of actions) {
+        if (action.kind === "noop") {
+          continue;
+        }
 
-      if (action.kind === "remove") {
+        this.assertManagedTargetPath(
+          action.target,
+          action.targetPath,
+          targetRoots,
+          action.kind === "remove" ? action.targetRootPath : undefined,
+        );
+
+        if (action.kind === "blocked") {
+          this.upsertIndexedProjection(projectionsByKey, activeKeysByTargetPath, action, "blocked");
+          applied.push(action);
+          continue;
+        }
+
+        if (action.kind === "remove") {
+          if (
+            (await pathExists(action.targetPath)) &&
+            !this.hasPersistentOwnerForPath(activeKeysByTargetPath, plannedActionByKey, action)
+          ) {
+            await removePath(action.targetPath);
+          }
+          this.upsertIndexedProjection(projectionsByKey, activeKeysByTargetPath, action, "removed");
+          applied.push(action);
+          continue;
+        }
+
+        await ensureDirOnce(path.dirname(action.targetPath));
         if (
-          (await pathExists(action.targetPath)) &&
-          !(await this.hasPersistentOwnerForPath(lockFile, actions, action))
+          action.previousTargetPath &&
+          action.previousTargetPath !== action.targetPath &&
+          (await pathExists(action.previousTargetPath))
         ) {
-          await removePath(action.targetPath);
+          this.assertManagedTargetPath(
+            action.target,
+            action.previousTargetPath,
+            targetRoots,
+            action.previousTargetRootPath,
+          );
+          if (!this.hasPersistentOwnerForPath(activeKeysByTargetPath, plannedActionByKey, action, action.previousTargetPath)) {
+            await removePath(action.previousTargetPath);
+          }
         }
-        this.upsertProjection(lockFile, action, "removed");
-        applied.push(action);
-        continue;
-      }
 
-      await ensureDir(path.dirname(action.targetPath));
-      if (
-        action.previousTargetPath &&
-        action.previousTargetPath !== action.targetPath &&
-        (await pathExists(action.previousTargetPath))
-      ) {
-        this.assertManagedTargetPath(
-          action.target,
-          action.previousTargetPath,
-          targetRoots,
-          action.previousTargetRootPath,
-        );
-        if (!(await this.hasPersistentOwnerForPath(lockFile, actions, action, action.previousTargetPath))) {
-          await removePath(action.previousTargetPath);
+        if (
+          action.relocateExternalToTargetPath &&
+          (await pathExists(action.targetPath))
+        ) {
+          this.assertManagedTargetPath(
+            action.target,
+            action.relocateExternalToTargetPath,
+            targetRoots,
+          );
+          await ensureDirOnce(path.dirname(action.relocateExternalToTargetPath));
+          await fs.rename(action.targetPath, action.relocateExternalToTargetPath);
         }
-      }
 
-      if (
-        action.relocateExternalToTargetPath &&
-        (await pathExists(action.targetPath))
-      ) {
-        this.assertManagedTargetPath(
-          action.target,
-          action.relocateExternalToTargetPath,
-          targetRoots,
-        );
-        await ensureDir(path.dirname(action.relocateExternalToTargetPath));
-        await fs.rename(action.targetPath, action.relocateExternalToTargetPath);
-      }
+        if (
+          action.strategy === "symlink" &&
+          !action.relocateExternalToTargetPath &&
+          (await this.isExactSymlink(action.targetPath, action.sourcePath))
+        ) {
+          this.upsertIndexedProjection(projectionsByKey, activeKeysByTargetPath, action, "active");
+          applied.push(action);
+          continue;
+        }
 
-      if (
-        action.strategy === "symlink" &&
-        !action.relocateExternalToTargetPath &&
-        (await this.isExactSymlink(action.targetPath, action.sourcePath))
-      ) {
-        this.upsertProjection(lockFile, action, "active");
+        if (action.strategy === "symlink") {
+          await createSymlink(action.sourcePath, action.targetPath);
+        } else {
+          await copyDirectory(action.sourcePath, action.targetPath);
+        }
+
+        this.upsertIndexedProjection(projectionsByKey, activeKeysByTargetPath, action, "active");
         applied.push(action);
-        continue;
       }
-
-      if (action.strategy === "symlink") {
-        await createSymlink(action.sourcePath, action.targetPath);
-      } else {
-        await copyDirectory(action.sourcePath, action.targetPath);
-      }
-
-      this.upsertProjection(lockFile, action, "active");
-      applied.push(action);
+    } finally {
+      lockFile.projections = [...projectionsByKey.values()];
     }
 
     return ok({ applied });
@@ -148,39 +174,58 @@ export class DeploymentApplier {
     }
   }
 
-  private async hasPersistentOwnerForPath(
-    lockFile: LockFile,
-    actions: DeploymentAction[],
+  private hasPersistentOwnerForPath(
+    activeKeysByTargetPath: ReadonlyMap<string, Set<string>>,
+    plannedActionByKey: ReadonlyMap<string, DeploymentAction>,
     action: DeploymentAction,
     targetPath = action.targetPath,
-  ): Promise<boolean> {
-    const samePathProjections = lockFile.projections.filter(
-      (projection) =>
-        projection.status === "active" &&
-        projection.targetPath === targetPath &&
-        !this.matchesAction(projection, action),
-    );
-    if (samePathProjections.length === 0) {
+  ): boolean {
+    const keys = activeKeysByTargetPath.get(targetPath);
+    if (!keys || keys.size === 0) {
       return false;
     }
-
-    return samePathProjections.some((projection) => {
-      const plannedAction = actions.find(
-        (candidate) =>
-          candidate.sourceId === projection.sourceId &&
-          candidate.leafId === projection.leafId &&
-          candidate.target === projection.target,
-      );
-      return plannedAction?.kind !== "remove";
-    });
+    const selfKey = this.projectionKey(action);
+    for (const key of keys) {
+      if (key === selfKey) {
+        continue;
+      }
+      if (plannedActionByKey.get(key)?.kind !== "remove") {
+        return true;
+      }
+    }
+    return false;
   }
 
-  private matchesAction(projection: ProjectionRecord, action: DeploymentAction): boolean {
-    return (
-      projection.sourceId === action.sourceId &&
-      projection.leafId === action.leafId &&
-      projection.target === action.target
-    );
+  private projectionKey(item: Pick<ProjectionRecord, "projectId" | "sourceId" | "leafId" | "target">): string {
+    return `${item.projectId ?? ""}\0${item.sourceId}\0${item.leafId}\0${item.target}`;
+  }
+
+  private addActivePathIndex(
+    index: Map<string, Set<string>>,
+    targetPath: string,
+    key: string,
+  ): void {
+    let set = index.get(targetPath);
+    if (!set) {
+      set = new Set();
+      index.set(targetPath, set);
+    }
+    set.add(key);
+  }
+
+  private removeActivePathIndex(
+    index: Map<string, Set<string>>,
+    targetPath: string,
+    key: string,
+  ): void {
+    const set = index.get(targetPath);
+    if (!set) {
+      return;
+    }
+    set.delete(key);
+    if (set.size === 0) {
+      index.delete(targetPath);
+    }
   }
 
   private async resolveTrustedTargetRoots(
@@ -200,11 +245,18 @@ export class DeploymentApplier {
     return new Map([...detectedRoots, ...explicitRoots]);
   }
 
-  private upsertProjection(
-    lockFile: LockFile,
+  private upsertIndexedProjection(
+    projectionsByKey: Map<string, ProjectionRecord>,
+    activeKeysByTargetPath: Map<string, Set<string>>,
     action: DeploymentAction,
     status: ProjectionRecord["status"],
   ): void {
+    const key = this.projectionKey(action);
+    const previous = projectionsByKey.get(key);
+    if (previous?.status === "active") {
+      this.removeActivePathIndex(activeKeysByTargetPath, previous.targetPath, key);
+    }
+
     const nextProjection: ProjectionRecord = {
       ...(action.projectId ? { projectId: action.projectId } : {}),
       target: action.target,
@@ -218,10 +270,11 @@ export class DeploymentApplier {
       updatedAt: new Date().toISOString(),
     };
 
-    lockFile.projections = [
-      ...lockFile.projections.filter((projection) => !this.matchesAction(projection, action)),
-      nextProjection,
-    ];
+    projectionsByKey.delete(key);
+    projectionsByKey.set(key, nextProjection);
+    if (status === "active") {
+      this.addActivePathIndex(activeKeysByTargetPath, nextProjection.targetPath, key);
+    }
   }
 
   private assertManagedTargetPath(

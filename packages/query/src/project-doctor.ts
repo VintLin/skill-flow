@@ -95,7 +95,13 @@ export async function checkProjectHealth(requestedPath: string, store: StateStor
       continue;
     }
     let identity = path.resolve(rootPath);
-    try { identity = await fs.realpath(rootPath); } catch { /* readdir below classifies absence and read failures */ }
+    try {
+      identity = await fs.realpath(rootPath);
+      if (identity !== projectPath && !isPathInside(projectPath, identity)) {
+        inspection.incomplete(rootPath, "Configured Skill root resolves outside the project", { target: definition.id });
+        continue;
+      }
+    } catch { /* readdir below classifies absence and read failures */ }
     let root = rootsByIdentity.get(identity);
     if (!root) {
       root = { path: identity, targets: [], status: "scanned" };
@@ -112,23 +118,45 @@ export async function checkProjectHealth(requestedPath: string, store: StateStor
       sourceId: id, enabledTargets: draft.enabledTargets, selectedLeafIds: draft.selectedLeafIds, selectionMode: "selected" as const,
     }])) };
     const names = new DeploymentReconciler().projectedLinkNameMaps(scopedManifest, state.lockFile);
+    const definitionById = new Map(definitions.map((item) => [item.id, item]));
+    const leafById = new Map(state.lockFile.leafInventory.map((item) => [item.id, item]));
+    const sourceById = new Map(state.manifest.sources.map((item) => [item.id, item]));
+    const leavesByRoot = new Map<ProjectCheckRoot, LeafRecord[]>();
+    for (const applied of Object.values(drafts)) {
+      const seenRoots = new Set<ProjectCheckRoot>();
+      for (const agent of applied.enabledTargets) {
+        const appliedRoot = rootForTarget.get(agent);
+        if (!appliedRoot || seenRoots.has(appliedRoot)) continue;
+        seenRoots.add(appliedRoot);
+        let list = leavesByRoot.get(appliedRoot);
+        if (!list) {
+          list = [];
+          leavesByRoot.set(appliedRoot, list);
+        }
+        for (const id of applied.selectedLeafIds) {
+          const item = leafById.get(id);
+          if (item) list.push(item);
+        }
+      }
+    }
     for (const [sourceId, draft] of Object.entries(drafts)) {
+      const source = sourceById.get(sourceId);
+      const sourceLabel = source?.displayName ?? sourceId;
       for (const target of draft.enabledTargets) {
         const root = rootForTarget.get(target);
-        const definition = definitions.find((item) => item.id === target);
+        const definition = definitionById.get(target);
         if (!root || !definition) {
           if (draft.selectedLeafIds.length) inspection.incomplete(projectPath, `Agent '${target}' has no supported project root`, { sourceId, target });
           continue;
         }
+        const rootLeaves = leavesByRoot.get(root) ?? [];
         for (const leafId of draft.selectedLeafIds) {
-          const leaf = state.lockFile.leafInventory.find((item) => item.id === leafId);
-          const context = { sourceId, sourceLabel: state.manifest.sources.find((item) => item.id === sourceId)?.displayName ?? sourceId,
-            leafId, target, targets: root.targets };
+          const leaf = leafById.get(leafId);
+          const context = { sourceId, sourceLabel, leafId, target, targets: root.targets };
           if (!leaf) {
             issues.push({ ...context, path: root.path, severity: "error", code: "PROJECT_SKILL_MISSING", message: "Applied Skill is missing from the current source inventory." });
             continue;
           }
-          const source = state.manifest.sources.find((item) => item.id === sourceId);
           const candidateNames = buildProjectedSkillNameCandidates({
             preferredName: names.get(target)?.get(leafId) ?? leaf.linkName,
             groupId: sourceId, groupName: source?.displayName ?? sourceId,
@@ -138,12 +166,7 @@ export async function checkProjectHealth(requestedPath: string, store: StateStor
           // Earlier applications can retain a short name when later groups disambiguate.
           const candidates = [...new Set([...candidateNames, leaf.linkName])]
             .map((name) => path.join(root.path, name)).filter((candidate) => isPathInside(root.path, candidate));
-          const otherLeaves = Object.values(drafts)
-            .filter((applied) => applied.enabledTargets.some((agent) => rootForTarget.get(agent) === root))
-            .flatMap((applied) => applied.selectedLeafIds)
-            .filter((id) => id !== leaf.id)
-            .map((id) => state.lockFile.leafInventory.find((item) => item.id === id))
-            .filter((item): item is LeafRecord => item !== undefined);
+          const otherLeaves = rootLeaves.filter((item) => item.id !== leaf.id);
           const targetPath = await resolveExpectedProjectPath(candidates, leaf, definition, expected, inspection, context, otherLeaves);
           if (!targetPath) {
             inspection.incomplete(root.path, "No safe deployment name is available", context);

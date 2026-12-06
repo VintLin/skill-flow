@@ -6,15 +6,23 @@ const execFileAsync = promisify(execFile);
 /** Default wall-clock budget for network-bound git operations (clone/fetch). */
 export const DEFAULT_GIT_COMMAND_TIMEOUT_MS = 300_000;
 
+let cachedGitAvailable: { pathEnv: string | undefined; value: boolean } | undefined;
+
 export async function isGitAvailable(): Promise<boolean> {
+  const pathEnv = process.env.PATH;
+  if (cachedGitAvailable && cachedGitAvailable.pathEnv === pathEnv) {
+    return cachedGitAvailable.value;
+  }
   try {
     await execFileAsync("git", ["--version"], {
       encoding: "utf8",
       env: process.env,
       timeout: 10_000,
     });
+    cachedGitAvailable = { pathEnv, value: true };
     return true;
   } catch {
+    cachedGitAvailable = { pathEnv, value: false };
     return false;
   }
 }

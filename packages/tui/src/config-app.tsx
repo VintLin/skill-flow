@@ -1870,19 +1870,6 @@ function useTerminalSize(stdout: NodeJS.WritableStream) {
   return size;
 }
 
-function buildSaveStatusLabel(saveState: SaveState) {
-  if (saveState.phase === "saving") {
-    return "Saving";
-  }
-  if (saveState.phase === "saved") {
-    return "Saved";
-  }
-  if (saveState.phase === "failed") {
-    return "Failed";
-  }
-  return "Clean";
-}
-
 function buildPreviewLabel({
   blockedCount,
   changeCount,
@@ -1907,73 +1894,6 @@ function buildPreviewLabel({
     return `${blockedCount} blocked`;
   }
   return `${changeCount} changes`;
-}
-
-function buildAlerts({
-  deleteState,
-  failedBootMessages,
-  isSelectedDelete,
-  previewState,
-  projectionWarningsByLeafId,
-  saveState,
-  selectedDraft,
-  selectedSummary,
-  updateState,
-}: {
-  deleteState: DeleteState;
-  failedBootMessages: string[];
-  isSelectedDelete: boolean;
-  previewState: PreviewState;
-  projectionWarningsByLeafId: ProjectionWarningMap;
-  saveState: SaveState;
-  selectedDraft: DraftBinding;
-  selectedSummary: WorkflowSummary;
-  updateState: UpdateState;
-}) {
-  const alerts: AlertItem[] = [];
-
-  if (updateState.phase === "failed" && updateState.message) {
-    alerts.push({ level: "error", message: `Update failed: ${updateState.message}` });
-  }
-  if (isSelectedDelete && deleteState.phase === "failed" && deleteState.message) {
-    alerts.push({ level: "error", message: `Delete failed: ${deleteState.message}` });
-  }
-  if (saveState.phase === "failed" && saveState.message) {
-    alerts.push({ level: "error", message: `Save failed: ${saveState.message}` });
-  }
-  if (previewState.errorMessage) {
-    alerts.push({ level: "error", message: `Preview failed: ${previewState.errorMessage}` });
-  }
-  for (const failedBootMessage of failedBootMessages) {
-    alerts.push({ level: "error", message: `Boot issue: ${failedBootMessage}` });
-  }
-
-  for (const action of previewState.actions) {
-    if (action.kind === "blocked" && action.reason) {
-      alerts.push({ level: "blocked", message: action.reason });
-    }
-  }
-
-  for (const leaf of selectedSummary.leafs) {
-    if (!selectedDraft.selectedLeafIds.includes(leaf.id)) {
-      continue;
-    }
-    for (const warning of leaf.metadataWarnings) {
-      alerts.push({ level: "warning", message: warning });
-    }
-    for (const warning of projectionWarningsByLeafId[leaf.id] ?? []) {
-      alerts.push({ level: "warning", message: warning });
-    }
-  }
-
-  if ((selectedSummary.lock?.invalidLeafs.length ?? 0) > 0) {
-    alerts.push({
-      level: "warning",
-      message: `${selectedSummary.lock?.invalidLeafs.length ?? 0} invalid skill entries skipped`,
-    });
-  }
-
-  return alerts;
 }
 
 export function buildDetailMetadataRows({

@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import type {
@@ -91,15 +92,17 @@ export class UsageStore {
       const byDate = new Map<string, UsageObservationV1[]>();
       for (const observation of accepted) {
         const date = observation.observedAt.slice(0, 10);
-        byDate.set(date, [...(byDate.get(date) ?? []), observation]);
+        pushToBucket(byDate, date, observation);
       }
 
-      for (const [date, observations] of byDate) {
-        const filePath = this.observationPath(date);
-        await ensureDir(path.dirname(filePath));
-        const lines = observations.map((observation) => JSON.stringify(observation)).join("\n");
-        await fs.appendFile(filePath, `${lines}\n`, "utf8");
-      }
+      await Promise.all(
+        [...byDate.entries()].map(async ([date, observations]) => {
+          const filePath = this.observationPath(date);
+          await ensureDir(path.dirname(filePath));
+          const lines = observations.map((observation) => JSON.stringify(observation)).join("\n");
+          await fs.appendFile(filePath, `${lines}\n`, "utf8");
+        }),
+      );
 
       return {
         accepted: accepted.length,
@@ -169,13 +172,26 @@ export class UsageStore {
   }
 
   async readSnapshot(filters: UsageSnapshotFilters = {}): Promise<UsageSnapshot> {
-    const observations = await this.readObservations();
-    const coverageState = await this.readCoverageState();
+    await this.init();
+    const dateEntries = await this.listObservationDateFiles();
+    const boundedWindow = computeBoundedDateFileWindow(filters.range);
+    const [observations, coverageState, coverageDatesFromFiles] = await Promise.all([
+      this.readObservationsFromEntries(
+        boundedWindow
+          ? dateEntries.filter(
+            (entry) => entry.date >= boundedWindow.minDate && entry.date <= boundedWindow.maxDate,
+          )
+          : dateEntries,
+      ),
+      this.readCoverageState(),
+      boundedWindow ? this.resolveCoverageDateBounds(dateEntries) : Promise.resolve(undefined),
+    ]);
     return buildUsageSnapshot({
       observations,
       coverage: coverageState.coverage,
       diagnostics: coverageState.diagnostics,
       filters,
+      coverageDatesFromFiles,
     });
   }
 
@@ -208,51 +224,117 @@ export class UsageStore {
   }
 
   private observationPath(date: string): string {
+    if (!ISO_DATE_ONLY_RE.test(date)) {
+      throw new Error(`Invalid observation date partition: ${date}`);
+    }
     return path.join(this.observationsRoot, `${date}.jsonl`);
   }
 
-  private async readAllObservationsUnlocked(): Promise<UsageObservationV1[]> {
-    const observations: UsageObservationV1[] = [];
-    for (const entry of await this.safeReadDir(this.observationsRoot)) {
-      if (!entry.endsWith(".jsonl")) {
-        continue;
-      }
-      const raw = await fs.readFile(path.join(this.observationsRoot, entry), "utf8").catch(() => "");
-      for (const line of raw.split("\n")) {
-        if (!line.trim()) {
-          continue;
-        }
-        try {
-          const parsed = JSON.parse(line) as unknown;
-          if (isValidObservation(parsed)) {
-            observations.push(parsed);
-          }
-        } catch {
-          // Corrupt historical lines are ignored by snapshot reads; collectors record diagnostics separately.
-        }
+  private async listObservationDateFiles(): Promise<Array<{ entry: string; date: string }>> {
+    const entries = await this.safeReadDir(this.observationsRoot);
+    const parsed: Array<{ entry: string; date: string }> = [];
+    for (const entry of entries) {
+      if (!entry.endsWith(".jsonl")) continue;
+      const date = entry.slice(0, -".jsonl".length);
+      if (ISO_DATE_ONLY_RE.test(date)) {
+        parsed.push({ entry, date });
       }
     }
-    observations.sort((left, right) => left.observedAt.localeCompare(right.observedAt));
+    parsed.sort((left, right) => (left.date < right.date ? -1 : left.date > right.date ? 1 : 0));
+    return parsed;
+  }
+
+  private async resolveCoverageDateBounds(
+    dateEntries: Array<{ entry: string; date: string }>,
+  ): Promise<{ from: string; to: string } | undefined> {
+    let from: string | undefined;
+    for (let i = 0; i < dateEntries.length; i += 1) {
+      if ((await this.readObservationsFromEntries([dateEntries[i]!])).length > 0) {
+        from = dateEntries[i]!.date;
+        break;
+      }
+    }
+    if (!from) return undefined;
+    let to = from;
+    for (let i = dateEntries.length - 1; i >= 0; i -= 1) {
+      if (dateEntries[i]!.date === from) break;
+      if ((await this.readObservationsFromEntries([dateEntries[i]!])).length > 0) {
+        to = dateEntries[i]!.date;
+        break;
+      }
+    }
+    return { from, to };
+  }
+
+  private async readAllObservationsUnlocked(): Promise<UsageObservationV1[]> {
+    const dateEntries = await this.listObservationDateFiles();
+    return this.readObservationsFromEntries(dateEntries);
+  }
+
+  private async readObservationsFromEntries(
+    dateEntries: Array<{ entry: string; date: string }>,
+  ): Promise<UsageObservationV1[]> {
+    const perFile = await Promise.all(
+      dateEntries.map(async ({ entry }) => {
+        const raw = await fs.readFile(path.join(this.observationsRoot, entry), "utf8").catch(() => "");
+        if (!raw) return [];
+        const fileObs: UsageObservationV1[] = [];
+        let start = 0;
+        while (start < raw.length) {
+          let end = raw.indexOf("\n", start);
+          if (end === -1) end = raw.length;
+          const line = raw.slice(start, end).trim();
+          start = end + 1;
+          if (!line || line.length > 1024) continue;
+          try {
+            const parsed = JSON.parse(line) as unknown;
+            if (isValidObservationShape(parsed)) {
+              fileObs.push(parsed);
+            }
+          } catch {
+            // Corrupt historical lines are ignored by snapshot reads; collectors record diagnostics separately.
+          }
+        }
+        return fileObs;
+      }),
+    );
+    const observations: UsageObservationV1[] = [];
+    for (const chunk of perFile) {
+      for (const item of chunk) observations.push(item);
+    }
+    observations.sort((left, right) => (left.observedAt < right.observedAt ? -1 : left.observedAt > right.observedAt ? 1 : 0));
     return observations;
   }
 
   private async replaceAllObservationsUnlocked(observations: UsageObservationV1[]): Promise<void> {
     await ensureDir(this.observationsRoot);
-    for (const entry of await this.safeReadDir(this.observationsRoot)) {
-      if (entry.endsWith(".jsonl")) {
-        await fs.rm(path.join(this.observationsRoot, entry), { force: true });
-      }
-    }
+    const sorted = [...observations].sort((left, right) =>
+      left.observedAt < right.observedAt ? -1 : left.observedAt > right.observedAt ? 1 : 0,
+    );
     const byDate = new Map<string, UsageObservationV1[]>();
-    for (const observation of observations.sort((left, right) => left.observedAt.localeCompare(right.observedAt))) {
+    for (const observation of sorted) {
       const date = observation.observedAt.slice(0, 10);
-      byDate.set(date, [...(byDate.get(date) ?? []), observation]);
+      pushToBucket(byDate, date, observation);
     }
-    for (const [date, dateObservations] of byDate) {
-      const filePath = this.observationPath(date);
-      const lines = dateObservations.map((observation) => JSON.stringify(observation)).join("\n");
-      await fs.writeFile(filePath, `${lines}\n`, "utf8");
-    }
+
+    const existingEntries = await this.safeReadDir(this.observationsRoot);
+    const nextFileNames = new Set<string>();
+    await Promise.all(
+      [...byDate.entries()].map(async ([date, dateObservations]) => {
+        const filePath = this.observationPath(date);
+        nextFileNames.add(`${date}.jsonl`);
+        const lines = dateObservations.map((observation) => JSON.stringify(observation)).join("\n");
+        const tempPath = `${filePath}.${process.pid}.${randomUUID()}.tmp`;
+        await fs.writeFile(tempPath, `${lines}\n`, "utf8");
+        await fs.rename(tempPath, filePath);
+      }),
+    );
+
+    await Promise.all(
+      existingEntries
+        .filter((entry) => entry.endsWith(".jsonl") && !nextFileNames.has(entry))
+        .map((entry) => fs.rm(path.join(this.observationsRoot, entry), { force: true })),
+    );
   }
 
   private async safeReadDir(directory: string): Promise<string[]> {
@@ -275,6 +357,7 @@ function buildUsageSnapshot(input: {
   coverage: UsageAgentCoverage[];
   diagnostics: UsageDiagnostic[];
   filters: UsageSnapshotFilters;
+  coverageDatesFromFiles?: { from: string; to: string } | undefined;
 }): UsageSnapshot {
   const generatedAt = new Date().toISOString();
   const limits = normalizeLimits(input.filters.limits);
@@ -284,25 +367,75 @@ function buildUsageSnapshot(input: {
   const agents = input.filters.filters?.agents ?? [];
   const skillRefs = input.filters.filters?.skillRefs ?? [];
   const projectRefs = input.filters.filters?.projectRefs ?? [];
-  const filtered = input.observations.filter((observation) => {
-    const timestamp = Date.parse(observation.observedAt);
-    if (!Number.isFinite(timestamp) || timestamp < Date.parse(range.startAt) || timestamp > Date.parse(range.endAt)) {
-      return false;
+
+  const confidenceSet = new Set(confidence);
+  const agentSet = agents.length > 0 ? new Set(agents) : null;
+  const skillRefSet = skillRefs.length > 0 ? new Set(skillRefs) : null;
+  const projectRefSet = projectRefs.length > 0 ? new Set(projectRefs) : null;
+  const startMs = Date.parse(range.startAt);
+  const endMs = range.filterEndMs;
+
+  const observed: UsageObservationV1[] = [];
+  const observedTimestamps: number[] = [];
+  let inferredCount = 0;
+  let coverageFrom = input.coverageDatesFromFiles?.from ?? null;
+  let coverageTo = input.coverageDatesFromFiles?.to ?? null;
+
+  for (const observation of input.observations) {
+    if (!input.coverageDatesFromFiles) {
+      const date = observation.observedAt.slice(0, 10);
+      if (coverageFrom === null || date < coverageFrom) coverageFrom = date;
+      if (coverageTo === null || date > coverageTo) coverageTo = date;
     }
-    if (!confidence.includes(observation.confidence)) return false;
-    if (observation.confidence === "inferred" && !includeInferred) return false;
-    if (agents.length > 0 && !agents.includes(observation.agent)) return false;
-    if (skillRefs.length > 0 && (!observation.skillRef || !skillRefs.includes(observation.skillRef))) return false;
-    if (projectRefs.length > 0 && (!observation.projectRef || !projectRefs.includes(observation.projectRef))) return false;
-    return true;
-  });
-  const observed = filtered.filter((item) => item.confidence === "observed");
-  const inferred = filtered.filter((item) => item.confidence === "inferred");
-  const coverageDates = input.observations.map((item) => item.observedAt.slice(0, 10)).sort();
+    const timestamp = Date.parse(observation.observedAt);
+    if (!Number.isFinite(timestamp) || timestamp < startMs || timestamp > endMs) {
+      continue;
+    }
+    if (!confidenceSet.has(observation.confidence)) continue;
+    if (observation.confidence === "inferred" && !includeInferred) continue;
+    if (agentSet && !agentSet.has(observation.agent)) continue;
+    if (skillRefSet && (!observation.skillRef || !skillRefSet.has(observation.skillRef))) continue;
+    if (projectRefSet && (!observation.projectRef || !projectRefSet.has(observation.projectRef))) continue;
+    if (observation.confidence === "observed") {
+      observed.push(observation);
+      observedTimestamps.push(timestamp);
+    } else {
+      inferredCount += 1;
+    }
+  }
+
   const allTopSkills = buildTopSkills(observed);
   const allTopAgents = buildTopAgents(observed);
+  const allProjects = buildProjectBreakdown(observed);
   const matrix = prioritizeMatrixEntries(buildSkillAgentMatrix(observed), allTopSkills, allTopAgents, limits);
   const chartSkillKeys = new Set(allTopSkills.slice(0, limits.chartSkills).map((item) => item.key));
+
+  const activeSkills = new Set<string>();
+  const activeAgents = new Set<string>();
+  const activeProjects = new Set<string>();
+  for (const item of observed) {
+    const key = skillGroupKey(item);
+    if (key !== "__unmatched__") activeSkills.add(key);
+    activeAgents.add(item.agent);
+    if (item.projectRef) activeProjects.add(item.projectRef);
+  }
+
+  const recentLimit = limits.recentObservations;
+  const recentObservations = [...observed]
+    .sort((left, right) => (right.observedAt < left.observedAt ? -1 : right.observedAt > left.observedAt ? 1 : 0))
+    .slice(0, recentLimit)
+    .map((observation) => ({
+      observedAt: observation.observedAt,
+      agent: observation.agent,
+      skillRef: observation.skillRef,
+      skillLabel: observation.skillLabel ?? observation.skillRef ?? "Unmatched skill",
+      projectRef: observation.projectRef,
+      projectLabel: observation.projectLabel || DEFAULT_PROJECT_LABEL,
+      evidenceKind: observation.evidenceKind,
+      confidence: observation.confidence,
+      outcome: observation.outcome,
+      sourceKind: observation.sourceKind,
+    }));
 
   return {
     schemaVersion: USAGE_SCHEMA_VERSION,
@@ -310,8 +443,8 @@ function buildUsageSnapshot(input: {
     range: {
       from: range.from,
       to: range.to,
-      coverageFrom: coverageDates[0] ?? null,
-      coverageTo: coverageDates[coverageDates.length - 1] ?? null,
+      coverageFrom,
+      coverageTo,
       startAt: range.startAt,
       endAt: range.endAt,
       preset: range.preset,
@@ -325,128 +458,216 @@ function buildUsageSnapshot(input: {
     },
     kpis: {
       observedUses: observed.length,
-      activeSkills: new Set(observed.map(skillGroupKey).filter((item) => item !== "__unmatched__")).size,
-      activeAgents: new Set(observed.map((item) => item.agent)).size,
-      activeProjects: new Set(observed.map((item) => item.projectRef).filter(Boolean)).size,
+      activeSkills: activeSkills.size,
+      activeAgents: activeAgents.size,
+      activeProjects: activeProjects.size,
       lastObservedAt: observed.at(-1)?.observedAt ?? null,
-      inferredSignals: inferred.length,
+      inferredSignals: inferredCount,
       totalSkills: 0,
-      usedSkills: new Set(observed.map(skillGroupKey).filter((item) => item !== "__unmatched__")).size,
+      usedSkills: activeSkills.size,
       skillRuns: observed.length,
       chatRecords: observed.length,
     },
     dailySeries: buildDailySeries(observed),
     topSkills: allTopSkills.slice(0, limits.topSkills),
     topAgents: allTopAgents.slice(0, limits.topAgents),
-    timeBuckets: buildTimeBuckets(observed, range, chartSkillKeys),
-    hourlyActivity: buildHourlyActivity(observed),
+    timeBuckets: buildTimeBuckets(observed, observedTimestamps, range, chartSkillKeys),
+    hourlyActivity: buildHourlyActivity(observed, observedTimestamps),
     skillAgentMatrix: matrix.slice(0, limits.matrixEntries),
-    projectBreakdown: buildProjectBreakdown(observed).slice(0, limits.projects),
+    projectBreakdown: allProjects.slice(0, limits.projects),
     agentCoverage: input.coverage,
-    recentObservations: [...observed]
-      .sort((left, right) => right.observedAt.localeCompare(left.observedAt))
-      .slice(0, limits.recentObservations)
-      .map((observation) => ({
-        observedAt: observation.observedAt,
-        agent: observation.agent,
-        skillRef: observation.skillRef,
-        skillLabel: observation.skillLabel ?? observation.skillRef ?? "Unmatched skill",
-        projectRef: observation.projectRef,
-        projectLabel: observation.projectLabel || DEFAULT_PROJECT_LABEL,
-        evidenceKind: observation.evidenceKind,
-        confidence: observation.confidence,
-        outcome: observation.outcome,
-        sourceKind: observation.sourceKind,
-      })),
+    recentObservations,
     diagnostics: input.diagnostics,
     truncation: {
       topSkillsTruncated: allTopSkills.length > limits.topSkills,
       topAgentsTruncated: allTopAgents.length > limits.topAgents,
       chartSkillsTruncated: allTopSkills.length > limits.chartSkills,
-      projectsTruncated: buildProjectBreakdown(observed).length > limits.projects,
+      projectsTruncated: allProjects.length > limits.projects,
       matrixTruncated: matrix.length > limits.matrixEntries,
       recentObservationsTruncated: observed.length > limits.recentObservations,
     },
   };
 }
 
+function pushToBucket<K, V>(map: Map<K, V[]>, key: K, value: V): void {
+  let bucket = map.get(key);
+  if (!bucket) {
+    bucket = [];
+    map.set(key, bucket);
+  }
+  bucket.push(value);
+}
+
 function buildDailySeries(observations: UsageObservationV1[]): UsageSnapshot["dailySeries"] {
-  const buckets = new Map<string, UsageObservationV1[]>();
+  const buckets = new Map<
+    string,
+    {
+      observedUses: number;
+      inferredSignals: number;
+      byAgent: Map<string, { observedUses: number; inferredSignals: number }>;
+    }
+  >();
   for (const observation of observations) {
     const date = observation.observedAt.slice(0, 10);
-    buckets.set(date, [...(buckets.get(date) ?? []), observation]);
+    let bucket = buckets.get(date);
+    if (!bucket) {
+      bucket = { observedUses: 0, inferredSignals: 0, byAgent: new Map() };
+      buckets.set(date, bucket);
+    }
+    let agentBucket = bucket.byAgent.get(observation.agent);
+    if (!agentBucket) {
+      agentBucket = { observedUses: 0, inferredSignals: 0 };
+      bucket.byAgent.set(observation.agent, agentBucket);
+    }
+    if (observation.confidence === "observed") {
+      bucket.observedUses += 1;
+      agentBucket.observedUses += 1;
+    } else {
+      bucket.inferredSignals += 1;
+      agentBucket.inferredSignals += 1;
+    }
   }
 
-  return [...buckets.entries()].sort(([left], [right]) => left.localeCompare(right)).map(([date, items]) => {
-    const agents = new Map<string, UsageObservationV1[]>();
-    for (const item of items) {
-      agents.set(item.agent, [...(agents.get(item.agent) ?? []), item]);
-    }
-    return {
+  return [...buckets.entries()]
+    .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
+    .map(([date, bucket]) => ({
       date,
-      observedUses: items.filter((item) => item.confidence === "observed").length,
-      inferredSignals: items.filter((item) => item.confidence === "inferred").length,
-      byAgent: [...agents.entries()].map(([agent, agentItems]) => ({
+      observedUses: bucket.observedUses,
+      inferredSignals: bucket.inferredSignals,
+      byAgent: [...bucket.byAgent.entries()].map(([agent, counts]) => ({
         agent: agent as UsageSnapshot["dailySeries"][number]["byAgent"][number]["agent"],
-        observedUses: agentItems.filter((item) => item.confidence === "observed").length,
-        inferredSignals: agentItems.filter((item) => item.confidence === "inferred").length,
+        observedUses: counts.observedUses,
+        inferredSignals: counts.inferredSignals,
       })),
-    };
-  });
+    }));
 }
 
 function buildTopSkills(observations: UsageObservationV1[]): UsageSnapshot["topSkills"] {
-  const buckets = new Map<string, UsageObservationV1[]>();
+  const buckets = new Map<
+    string,
+    {
+      first: UsageObservationV1;
+      observedUses: number;
+      inferredSignals: number;
+      lastObservedAt: string | null;
+      agents: Set<UsageObservationV1["agent"]>;
+      projects: Map<string, { projectRef: string | null; projectLabel: string }>;
+    }
+  >();
   for (const observation of observations) {
     const key = skillGroupKey(observation);
-    buckets.set(key, [...(buckets.get(key) ?? []), observation]);
+    let bucket = buckets.get(key);
+    if (!bucket) {
+      bucket = {
+        first: observation,
+        observedUses: 0,
+        inferredSignals: 0,
+        lastObservedAt: null,
+        agents: new Set(),
+        projects: new Map(),
+      };
+      buckets.set(key, bucket);
+    }
+    if (observation.confidence === "observed") {
+      bucket.observedUses += 1;
+      bucket.lastObservedAt = observation.observedAt;
+    } else {
+      bucket.inferredSignals += 1;
+    }
+    bucket.agents.add(observation.agent);
+    const projectKey = observation.projectRef ?? "__unknown__";
+    if (!bucket.projects.has(projectKey)) {
+      bucket.projects.set(projectKey, {
+        projectRef: observation.projectRef,
+        projectLabel: observation.projectLabel || DEFAULT_PROJECT_LABEL,
+      });
+    }
   }
-  return [...buckets.entries()].map(([key, items]) => ({
-    key,
-    skillRef: items[0]?.skillRef ?? null,
-    skillLabel: skillGroupLabel(items[0]),
-    inventoryStatus: items[0]?.skillRef ? "installed" as const : "unknown" as const,
-    observedUses: items.filter((item) => item.confidence === "observed").length,
-    inferredSignals: items.filter((item) => item.confidence === "inferred").length,
-    lastObservedAt: items.filter((item) => item.confidence === "observed").at(-1)?.observedAt ?? null,
-    agents: [...new Set(items.map((item) => item.agent))],
-    projects: uniqueProjects(items),
-  })).sort((left, right) => right.observedUses - left.observedUses || right.inferredSignals - left.inferredSignals);
+  return [...buckets.entries()]
+    .map(([key, bucket]) => ({
+      key,
+      skillRef: bucket.first.skillRef ?? null,
+      skillLabel: skillGroupLabel(bucket.first),
+      inventoryStatus: bucket.first.skillRef ? "installed" as const : "unknown" as const,
+      observedUses: bucket.observedUses,
+      inferredSignals: bucket.inferredSignals,
+      lastObservedAt: bucket.lastObservedAt,
+      agents: [...bucket.agents],
+      projects: [...bucket.projects.values()],
+    }))
+    .sort((left, right) => right.observedUses - left.observedUses || right.inferredSignals - left.inferredSignals);
 }
 
 function buildTopAgents(observations: UsageObservationV1[]): UsageSnapshot["topAgents"] {
-  const buckets = new Map<string, UsageObservationV1[]>();
+  const buckets = new Map<
+    string,
+    {
+      observedUses: number;
+      activeSkills: Set<string>;
+      activeProjects: Set<string>;
+      lastObservedAt: string | null;
+    }
+  >();
   for (const observation of observations) {
-    buckets.set(observation.agent, [...(buckets.get(observation.agent) ?? []), observation]);
+    let bucket = buckets.get(observation.agent);
+    if (!bucket) {
+      bucket = {
+        observedUses: 0,
+        activeSkills: new Set(),
+        activeProjects: new Set(),
+        lastObservedAt: null,
+      };
+      buckets.set(observation.agent, bucket);
+    }
+    bucket.observedUses += 1;
+    const skillKey = skillGroupKey(observation);
+    if (skillKey !== "__unmatched__") bucket.activeSkills.add(skillKey);
+    if (observation.projectRef) bucket.activeProjects.add(observation.projectRef);
+    bucket.lastObservedAt = observation.observedAt;
   }
   return [...buckets.entries()]
-    .map(([agent, items]) => ({
+    .map(([agent, bucket]) => ({
       agent: agent as UsageSnapshot["topAgents"][number]["agent"],
-      observedUses: items.length,
-      activeSkills: new Set(items.map(skillGroupKey).filter((item) => item !== "__unmatched__")).size,
-      activeProjects: new Set(items.map((item) => item.projectRef).filter(Boolean)).size,
-      lastObservedAt: items.at(-1)?.observedAt ?? null,
+      observedUses: bucket.observedUses,
+      activeSkills: bucket.activeSkills.size,
+      activeProjects: bucket.activeProjects.size,
+      lastObservedAt: bucket.lastObservedAt,
     }))
     .sort((left, right) => right.observedUses - left.observedUses || left.agent.localeCompare(right.agent));
 }
 
 function buildSkillAgentMatrix(observations: UsageObservationV1[]): UsageSnapshot["skillAgentMatrix"] {
-  const buckets = new Map<string, UsageObservationV1[]>();
+  const buckets = new Map<
+    string,
+    {
+      skillKey: string;
+      skillRef: string | null;
+      skillLabel: string;
+      agent: UsageObservationV1["agent"];
+      observedUses: number;
+    }
+  >();
   for (const observation of observations) {
-    const key = `${skillGroupKey(observation)}:${observation.agent}`;
-    buckets.set(key, [...(buckets.get(key) ?? []), observation]);
+    const sKey = skillGroupKey(observation);
+    const key = `${sKey}:${observation.agent}`;
+    let bucket = buckets.get(key);
+    if (!bucket) {
+      bucket = {
+        skillKey: sKey,
+        skillRef: observation.skillRef ?? null,
+        skillLabel: skillGroupLabel(observation),
+        agent: observation.agent,
+        observedUses: 0,
+      };
+      buckets.set(key, bucket);
+    }
+    bucket.observedUses += 1;
   }
   return [...buckets.entries()]
-    .map(([key, items]) => ({
-      skillKey: skillGroupKey(items[0]! ),
-      skillRef: items[0]?.skillRef ?? null,
-      skillLabel: skillGroupLabel(items[0]),
-      agent: items[0]!.agent,
-      observedUses: items.length,
-      _sortKey: key,
-    }))
-    .sort((left, right) => right.observedUses - left.observedUses || left._sortKey.localeCompare(right._sortKey))
-    .map(({ _sortKey: _ignored, ...entry }) => entry);
+    .sort(([leftKey, left], [rightKey, right]) =>
+      right.observedUses - left.observedUses || leftKey.localeCompare(rightKey),
+    )
+    .map(([, entry]) => entry);
 }
 
 function prioritizeMatrixEntries(
@@ -474,12 +695,14 @@ type NormalizedUsageRange = {
   to: string;
   startAt: string;
   endAt: string;
+  filterEndMs: number;
   preset: UsageRangePreset;
   unit: "hour" | "day";
 };
 
 function buildTimeBuckets(
   observations: UsageObservationV1[],
+  timestamps: number[],
   range: NormalizedUsageRange,
   chartSkillKeys: Set<string>,
 ): UsageSnapshot["timeBuckets"] {
@@ -495,41 +718,56 @@ function buildTimeBuckets(
     }
   }
 
+  const endLimitMs = range.filterEndMs + 1;
+  let cursor = 0;
   return starts.map((start, index) => {
-    const nextStart = starts[index + 1] ?? new Date(Date.parse(range.endAt) + 1);
-    const bucketEnd = new Date(Math.min(nextStart.getTime(), Date.parse(range.endAt) + 1));
-    const items = observations.filter((observation) => {
-      const timestamp = Date.parse(observation.observedAt);
-      return timestamp >= start.getTime() && timestamp < bucketEnd.getTime();
-    });
-    const bySkill = countBy(items, skillGroupKey);
-    const byAgent = countBy(items, (item) => item.agent);
-    const bySkillAgent = countBy(items, (item) => `${skillGroupKey(item)}:${item.agent}`);
+    const startMs = start.getTime();
+    const nextStartMs = starts[index + 1]?.getTime() ?? endLimitMs;
+    const bucketEndMs = Math.min(nextStartMs, endLimitMs);
+
+    while (cursor < timestamps.length && timestamps[cursor]! < startMs) {
+      cursor += 1;
+    }
+    const bySkill = new Map<string, number>();
+    const byAgent = new Map<UsageObservationV1["agent"], number>();
+    const bySkillAgent = new Map<string, number>();
+    let count = 0;
+    while (cursor < timestamps.length && timestamps[cursor]! < bucketEndMs) {
+      const item = observations[cursor]!;
+      const sKey = skillGroupKey(item);
+      if (chartSkillKeys.has(sKey)) {
+        bySkill.set(sKey, (bySkill.get(sKey) ?? 0) + 1);
+      }
+      byAgent.set(item.agent, (byAgent.get(item.agent) ?? 0) + 1);
+      const saKey = `${sKey}:${item.agent}`;
+      bySkillAgent.set(saKey, (bySkillAgent.get(saKey) ?? 0) + 1);
+      count += 1;
+      cursor += 1;
+    }
     return {
       key: bucketKey(start, range.unit),
       label: formatBucketLabel(start, range.unit),
       startAt: start.toISOString(),
-      endAt: bucketEnd.toISOString(),
-      observedUses: items.length,
+      endAt: new Date(bucketEndMs).toISOString(),
+      observedUses: count,
       bySkill: [...bySkill.entries()]
-        .filter(([key]) => chartSkillKeys.has(key))
-        .map(([key, count]) => ({
+        .map(([key, c]) => ({
           key,
           skillRef: identities.get(key)?.skillRef ?? null,
           skillLabel: identities.get(key)?.skillLabel ?? "Unmatched skill",
-          observedUses: count,
+          observedUses: c,
         }))
         .sort((left, right) => right.observedUses - left.observedUses || left.key.localeCompare(right.key)),
       byAgent: [...byAgent.entries()]
-        .map(([agent, count]) => ({ agent: agent as UsageSnapshot["topAgents"][number]["agent"], observedUses: count }))
+        .map(([agent, c]) => ({ agent, observedUses: c }))
         .sort((left, right) => right.observedUses - left.observedUses || left.agent.localeCompare(right.agent)),
       bySkillAgent: [...bySkillAgent.entries()]
-        .map(([key, count]) => {
+        .map(([key, c]) => {
           const separator = key.lastIndexOf(":");
           return {
             skillKey: key.slice(0, separator),
             agent: key.slice(separator + 1) as UsageSnapshot["topAgents"][number]["agent"],
-            observedUses: count,
+            observedUses: c,
           };
         })
         .sort((left, right) => right.observedUses - left.observedUses || left.skillKey.localeCompare(right.skillKey)),
@@ -537,27 +775,20 @@ function buildTimeBuckets(
   });
 }
 
-function buildHourlyActivity(observations: UsageObservationV1[]): UsageSnapshot["hourlyActivity"] {
-  const counts = new Map<string, number>();
-  for (const observation of observations) {
-    const date = new Date(observation.observedAt);
-    const key = `${date.getDay()}:${date.getHours()}`;
-    counts.set(key, (counts.get(key) ?? 0) + 1);
+function buildHourlyActivity(
+  observations: UsageObservationV1[],
+  timestamps: number[],
+): UsageSnapshot["hourlyActivity"] {
+  const counts = new Int32Array(7 * 24);
+  for (let i = 0; i < observations.length; i++) {
+    const date = new Date(timestamps[i]!);
+    counts[date.getDay() * 24 + date.getHours()]! += 1;
   }
-  return Array.from({ length: 7 * 24 }, (_, index) => {
-    const weekday = Math.floor(index / 24);
-    const hour = index % 24;
-    return { weekday, hour, observedUses: counts.get(`${weekday}:${hour}`) ?? 0 };
-  });
-}
-
-function countBy<T>(items: UsageObservationV1[], keyFor: (item: UsageObservationV1) => T): Map<T, number> {
-  const counts = new Map<T, number>();
-  for (const item of items) {
-    const key = keyFor(item);
-    counts.set(key, (counts.get(key) ?? 0) + 1);
-  }
-  return counts;
+  return Array.from({ length: 7 * 24 }, (_, index) => ({
+    weekday: Math.floor(index / 24),
+    hour: index % 24,
+    observedUses: counts[index] ?? 0,
+  }));
 }
 
 function bucketStarts(range: NormalizedUsageRange, observations: UsageObservationV1[]): Date[] {
@@ -591,20 +822,52 @@ function formatBucketLabel(value: Date, unit: "hour" | "day"): string {
 }
 
 function buildProjectBreakdown(observations: UsageObservationV1[]): UsageSnapshot["projectBreakdown"] {
-  const buckets = new Map<string, UsageObservationV1[]>();
+  const buckets = new Map<
+    string,
+    {
+      projectLabel: string;
+      observedUses: number;
+      inferredSignals: number;
+      activeSkills: Set<string>;
+      activeAgents: Set<string>;
+      lastObservedAt: string | null;
+    }
+  >();
   for (const observation of observations) {
     const key = observation.projectRef ?? "__unknown__";
-    buckets.set(key, [...(buckets.get(key) ?? []), observation]);
+    let bucket = buckets.get(key);
+    if (!bucket) {
+      bucket = {
+        projectLabel: observation.projectLabel || DEFAULT_PROJECT_LABEL,
+        observedUses: 0,
+        inferredSignals: 0,
+        activeSkills: new Set(),
+        activeAgents: new Set(),
+        lastObservedAt: null,
+      };
+      buckets.set(key, bucket);
+    }
+    if (observation.confidence === "observed") {
+      bucket.observedUses += 1;
+      const skillKey = skillGroupKey(observation);
+      if (skillKey !== "__unmatched__") bucket.activeSkills.add(skillKey);
+      bucket.activeAgents.add(observation.agent);
+      bucket.lastObservedAt = observation.observedAt;
+    } else {
+      bucket.inferredSignals += 1;
+    }
   }
-  return [...buckets.entries()].map(([key, items]) => ({
-    projectRef: key === "__unknown__" ? null : key,
-    projectLabel: items[0]?.projectLabel || DEFAULT_PROJECT_LABEL,
-    observedUses: items.filter((item) => item.confidence === "observed").length,
-    inferredSignals: items.filter((item) => item.confidence === "inferred").length,
-    activeSkills: new Set(items.filter((item) => item.confidence === "observed").map(skillGroupKey).filter((item) => item !== "__unmatched__")).size,
-    activeAgents: new Set(items.filter((item) => item.confidence === "observed").map((item) => item.agent)).size,
-    lastObservedAt: items.filter((item) => item.confidence === "observed").at(-1)?.observedAt ?? null,
-  })).sort((left, right) => right.observedUses - left.observedUses || right.inferredSignals - left.inferredSignals);
+  return [...buckets.entries()]
+    .map(([key, bucket]) => ({
+      projectRef: key === "__unknown__" ? null : key,
+      projectLabel: bucket.projectLabel,
+      observedUses: bucket.observedUses,
+      inferredSignals: bucket.inferredSignals,
+      activeSkills: bucket.activeSkills.size,
+      activeAgents: bucket.activeAgents.size,
+      lastObservedAt: bucket.lastObservedAt,
+    }))
+    .sort((left, right) => right.observedUses - left.observedUses || right.inferredSignals - left.inferredSignals);
 }
 
 function skillGroupKey(observation: UsageObservationV1): string {
@@ -636,6 +899,21 @@ function uniqueProjects(observations: UsageObservationV1[]) {
   return [...projects.values()];
 }
 
+function computeBoundedDateFileWindow(
+  range: UsageSnapshotFilters["range"],
+): { minDate: string; maxDate: string } | null {
+  if (range?.preset === "available") {
+    return null;
+  }
+  const normalized = normalizeRange(range, []);
+  const start = new Date(Date.parse(normalized.startAt) - 24 * 60 * 60 * 1000);
+  const end = new Date(normalized.filterEndMs + 24 * 60 * 60 * 1000);
+  return {
+    minDate: start.toISOString().slice(0, 10),
+    maxDate: end.toISOString().slice(0, 10),
+  };
+}
+
 function normalizeRange(
   range: UsageSnapshotFilters["range"],
   observations: UsageObservationV1[],
@@ -650,6 +928,7 @@ function normalizeRange(
       to: localDateKey(end),
       startAt: start.toISOString(),
       endAt: end.toISOString(),
+      filterEndMs: end.getTime(),
       preset: "custom",
       unit: "day",
     };
@@ -657,16 +936,22 @@ function normalizeRange(
 
   const preset = range?.preset ?? "30d";
   if (preset === "available") {
-    const observationDates = observations
-      .map((item) => new Date(item.observedAt))
-      .filter((item) => Number.isFinite(item.getTime()))
-      .sort((left, right) => left.getTime() - right.getTime());
-    const start = observationDates[0] ? localDateStart(localDateKey(observationDates[0])) : localDateStart(today);
+    let earliestMs = Number.POSITIVE_INFINITY;
+    for (const item of observations) {
+      const ms = Date.parse(item.observedAt);
+      if (Number.isFinite(ms) && ms < earliestMs) {
+        earliestMs = ms;
+      }
+    }
+    const start = Number.isFinite(earliestMs)
+      ? localDateStart(localDateKey(new Date(earliestMs)))
+      : localDateStart(today);
     return {
       from: localDateKey(start),
       to: today,
       startAt: start.toISOString(),
       endAt: now.toISOString(),
+      filterEndMs: now.getTime(),
       preset,
       unit: "day",
     };
@@ -682,6 +967,7 @@ function normalizeRange(
       to: today,
       startAt: startHour.toISOString(),
       endAt: endHour.toISOString(),
+      filterEndMs: Math.max(endHour.getTime(), now.getTime()),
       preset,
       unit: "hour",
     };
@@ -695,6 +981,7 @@ function normalizeRange(
     to: today,
     startAt: start.toISOString(),
     endAt: now.toISOString(),
+    filterEndMs: now.getTime(),
     preset,
     unit: "day",
   };
@@ -763,7 +1050,10 @@ function normalizeCoverageState(input: unknown): UsageCoverageState {
   };
 }
 
-function isValidObservation(value: unknown): value is UsageObservationV1 {
+const ISO_DATE_ONLY_RE = /^\d{4}-\d{2}-\d{2}$/;
+const ISO_DATE_PREFIX_RE = /^\d{4}-\d{2}-\d{2}(?:T|$)/;
+
+function isValidObservationShape(value: unknown): value is UsageObservationV1 {
   if (typeof value !== "object" || value === null) {
     return false;
   }
@@ -771,6 +1061,8 @@ function isValidObservation(value: unknown): value is UsageObservationV1 {
   return candidate.schemaVersion === USAGE_SCHEMA_VERSION &&
     typeof candidate.observationId === "string" &&
     typeof candidate.observedAt === "string" &&
+    ISO_DATE_PREFIX_RE.test(candidate.observedAt) &&
+    Number.isFinite(Date.parse(candidate.observedAt)) &&
     typeof candidate.agent === "string" &&
     (typeof candidate.skillRef === "string" || candidate.skillRef === null) &&
     (candidate.skillLabel === undefined || typeof candidate.skillLabel === "string") &&
@@ -780,6 +1072,9 @@ function isValidObservation(value: unknown): value is UsageObservationV1 {
     typeof candidate.sourceKind === "string" &&
     typeof candidate.parserRevision === "string" &&
     (typeof candidate.projectRef === "string" || candidate.projectRef === null) &&
-    typeof candidate.projectLabel === "string" &&
-    JSON.stringify(candidate).length <= 1024;
+    typeof candidate.projectLabel === "string";
+}
+
+function isValidObservation(value: unknown): value is UsageObservationV1 {
+  return isValidObservationShape(value) && JSON.stringify(value).length <= 1024;
 }

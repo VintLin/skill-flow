@@ -910,45 +910,6 @@ struct MainView: View {
         }
     }
 
-    private func importSearchPromptLabel(_ prompt: ImportSearchPrompt) -> some View {
-        HStack(spacing: 0) {
-            ZStack {
-                Text(prompt.leadingText)
-                    .id("leading-\(prompt.id)")
-                    .transition(.asymmetric(
-                        insertion: .move(edge: .bottom).combined(with: .opacity),
-                        removal: .move(edge: .top).combined(with: .opacity)
-                    ))
-            }
-            .foregroundStyle(AppTheme.importSearchPromptText(for: accent, in: theme))
-            .frame(width: Self.importPromptLeadingWidth(for: locale), alignment: .center)
-            Text(prompt.fixedText)
-                .foregroundStyle(AppTheme.importSearchPromptFixedText(for: theme))
-            ZStack {
-                Text(prompt.trailingText)
-                    .id("trailing-\(prompt.id)")
-                    .transition(.asymmetric(
-                        insertion: .move(edge: .bottom).combined(with: .opacity),
-                        removal: .move(edge: .top).combined(with: .opacity)
-                    ))
-            }
-            .foregroundStyle(AppTheme.importSearchPromptText(for: accent, in: theme))
-            .frame(width: Self.importPromptTrailingWidth(for: locale), alignment: .center)
-        }
-    }
-
-    private var localizedImportSearchPrompts: [ImportSearchPrompt] {
-        Self.importSearchPrompts(locale: locale)
-    }
-
-    private var activeImportSearchPrompt: ImportSearchPrompt {
-        let prompts = localizedImportSearchPrompts
-        guard !prompts.isEmpty else {
-            return ImportSearchPrompt(leadingText: "", fixedText: "", trailingText: "")
-        }
-        return prompts[importScreenState.placeholderIndex % prompts.count]
-    }
-
     private var importButton: some View {
         toolbarIconButton(.import) {
             Task {
@@ -1741,40 +1702,6 @@ struct MainView: View {
         NSWorkspace.shared.open(url)
     }
 
-    private func pageSectionCard<Content: View>(@ViewBuilder content: () -> Content) -> some View {
-        content()
-            .padding(16)
-            .background(AppTheme.surface(for: theme))
-            .clipShape(RoundedRectangle(cornerRadius: 14))
-            .overlay {
-                RoundedRectangle(cornerRadius: 14)
-                    .stroke(AppTheme.cardBorder(for: theme), lineWidth: 0.5)
-            }
-    }
-
-    private func sectionHeader(title: String, subtitle: String, badge: String) -> some View {
-        HStack(alignment: .firstTextBaseline) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(title)
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(AppTheme.textPrimary(for: theme))
-                if !subtitle.isEmpty {
-                    Text(subtitle)
-                        .font(.system(size: 11, weight: .regular))
-                        .foregroundStyle(AppTheme.textMuted(for: theme))
-                }
-            }
-            Spacer()
-            Text(badge)
-                .font(.system(size: 10, weight: .bold, design: .monospaced))
-                .padding(.horizontal, 8)
-                .frame(height: 22)
-                .background(AppTheme.toolbarButtonBackground(for: theme))
-                .clipShape(RoundedRectangle(cornerRadius: 6))
-                .foregroundStyle(AppTheme.textPrimary(for: theme))
-        }
-    }
-
     private func emptyState(title: String, subtitle: String, chromed: Bool = true) -> some View {
         VStack(spacing: 6) {
             Text(title)
@@ -2497,10 +2424,6 @@ struct MainView: View {
 
     private func t(_ key: String, _ arguments: CVarArg...) -> String {
         L10n.string(key, locale: locale, arguments: arguments)
-    }
-
-    private func toastBanner(_ toast: ToastState) -> some View {
-        MainToastBannerView(toast: toast, theme: theme)
     }
 
     @ViewBuilder

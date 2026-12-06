@@ -34,6 +34,7 @@ export async function writeJsonFile(filePath: string, value: unknown): Promise<v
 export type FileLockMetadata = {
   command?: string;
   pid?: number;
+  token?: string;
   startedAt?: string;
 };
 
@@ -53,10 +54,13 @@ export async function withFileLock<T>(
   const staleMs = options.staleMs ?? 5 * 60_000;
   const timeoutMs = options.timeoutMs ?? 120_000;
   const start = Date.now();
+  const ownerToken = crypto.randomUUID();
+  let acquired = false;
 
   while (true) {
     try {
       await fs.mkdir(lockPath);
+      acquired = true;
       break;
     } catch (error) {
       if (!isAlreadyExistsError(error)) {
@@ -67,7 +71,7 @@ export async function withFileLock<T>(
       const reclaimable = ownerState === "dead"
         || (ownerState === "unknown" && await isLockStale(lockPath, staleMs));
       if (reclaimable) {
-        await reclaimFileLock(lockPath);
+        await reclaimFileLockSafely(lockPath, staleMs);
         continue;
       }
 
@@ -79,19 +83,29 @@ export async function withFileLock<T>(
     }
   }
 
+  let wroteOwner = false;
   try {
     await fs.writeFile(
       path.join(lockPath, "owner.json"),
       `${JSON.stringify({
         ...options.metadata,
         pid: process.pid,
+        token: ownerToken,
         acquiredAt: new Date().toISOString(),
       }, null, 2)}\n`,
       "utf8",
     );
+    wroteOwner = true;
     return await task();
   } finally {
-    await fs.rm(lockPath, { recursive: true, force: true });
+    if (acquired) {
+      const currentOwner = wroteOwner
+        ? await readJsonFile<FileLockMetadata | null>(path.join(lockPath, "owner.json"), null)
+        : null;
+      if (!wroteOwner || currentOwner?.token === ownerToken) {
+        await fs.rm(lockPath, { recursive: true, force: true });
+      }
+    }
   }
 }
 
@@ -124,9 +138,12 @@ export async function isBrokenSymlink(targetPath: string): Promise<boolean> {
     if (!stats.isSymbolicLink()) {
       return false;
     }
-    const resolved = await fs.readlink(targetPath);
-    const absolute = path.resolve(path.dirname(targetPath), resolved);
-    return !(await pathExists(absolute));
+    try {
+      await fs.stat(targetPath);
+      return false;
+    } catch {
+      return true;
+    }
   } catch {
     return false;
   }
@@ -138,6 +155,7 @@ export async function hashDirectory(
 ): Promise<string> {
   const hash = crypto.createHash("sha256");
   const resolvedRootPath = path.resolve(rootPath);
+  const realRootPath = await fs.realpath(resolvedRootPath).catch(() => resolvedRootPath);
 
   async function walk(currentPath: string): Promise<void> {
     const entries = await fs.readdir(currentPath, { withFileTypes: true });
@@ -167,6 +185,14 @@ export async function hashDirectory(
         if (
           path.isAbsolute(target)
           || (resolvedTarget !== resolvedRootPath && !isPathInside(resolvedRootPath, resolvedTarget))
+        ) {
+          throw new Error(`Unsafe symbolic link '${relativePath}' escapes '${rootPath}'.`);
+        }
+        const realTarget = await fs.realpath(entryPath).catch(() => undefined);
+        if (
+          realTarget !== undefined
+          && realTarget !== realRootPath
+          && !isPathInside(realRootPath, realTarget)
         ) {
           throw new Error(`Unsafe symbolic link '${relativePath}' escapes '${rootPath}'.`);
         }
@@ -229,22 +255,45 @@ async function readLockOwnerState(
   }
 }
 
-async function reclaimFileLock(lockPath: string): Promise<void> {
-  const quarantinePath = `${lockPath}.reclaim-${process.pid}-${crypto.randomUUID()}`;
+async function reclaimFileLockSafely(lockPath: string, staleMs: number): Promise<void> {
+  const reclaimGuardPath = `${lockPath}.reclaim-guard`;
   try {
-    await fs.rename(lockPath, quarantinePath);
+    await fs.mkdir(reclaimGuardPath);
   } catch (error) {
-    if (
-      typeof error === "object"
-      && error !== null
-      && "code" in error
-      && (error.code === "ENOENT" || error.code === "EEXIST")
-    ) {
+    if (isAlreadyExistsError(error)) {
+      if (await isLockStale(reclaimGuardPath, Math.min(staleMs, 10_000))) {
+        await fs.rm(reclaimGuardPath, { recursive: true, force: true }).catch(() => undefined);
+      }
       return;
     }
     throw error;
   }
-  await fs.rm(quarantinePath, { recursive: true, force: true });
+
+  try {
+    const currentOwnerState = await readLockOwnerState(lockPath);
+    const stillReclaimable = currentOwnerState === "dead"
+      || (currentOwnerState === "unknown" && await isLockStale(lockPath, staleMs));
+    if (!stillReclaimable) {
+      return;
+    }
+    const quarantinePath = `${lockPath}.reclaim-${process.pid}-${crypto.randomUUID()}`;
+    try {
+      await fs.rename(lockPath, quarantinePath);
+    } catch (error) {
+      if (
+        typeof error === "object"
+        && error !== null
+        && "code" in error
+        && (error.code === "ENOENT" || error.code === "EEXIST")
+      ) {
+        return;
+      }
+      throw error;
+    }
+    await fs.rm(quarantinePath, { recursive: true, force: true });
+  } finally {
+    await fs.rm(reclaimGuardPath, { recursive: true, force: true }).catch(() => undefined);
+  }
 }
 
 function isAlreadyExistsError(error: unknown) {

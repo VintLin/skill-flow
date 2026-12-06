@@ -9,55 +9,77 @@ import {
 export function aggregateRecentProjects(
   observations: ProjectObservation[],
 ): RecentProject[] {
-  const groups = new Set<ProjectObservationGroup>();
+  const stableGroups = new Map<string, ProjectObservationGroup>();
+  const stableGroupsByPathKey = new Map<string, Set<ProjectObservationGroup>>();
+  const pathOnlyObservations: Array<{ observation: ProjectObservation; pathKey: string | null }> = [];
 
   for (const observation of observations) {
     const stableProjectId = isPathProjectId(observation.projectId)
       ? null
       : observation.projectId.trim();
     const pathKey = normalizeProjectPathKey(observation.projectPath);
-    const matchingGroups = new Set(
-      Array.from(groups).filter((group) => {
-        if (stableProjectId && group.stableProjectIds.has(stableProjectId)) {
-          return true;
-        }
-        if (!pathKey || !group.pathKeys.has(pathKey)) {
-          return false;
-        }
-        return !stableProjectId
-          || group.stableProjectIds.size === 0
-          || group.stableProjectIds.has(stableProjectId);
-      }),
-    );
 
-    const group = matchingGroups.values().next().value ?? {
-      stableProjectIds: new Set<string>(),
-      pathKeys: new Set<string>(),
-      observations: [],
-    } satisfies ProjectObservationGroup;
-    groups.add(group);
-
-    for (const duplicateGroup of matchingGroups) {
-      if (duplicateGroup === group) {
-        continue;
+    if (stableProjectId) {
+      let group = stableGroups.get(stableProjectId);
+      if (!group) {
+        group = {
+          stableProjectIds: new Set([stableProjectId]),
+          pathKeys: new Set<string>(),
+          observations: [],
+        };
+        stableGroups.set(stableProjectId, group);
       }
-      group.observations.push(...duplicateGroup.observations);
-      for (const projectId of duplicateGroup.stableProjectIds) group.stableProjectIds.add(projectId);
-      for (const key of duplicateGroup.pathKeys) group.pathKeys.add(key);
-      groups.delete(duplicateGroup);
+      if (pathKey) {
+        group.pathKeys.add(pathKey);
+        let owners = stableGroupsByPathKey.get(pathKey);
+        if (!owners) {
+          owners = new Set();
+          stableGroupsByPathKey.set(pathKey, owners);
+        }
+        owners.add(group);
+      }
+      group.observations.push(observation);
+    } else {
+      pathOnlyObservations.push({ observation, pathKey });
+    }
+  }
+
+  const pathOnlyGroups = new Map<string, ProjectObservationGroup>();
+  for (const { observation, pathKey } of pathOnlyObservations) {
+    const stableOwners = pathKey ? stableGroupsByPathKey.get(pathKey) : undefined;
+    if (stableOwners && stableOwners.size === 1) {
+      const targetGroup = stableOwners.values().next().value!;
+      if (pathKey) targetGroup.pathKeys.add(pathKey);
+      targetGroup.observations.push(observation);
+      continue;
     }
 
-    if (stableProjectId) group.stableProjectIds.add(stableProjectId);
+    const fallbackKey = pathKey ?? `raw:${observation.projectId}`;
+    let group = pathOnlyGroups.get(fallbackKey);
+    if (!group) {
+      group = {
+        stableProjectIds: new Set<string>(),
+        pathKeys: new Set<string>(),
+        observations: [],
+      };
+      pathOnlyGroups.set(fallbackKey, group);
+    }
     if (pathKey) group.pathKeys.add(pathKey);
     group.observations.push(observation);
   }
 
-  return Array.from(groups)
+  const allGroups: ProjectObservationGroup[] = [
+    ...stableGroups.values(),
+    ...pathOnlyGroups.values(),
+  ];
+
+  return allGroups
     .map((group) => mergeProjectObservationGroup(group.observations))
     .sort(
       (a, b) =>
         new Date(b.lastActivityAt).getTime() -
-        new Date(a.lastActivityAt).getTime(),
+          new Date(a.lastActivityAt).getTime() ||
+        a.projectId.localeCompare(b.projectId),
     );
 }
 
@@ -90,10 +112,12 @@ export function paginateRecentProjects(
   requestedPage = 1,
   requestedPageSize = 10,
 ): RecentProjectPage {
-  const pageSize = Math.max(1, Math.floor(requestedPageSize));
+  const safePageSize = Number.isFinite(requestedPageSize) ? Math.floor(requestedPageSize) : 10;
+  const pageSize = Math.max(1, safePageSize);
   const total = projects.length;
   const totalPages = Math.max(1, Math.ceil(total / pageSize));
-  const page = Math.min(totalPages, Math.max(1, Math.floor(requestedPage)));
+  const safePage = Number.isFinite(requestedPage) ? Math.floor(requestedPage) : 1;
+  const page = Math.min(totalPages, Math.max(1, safePage));
   const start = (page - 1) * pageSize;
 
   return {
@@ -145,14 +169,26 @@ function isPathProjectId(projectId: string): boolean {
 }
 
 function mergeProjectObservationGroup(observations: ProjectObservation[]): RecentProject {
-  const first = observations[0]!;
+  const sorted = [...observations].sort((left, right) => {
+    const timeDiff = new Date(left.observedAt).getTime() - new Date(right.observedAt).getTime();
+    if (timeDiff !== 0) return timeDiff;
+    const idDiff = left.projectId.localeCompare(right.projectId);
+    if (idDiff !== 0) return idDiff;
+    const pathDiff = (left.projectPath ?? "").localeCompare(right.projectPath ?? "");
+    if (pathDiff !== 0) return pathDiff;
+    const toolDiff = left.tool.localeCompare(right.tool);
+    if (toolDiff !== 0) return toolDiff;
+    return left.title.localeCompare(right.title);
+  });
+  const first = sorted[0]!;
   let projectId = first.projectId;
   let title = first.title;
   let lastActivityAt = first.observedAt;
   let projectPath = first.projectPath;
   const tools = new Set<string>([first.tool]);
 
-  for (const observation of observations.slice(1)) {
+  for (let i = 1; i < sorted.length; i++) {
+    const observation = sorted[i]!;
     const isNewer = new Date(observation.observedAt).getTime() > new Date(lastActivityAt).getTime();
     if (isNewer) {
       title = observation.title;

@@ -67,7 +67,6 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
     }
 
     private let stateManager: AppStateManager
-    private let taskCoordinator: TaskCoordinator
     private let sourceManagement: SourceManagement
     private let groupConfiguration: GroupConfiguration
     private let importLogic: ImportLogic
@@ -224,7 +223,6 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
         let resolvedMutationCoordinator = mutationCoordinator ?? DesktopMutationCoordinator(commandFacade: resolvedCommandFacade)
 
         self.stateManager = AppStateManager()
-        self.taskCoordinator = TaskCoordinator()
         self.bridgeClient = bridgeClient
         self.projectCommanding = resolvedProjectCommanding
         self.detailEnrichmentQuery = resolvedQueryFacade

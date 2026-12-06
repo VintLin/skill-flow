@@ -26,11 +26,55 @@ export class WorkflowService {
     audit: DoctorReport | undefined,
     collections: CollectionsFile,
   ): WorkflowSummary[] {
+    const sourceTitlesById = new Map<string, string>();
+    for (const item of manifest.sources) {
+      sourceTitlesById.set(item.id, item.displayName);
+    }
+
+    const validLeafsBySource = new Map<string, LockFile["leafInventory"]>();
+    const invalidCountBySource = new Map<string, number>();
+    const validSummaryLeafById = new Map<string, LeafSummaryRecord>();
+    for (const leaf of lockFile.leafInventory) {
+      if (leaf.valid) {
+        let list = validLeafsBySource.get(leaf.sourceId);
+        if (!list) {
+          list = [];
+          validLeafsBySource.set(leaf.sourceId, list);
+        }
+        list.push(leaf);
+        validSummaryLeafById.set(
+          leaf.id,
+          this.leafToSummaryLeaf(leaf, sourceTitlesById.get(leaf.sourceId)),
+        );
+      } else {
+        invalidCountBySource.set(leaf.sourceId, (invalidCountBySource.get(leaf.sourceId) ?? 0) + 1);
+      }
+    }
+
+    const issueCountsBySource = new Map<string, { warning: number; error: number }>();
+    if (audit) {
+      for (const issue of audit.issues) {
+        let counts = issueCountsBySource.get(issue.sourceId);
+        if (!counts) {
+          counts = { warning: 0, error: 0 };
+          issueCountsBySource.set(issue.sourceId, counts);
+        }
+        if (issue.severity === "warning") counts.warning += 1;
+        else if (issue.severity === "error") counts.error += 1;
+      }
+    }
+
     return manifest.sources.map((source) => {
       const lock = lockFile.sources[source.id];
       const sourceBinding = manifest.bindings[source.id];
       const bindings = this.sourceBindingToSummaryBinding(sourceBinding, lock?.leafIds ?? []);
-      const leafs = this.resolveSourceLeafs(source, lockFile, manifest, collections);
+      const leafs = this.resolveSourceLeafsIndexed(
+        source,
+        validLeafsBySource,
+        validSummaryLeafById,
+        sourceTitlesById,
+        collections,
+      );
       const summarySource = this.resolveSummarySource(source, sourceBinding, collections);
       const activeTargetCount = Object.values(bindings.targets).filter(
         (binding) => binding?.enabled,
@@ -39,13 +83,8 @@ export class WorkflowService {
         (count, leaf) => count + leaf.metadataWarnings.length,
         0,
       );
-      const issueCounts = {
-        warning: audit?.issues.filter((issue) => issue.sourceId === source.id && issue.severity === "warning").length ?? 0,
-        error: audit?.issues.filter((issue) => issue.sourceId === source.id && issue.severity === "error").length ?? 0,
-      };
-      const invalidLeafCount = lockFile.leafInventory.filter(
-        (leaf) => leaf.sourceId === source.id && !leaf.valid,
-      ).length;
+      const issueCounts = issueCountsBySource.get(source.id) ?? { warning: 0, error: 0 };
+      const invalidLeafCount = invalidCountBySource.get(source.id) ?? 0;
 
       return {
         source: summarySource,
@@ -93,30 +132,26 @@ export class WorkflowService {
     };
   }
 
-  private resolveSourceLeafs(
+  private resolveSourceLeafsIndexed(
     source: ManifestFile["sources"][number],
-    lockFile: LockFile,
-    manifest: ManifestFile,
+    validLeafsBySource: ReadonlyMap<string, LockFile["leafInventory"]>,
+    validSummaryLeafById: ReadonlyMap<string, LeafSummaryRecord>,
+    sourceTitlesById: ReadonlyMap<string, string>,
     collections: CollectionsFile,
   ): LeafSummaryRecord[] {
     if (source.kind !== "collection") {
-      return lockFile.leafInventory
-        .filter((leaf) => leaf.sourceId === source.id && leaf.valid)
-        .map((leaf) => this.leafToSummaryLeaf(leaf, source.displayName));
+      return (validLeafsBySource.get(source.id) ?? []).map((leaf) =>
+        this.leafToSummaryLeaf(leaf, source.displayName),
+      );
     }
 
-    const sourceTitlesById = new Map(manifest.sources.map((item) => [item.id, item.displayName]));
-    const leafsById = new Map(lockFile.leafInventory.filter((leaf) => leaf.valid).map((leaf) => [
-      leaf.id,
-      this.leafToSummaryLeaf(leaf, sourceTitlesById.get(leaf.sourceId)),
-    ]));
     const collection = this.resolveCollectionRecord(collections, source.id);
     if (!collection) {
       return [];
     }
 
     return collection.members.flatMap((member): LeafSummaryRecord[] => {
-      const leaf = leafsById.get(member.snapshot.leafId);
+      const leaf = validSummaryLeafById.get(member.snapshot.leafId);
       if (!leaf) {
         return [];
       }

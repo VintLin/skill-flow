@@ -235,9 +235,9 @@ export class ClaudeCodeUsageCollector implements UsageCollector {
       parserRevision: this.parserRevision,
       roots: this.roots,
       createInitialState: () => undefined,
-      parseRecord: ({ value, filePath, lineIndex, state }) => ({
+      parseRecord: ({ value, filePath, lineIndex, state, fallbackTimestamp }) => ({
         state,
-        observations: extractClaudeSkillUses(value, filePath, lineIndex),
+        observations: extractClaudeSkillUses(value, filePath, lineIndex, fallbackTimestamp),
       }),
     }, input);
   }

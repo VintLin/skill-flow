@@ -9,110 +9,51 @@ struct AgentDisplayPreference: Codable, Equatable, Identifiable {
 }
 
 enum AgentDisplayCatalog {
-    static let defaultTargetOrder: [String] = [
-        "claude-code",
-        "codex",
-        "zcode",
-        "cursor",
-        "grok-build",
-        "pi",
-        "workbuddy",
-        "codebuddy",
-        "trae",
-        "trae-cn",
-        "kimi-code",
-        "opencode",
-        "minimax-code",
-        "hermes-agent",
-        "openclaw",
-        "github-copilot",
-        "gemini-cli",
-        "windsurf",
-        "amp",
-        "kiro",
-        "roo-code",
-        "cline",
-        "deepseek-harness",
-        "antigravity",
-        "junie",
-        "mistral-vibe",
-        "openhands",
-        "qoder",
-        "qwen-code",
-        "zencoder",
-        "kilo-code",
-        "goose",
+    private struct BuiltInSpec {
+        let id: String
+        let label: String
+        let shortLabel: String
+        let mountSubpath: String
+        let projectPath: String
+    }
+
+    private static let builtInSpecs: [BuiltInSpec] = [
+        .init(id: "claude-code", label: "Claude Code", shortLabel: "CC", mountSubpath: ".claude/skills", projectPath: ".claude/skills"),
+        .init(id: "codex", label: "Codex", shortLabel: "CX", mountSubpath: ".codex/skills", projectPath: ".agents/skills"),
+        .init(id: "zcode", label: "ZCode", shortLabel: "ZC", mountSubpath: ".zcode/skills", projectPath: ".zcode/skills"),
+        .init(id: "cursor", label: "Cursor", shortLabel: "CU", mountSubpath: ".cursor/skills", projectPath: ".agents/skills"),
+        .init(id: "grok-build", label: "Grok Build", shortLabel: "GB", mountSubpath: ".grok/skills", projectPath: ".grok/skills"),
+        .init(id: "pi", label: "Pi", shortLabel: "PI", mountSubpath: ".pi/agent/skills", projectPath: ".pi/skills"),
+        .init(id: "workbuddy", label: "WorkBuddy", shortLabel: "WB", mountSubpath: ".workbuddy/skills", projectPath: ".workbuddy/skills"),
+        .init(id: "codebuddy", label: "CodeBuddy", shortLabel: "CB", mountSubpath: ".codebuddy/skills", projectPath: ".codebuddy/skills"),
+        .init(id: "trae", label: "Trae", shortLabel: "TR", mountSubpath: ".trae/skills", projectPath: ".trae/skills"),
+        .init(id: "trae-cn", label: "Trae CN", shortLabel: "TC", mountSubpath: ".trae-cn/skills", projectPath: ".trae/skills"),
+        .init(id: "kimi-code", label: "Kimi Code", shortLabel: "KM", mountSubpath: ".kimi-code/skills", projectPath: ".kimi-code/skills"),
+        .init(id: "opencode", label: "OpenCode", shortLabel: "OP", mountSubpath: ".config/opencode/skills", projectPath: ".opencode/skills"),
+        .init(id: "minimax-code", label: "MiniMax Code", shortLabel: "MX", mountSubpath: ".minimax/skills", projectPath: ".mavis/skills"),
+        .init(id: "hermes-agent", label: "Hermes Agent", shortLabel: "HA", mountSubpath: ".hermes/skills", projectPath: ".hermes/skills"),
+        .init(id: "openclaw", label: "OpenClaw", shortLabel: "OC", mountSubpath: ".openclaw/skills", projectPath: "skills"),
+        .init(id: "github-copilot", label: "GitHub Copilot", shortLabel: "GH", mountSubpath: ".copilot/skills", projectPath: ".agents/skills"),
+        .init(id: "gemini-cli", label: "Gemini CLI", shortLabel: "GM", mountSubpath: ".gemini/skills", projectPath: ".agents/skills"),
+        .init(id: "windsurf", label: "Windsurf", shortLabel: "WS", mountSubpath: ".codeium/windsurf/skills", projectPath: ".windsurf/skills"),
+        .init(id: "amp", label: "Amp", shortLabel: "AM", mountSubpath: ".config/agents/skills", projectPath: ".agents/skills"),
+        .init(id: "kiro", label: "Kiro", shortLabel: "KI", mountSubpath: ".kiro/skills", projectPath: ".kiro/skills"),
+        .init(id: "roo-code", label: "Roo Code", shortLabel: "RO", mountSubpath: ".roo/skills", projectPath: ".roo/skills"),
+        .init(id: "cline", label: "Cline", shortLabel: "CL", mountSubpath: ".cline/skills", projectPath: ".cline/skills"),
+        .init(id: "deepseek-harness", label: "DeepSeek Harness", shortLabel: "DS", mountSubpath: ".dsh/skills", projectPath: ".dsh/skills"),
+        .init(id: "antigravity", label: "Antigravity", shortLabel: "AG", mountSubpath: ".gemini/config/skills", projectPath: ".agents/skills"),
+        .init(id: "junie", label: "Junie", shortLabel: "JN", mountSubpath: ".junie/skills", projectPath: ".junie/skills"),
+        .init(id: "mistral-vibe", label: "Mistral Vibe", shortLabel: "MV", mountSubpath: ".vibe/skills", projectPath: ".vibe/skills"),
+        .init(id: "openhands", label: "OpenHands", shortLabel: "OH", mountSubpath: ".openhands/skills", projectPath: ".openhands/skills"),
+        .init(id: "qoder", label: "Qoder", shortLabel: "QD", mountSubpath: ".qoder/skills", projectPath: ".qoder/skills"),
+        .init(id: "qwen-code", label: "Qwen Code", shortLabel: "QW", mountSubpath: ".qwen/skills", projectPath: ".qwen/skills"),
+        .init(id: "zencoder", label: "Zencoder", shortLabel: "ZE", mountSubpath: ".zencoder/skills", projectPath: ".zencoder/skills"),
+        .init(id: "kilo-code", label: "Kilo Code", shortLabel: "KC", mountSubpath: ".kilocode/skills", projectPath: ".kilocode/skills"),
+        .init(id: "goose", label: "Goose", shortLabel: "GS", mountSubpath: ".config/goose/skills", projectPath: ".goose/skills"),
     ]
 
-    private static let labelsByTargetId: [String: String] = [
-        "claude-code": "Claude Code",
-        "codex": "Codex",
-        "cursor": "Cursor",
-        "grok-build": "Grok Build",
-        "github-copilot": "GitHub Copilot",
-        "gemini-cli": "Gemini CLI",
-        "opencode": "OpenCode",
-        "openclaw": "OpenClaw",
-        "hermes-agent": "Hermes Agent",
-        "minimax-code": "MiniMax Code",
-        "kimi-code": "Kimi Code",
-        "workbuddy": "WorkBuddy",
-        "codebuddy": "CodeBuddy",
-        "pi": "Pi",
-        "trae": "Trae",
-        "trae-cn": "Trae CN",
-        "windsurf": "Windsurf",
-        "roo-code": "Roo Code",
-        "cline": "Cline",
-        "amp": "Amp",
-        "kiro": "Kiro",
-        "zcode": "ZCode",
-        "deepseek-harness": "DeepSeek Harness",
-        "antigravity": "Antigravity",
-        "junie": "Junie",
-        "mistral-vibe": "Mistral Vibe",
-        "openhands": "OpenHands",
-        "qoder": "Qoder",
-        "qwen-code": "Qwen Code",
-        "zencoder": "Zencoder",
-        "kilo-code": "Kilo Code",
-        "goose": "Goose",
-    ]
-
-    private static let shortLabelsByTargetId: [String: String] = [
-        "claude-code": "CC",
-        "codex": "CX",
-        "cursor": "CU",
-        "grok-build": "GB",
-        "github-copilot": "GH",
-        "gemini-cli": "GM",
-        "opencode": "OP",
-        "openclaw": "OC",
-        "hermes-agent": "HA",
-        "minimax-code": "MX",
-        "kimi-code": "KM",
-        "workbuddy": "WB",
-        "codebuddy": "CB",
-        "pi": "PI",
-        "trae": "TR",
-        "trae-cn": "TC",
-        "windsurf": "WS",
-        "roo-code": "RO",
-        "cline": "CL",
-        "amp": "AM",
-        "kiro": "KI",
-        "zcode": "ZC",
-        "deepseek-harness": "DS",
-        "antigravity": "AG",
-        "junie": "JN",
-        "mistral-vibe": "MV",
-        "openhands": "OH",
-        "qoder": "QD",
-        "qwen-code": "QW",
-        "zencoder": "ZE",
-        "kilo-code": "KC",
-        "goose": "GS",
-    ]
+    static let defaultTargetOrder: [String] = builtInSpecs.map(\.id)
+    private static let specsById: [String: BuiltInSpec] = Dictionary(uniqueKeysWithValues: builtInSpecs.map { ($0.id, $0) })
 
     static func defaultPreferences(customAgents: [CustomAgentDefinition] = []) -> [AgentDisplayPreference] {
         orderedTargetIds(customAgents: customAgents).enumerated().map { index, targetId in
@@ -127,8 +68,8 @@ enum AgentDisplayCatalog {
         let orderedIds = orderedTargetIds(customAgents: customAgents)
         let knownTargetIds = Set(orderedIds)
         let validPreferences = rawPreferences.filter { knownTargetIds.contains($0.targetId) }
-        let rawByTargetId = Dictionary(uniqueKeysWithValues: validPreferences.map { ($0.targetId, $0) })
-        let baseOrder = validPreferences
+        let rawByTargetId = Dictionary(validPreferences.map { ($0.targetId, $0) }, uniquingKeysWith: { _, latest in latest })
+        let baseOrder = rawByTargetId.values
             .sorted {
                 if $0.sortOrder != $1.sortOrder {
                     return $0.sortOrder < $1.sortOrder
@@ -137,170 +78,40 @@ enum AgentDisplayCatalog {
             }
             .map(\.targetId)
         let missingTargets = orderedIds.filter { rawByTargetId[$0] == nil }
-        let orderedTargetIds = baseOrder + missingTargets
-
-        return orderedTargetIds.enumerated().map { index, targetId in
-            let raw = rawByTargetId[targetId]
-            return AgentDisplayPreference(
+        return (baseOrder + missingTargets).enumerated().map { index, targetId in
+            AgentDisplayPreference(
                 targetId: targetId,
-                isVisible: raw?.isVisible ?? true,
+                isVisible: rawByTargetId[targetId]?.isVisible ?? true,
                 sortOrder: index
             )
         }
     }
 
     static func label(for targetId: String, customAgents: [CustomAgentDefinition] = []) -> String {
-        customAgents.first(where: { $0.id == targetId })?.name ?? labelsByTargetId[targetId] ?? targetId
+        customAgents.first(where: { $0.id == targetId })?.name ?? specsById[targetId]?.label ?? targetId
     }
 
     static func shortLabel(for targetId: String, customAgents: [CustomAgentDefinition] = []) -> String {
         if let customAgent = customAgents.first(where: { $0.id == targetId }) {
             return monogram(for: customAgent.name)
         }
-        return shortLabelsByTargetId[targetId] ?? String(label(for: targetId, customAgents: customAgents).prefix(2)).uppercased()
+        return specsById[targetId]?.shortLabel ?? String(label(for: targetId, customAgents: customAgents).prefix(2)).uppercased()
     }
 
     static func mountPath(for targetId: String, customAgents: [CustomAgentDefinition] = []) -> String {
         if let customAgent = customAgents.first(where: { $0.id == targetId }) {
             return customAgent.globalPath
         }
-        let homeDirectory = FileManager.default.homeDirectoryForCurrentUser
-
-        switch targetId {
-        case "claude-code":
-            return homeDirectory.appendingPathComponent(".claude/skills", isDirectory: true).path
-        case "codex":
-            return homeDirectory.appendingPathComponent(".codex/skills", isDirectory: true).path
-        case "cursor":
-            return homeDirectory.appendingPathComponent(".cursor/skills", isDirectory: true).path
-        case "grok-build":
-            return homeDirectory.appendingPathComponent(".grok/skills", isDirectory: true).path
-        case "github-copilot":
-            return homeDirectory.appendingPathComponent(".copilot/skills", isDirectory: true).path
-        case "gemini-cli":
-            return homeDirectory.appendingPathComponent(".gemini/skills", isDirectory: true).path
-        case "opencode":
-            return homeDirectory.appendingPathComponent(".config/opencode/skills", isDirectory: true).path
-        case "openclaw":
-            return homeDirectory.appendingPathComponent(".openclaw/skills", isDirectory: true).path
-        case "hermes-agent":
-            return homeDirectory.appendingPathComponent(".hermes/skills", isDirectory: true).path
-        case "minimax-code":
-            return homeDirectory.appendingPathComponent(".minimax/skills", isDirectory: true).path
-        case "kimi-code":
-            return homeDirectory.appendingPathComponent(".kimi-code/skills", isDirectory: true).path
-        case "workbuddy":
-            return homeDirectory.appendingPathComponent(".workbuddy/skills", isDirectory: true).path
-        case "codebuddy":
-            return homeDirectory.appendingPathComponent(".codebuddy/skills", isDirectory: true).path
-        case "pi":
-            return homeDirectory.appendingPathComponent(".pi/agent/skills", isDirectory: true).path
-        case "trae":
-            return homeDirectory.appendingPathComponent(".trae/skills", isDirectory: true).path
-        case "trae-cn":
-            return homeDirectory.appendingPathComponent(".trae-cn/skills", isDirectory: true).path
-        case "windsurf":
-            return homeDirectory.appendingPathComponent(".codeium/windsurf/skills", isDirectory: true).path
-        case "roo-code":
-            return homeDirectory.appendingPathComponent(".roo/skills", isDirectory: true).path
-        case "cline":
-            return homeDirectory.appendingPathComponent(".cline/skills", isDirectory: true).path
-        case "amp":
-            return homeDirectory.appendingPathComponent(".config/agents/skills", isDirectory: true).path
-        case "kiro":
-            return homeDirectory.appendingPathComponent(".kiro/skills", isDirectory: true).path
-        case "zcode":
-            return homeDirectory.appendingPathComponent(".zcode/skills", isDirectory: true).path
-        case "deepseek-harness":
-            return homeDirectory.appendingPathComponent(".dsh/skills", isDirectory: true).path
-        case "antigravity":
-            return homeDirectory.appendingPathComponent(".gemini/config/skills", isDirectory: true).path
-        case "junie":
-            return homeDirectory.appendingPathComponent(".junie/skills", isDirectory: true).path
-        case "mistral-vibe":
-            return homeDirectory.appendingPathComponent(".vibe/skills", isDirectory: true).path
-        case "openhands":
-            return homeDirectory.appendingPathComponent(".openhands/skills", isDirectory: true).path
-        case "qoder":
-            return homeDirectory.appendingPathComponent(".qoder/skills", isDirectory: true).path
-        case "qwen-code":
-            return homeDirectory.appendingPathComponent(".qwen/skills", isDirectory: true).path
-        case "zencoder":
-            return homeDirectory.appendingPathComponent(".zencoder/skills", isDirectory: true).path
-        case "kilo-code":
-            return homeDirectory.appendingPathComponent(".kilocode/skills", isDirectory: true).path
-        case "goose":
-            return homeDirectory.appendingPathComponent(".config/goose/skills", isDirectory: true).path
-        default:
-            return targetId
-        }
+        guard let subpath = specsById[targetId]?.mountSubpath else { return targetId }
+        return FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent(subpath, isDirectory: true).path
     }
 
     static func projectPath(for targetId: String, customAgents: [CustomAgentDefinition] = []) -> String? {
         if let customAgent = customAgents.first(where: { $0.id == targetId }) {
             return customAgent.projectPathTemplate.nonEmpty
         }
-
-        switch targetId {
-        case "claude-code":
-            return ".claude/skills"
-        case "codex", "cursor", "github-copilot", "gemini-cli", "antigravity":
-            return ".agents/skills"
-        case "grok-build":
-            return ".grok/skills"
-        case "opencode":
-            return ".opencode/skills"
-        case "cline":
-            return ".cline/skills"
-        case "openclaw":
-            return "skills"
-        case "hermes-agent":
-            return ".hermes/skills"
-        case "minimax-code":
-            return ".mavis/skills"
-        case "kimi-code":
-            return ".kimi-code/skills"
-        case "workbuddy":
-            return ".workbuddy/skills"
-        case "codebuddy":
-            return ".codebuddy/skills"
-        case "pi":
-            return ".pi/skills"
-        case "trae":
-            return ".trae/skills"
-        case "trae-cn":
-            return ".trae/skills"
-        case "windsurf":
-            return ".windsurf/skills"
-        case "roo-code":
-            return ".roo/skills"
-        case "amp":
-            return ".agents/skills"
-        case "kiro":
-            return ".kiro/skills"
-        case "zcode":
-            return ".zcode/skills"
-        case "deepseek-harness":
-            return ".dsh/skills"
-        case "junie":
-            return ".junie/skills"
-        case "mistral-vibe":
-            return ".vibe/skills"
-        case "openhands":
-            return ".openhands/skills"
-        case "qoder":
-            return ".qoder/skills"
-        case "qwen-code":
-            return ".qwen/skills"
-        case "zencoder":
-            return ".zencoder/skills"
-        case "kilo-code":
-            return ".kilocode/skills"
-        case "goose":
-            return ".goose/skills"
-        default:
-            return nil
-        }
+        return specsById[targetId]?.projectPath
     }
 
     static func orderedTargetIds(in targetIds: some Sequence<String>, customAgents: [CustomAgentDefinition] = []) -> [String] {
@@ -309,7 +120,7 @@ enum AgentDisplayCatalog {
     }
 
     static func isBuiltIn(targetId: String) -> Bool {
-        defaultTargetOrder.contains(targetId)
+        specsById[targetId] != nil
     }
 
     private static func orderedTargetIds(customAgents: [CustomAgentDefinition]) -> [String] {

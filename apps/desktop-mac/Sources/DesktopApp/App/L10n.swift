@@ -43,7 +43,7 @@ enum L10n {
     private static let cachedResourceBundle: Bundle = DesktopResourceLocator.runtimeResourceBundle() ?? Bundle.main
     private static let cachedFallbackBundle: Bundle = resolveBundle(forLocalizationIdentifier: DesktopLanguage.fallback.localeIdentifier) ?? cachedResourceBundle
     private static let formatSpecifierRegex: NSRegularExpression? = try? NSRegularExpression(
-        pattern: #"%(?:(\d+)\$)?[-+#0 ]*(?:(\*(?:(\d+)\$)?)|\d+)?(?:\.(?:(\*(?:(\d+)\$)?)|\d+))?(?:hh|h|ll|l|q|t|z|j)?([@dDiIuUxXoOfFeEgGaAcCsSpn%])"#
+        pattern: #"%(?:(\d+)\$)?[-+#0 ]*(?:(\*(?:(\d+)\$)?)|\d+)?(?:\.(?:(\*(?:(\d+)\$)?)|\d+))?(?:(hh|h|ll|l|L|q|t|z|j))?([@dDiIuUxXoOfFeEgGaAcCsSpn%])"#
     )
 
     static func string(_ key: String, locale: Locale? = nil, arguments: [CVarArg] = []) -> String {
@@ -71,16 +71,20 @@ enum L10n {
         guard !specs.isEmpty else {
             return format
         }
-        guard !specs.contains(where: { $0.kind == .unsupportedPointer }) else {
+        guard !specs.contains(where: { $0.kind == .unsupportedPointer || $0.argumentIndex <= 0 }) else {
             return format
         }
         let maxIndex = specs.map(\.argumentIndex).max() ?? 0
-        guard maxIndex > 0 else {
+        let maxAllowedIndex = max(arguments.count, 64)
+        guard maxIndex > 0, maxIndex <= maxAllowedIndex else {
             return format
         }
 
         var kindsByIndex: [Int: FormatArgumentKind] = [:]
         for spec in specs {
+            if let existing = kindsByIndex[spec.argumentIndex], existing != spec.kind {
+                return format
+            }
             kindsByIndex[spec.argumentIndex] = spec.kind
         }
 
@@ -118,59 +122,63 @@ enum L10n {
         var result: [FormatSpecifier] = []
         var sequentialIndex = 1
         for match in matches {
-            let conversion = nsFormat.substring(with: match.range(at: 6))
+            let lengthModifier = match.range(at: 6).location != NSNotFound
+                ? nsFormat.substring(with: match.range(at: 6))
+                : ""
+            let conversion = nsFormat.substring(with: match.range(at: 7))
             if conversion == "%" { continue }
             let rawToken = nsFormat.substring(with: match.range)
 
             if match.range(at: 2).location != NSNotFound {
                 let widthIndex: Int
-                if match.range(at: 3).location != NSNotFound,
-                   let positional = Int(nsFormat.substring(with: match.range(at: 3))),
-                   positional > 0 {
-                    widthIndex = positional
+                if match.range(at: 3).location != NSNotFound {
+                    let parsed = Int(nsFormat.substring(with: match.range(at: 3))) ?? 0
+                    widthIndex = parsed > 0 ? parsed : 0
                 } else {
                     widthIndex = sequentialIndex
                     sequentialIndex += 1
                 }
-                result.append(FormatSpecifier(argumentIndex: widthIndex, rawToken: "*", kind: .signedInteger))
+                result.append(FormatSpecifier(argumentIndex: widthIndex, rawToken: "*", kind: widthIndex > 0 ? .signedInteger : .unsupportedPointer))
             }
 
             if match.range(at: 4).location != NSNotFound {
                 let precisionIndex: Int
-                if match.range(at: 5).location != NSNotFound,
-                   let positional = Int(nsFormat.substring(with: match.range(at: 5))),
-                   positional > 0 {
-                    precisionIndex = positional
+                if match.range(at: 5).location != NSNotFound {
+                    let parsed = Int(nsFormat.substring(with: match.range(at: 5))) ?? 0
+                    precisionIndex = parsed > 0 ? parsed : 0
                 } else {
                     precisionIndex = sequentialIndex
                     sequentialIndex += 1
                 }
-                result.append(FormatSpecifier(argumentIndex: precisionIndex, rawToken: ".*", kind: .signedInteger))
+                result.append(FormatSpecifier(argumentIndex: precisionIndex, rawToken: ".*", kind: precisionIndex > 0 ? .signedInteger : .unsupportedPointer))
             }
 
             let index: Int
-            if match.range(at: 1).location != NSNotFound,
-               let positional = Int(nsFormat.substring(with: match.range(at: 1))),
-               positional > 0 {
-                index = positional
+            if match.range(at: 1).location != NSNotFound {
+                let parsed = Int(nsFormat.substring(with: match.range(at: 1))) ?? 0
+                index = parsed > 0 ? parsed : 0
             } else {
                 index = sequentialIndex
                 sequentialIndex += 1
             }
             let kind: FormatArgumentKind
-            switch conversion {
-            case "@":
-                kind = .object
-            case "d", "D", "i", "I", "c", "C":
-                kind = .signedInteger
-            case "u", "U", "x", "X", "o", "O":
-                kind = .unsignedInteger
-            case "f", "F", "e", "E", "g", "G", "a", "A":
-                kind = .floatingPoint
-            case "s", "S", "p", "n":
+            if lengthModifier == "L" || index <= 0 {
                 kind = .unsupportedPointer
-            default:
-                kind = .object
+            } else {
+                switch conversion {
+                case "@":
+                    kind = .object
+                case "d", "D", "i", "I", "c", "C":
+                    kind = .signedInteger
+                case "u", "U", "x", "X", "o", "O":
+                    kind = .unsignedInteger
+                case "f", "F", "e", "E", "g", "G", "a", "A":
+                    kind = .floatingPoint
+                case "s", "S", "p", "n":
+                    kind = .unsupportedPointer
+                default:
+                    kind = .object
+                }
             }
             result.append(FormatSpecifier(
                 argumentIndex: index,
@@ -195,8 +203,14 @@ enum L10n {
             if let v = value as? Int16 { return Int(v) }
             if let v = value as? Int8 { return Int(v) }
             if let v = value as? UInt { return Int(bitPattern: v) }
-            if let v = value as? Double { return Int(v) }
-            if let v = value as? Float { return Int(v) }
+            if let v = value as? Double {
+                guard v.isFinite, v >= Double(Int.min), v < Double(Int.max) else { return 0 }
+                return Int(v)
+            }
+            if let v = value as? Float {
+                guard v.isFinite, v >= Float(Int.min), v < Float(Int.max) else { return 0 }
+                return Int(v)
+            }
             if let v = value as? String { return Int(v) ?? 0 }
             if let v = value as? NSNumber { return v.intValue }
             return 0

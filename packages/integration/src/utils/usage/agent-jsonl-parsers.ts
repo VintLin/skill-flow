@@ -34,6 +34,7 @@ export function extractClaudeSkillUses(
   value: unknown,
   filePath: string,
   lineIndex: number,
+  fallbackTimestamp = new Date(0).toISOString(),
 ): UsageCollectorObservation[] {
   if (typeof value !== "object" || value === null) {
     return [];
@@ -48,7 +49,7 @@ export function extractClaudeSkillUses(
     };
   };
   const blocks = Array.isArray(record.message?.content) ? record.message.content : [];
-  const observedAt = typeof record.timestamp === "string" ? record.timestamp : new Date().toISOString();
+  const observedAt = typeof record.timestamp === "string" ? record.timestamp : fallbackTimestamp;
   const rawProjectPath = typeof record.cwd === "string"
     ? record.cwd
     : typeof record.projectPath === "string"

@@ -893,47 +893,6 @@ struct UsageHeatmapGeometry {
     }
 }
 
-struct UsageHeatmapGridLayout: Layout {
-    let columnCount: Int
-    let cellSize: CGFloat
-    let columnSpacing: CGFloat
-    let rowSpacing: CGFloat
-
-    func sizeThatFits(
-        proposal: ProposedViewSize,
-        subviews: Subviews,
-        cache: inout ()
-    ) -> CGSize {
-        let width = (cellSize * CGFloat(columnCount)) + (columnSpacing * CGFloat(max(0, columnCount - 1)))
-        let height = (cellSize * CGFloat(UsageHeatmapGeometry.weekdayCount))
-            + (rowSpacing * CGFloat(UsageHeatmapGeometry.weekdayCount - 1))
-        return CGSize(width: width, height: height)
-    }
-
-    func placeSubviews(
-        in bounds: CGRect,
-        proposal: ProposedViewSize,
-        subviews: Subviews,
-        cache: inout ()
-    ) {
-        for (index, subview) in subviews.enumerated() {
-            let row = index / columnCount
-            let column = index % columnCount
-            let frame = CGRect(
-                x: bounds.minX + CGFloat(column) * (cellSize + columnSpacing),
-                y: bounds.minY + CGFloat(row) * (cellSize + rowSpacing),
-                width: cellSize,
-                height: cellSize
-            )
-            subview.place(
-                at: frame.origin,
-                anchor: .topLeading,
-                proposal: ProposedViewSize(width: frame.width, height: frame.height)
-            )
-        }
-    }
-}
-
 struct UsageTooltipGeometry {
     static let width: CGFloat = 190
     static let edgeInset: CGFloat = 8

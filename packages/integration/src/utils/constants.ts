@@ -7,8 +7,6 @@ import type {
   MergedTargetDefinition,
 } from "@skill-flow/domain/types";
 
-export const SCHEMA_VERSION = 1 as const;
-
 export function getStateRoot(): string {
   return process.env.SKILL_FLOW_STATE_ROOT
     ? path.resolve(process.env.SKILL_FLOW_STATE_ROOT)
@@ -66,431 +64,111 @@ export const TARGET_ORDER: DeploymentTargetName[] = [
   "goose",
 ];
 
+const home = (...segments: string[]) => path.join(os.homedir(), ...segments);
+
+function defineTarget(
+  id: DeploymentTargetName,
+  label: string,
+  rootSegments: string[],
+  iconAssetName: string,
+  options: {
+    strategy?: DeploymentStrategy;
+    writerKey?: string;
+    compatReadRootCandidates?: string[];
+    detectionRootCandidates?: string[];
+    documentedProjectPath?: string;
+    documentedAgentIds?: string[];
+  } = {},
+): TargetDefinition {
+  const skillsDir = home(...rootSegments, "skills");
+  const baseDir = home(...rootSegments);
+  const documentedGlobalPath = `~/${rootSegments.join("/")}/skills/`;
+  const defaultProjectPath = `${rootSegments[rootSegments.length - 1]}/skills/`;
+  return {
+    label,
+    strategy: options.strategy ?? "symlink",
+    envVar: `SKILL_FLOW_TARGET_${id.replace(/-/g, "_").toUpperCase()}`,
+    writerKey: options.writerKey ?? `${id}-home`,
+    writeRootCandidates: [skillsDir],
+    detectionRootCandidates: options.detectionRootCandidates ?? [baseDir],
+    compatReadRootCandidates: options.compatReadRootCandidates ?? [],
+    documentedProjectPath: options.documentedProjectPath ?? defaultProjectPath,
+    documentedGlobalPath,
+    iconAssetName,
+    ...(options.documentedAgentIds ? { documentedAgentIds: options.documentedAgentIds } : {}),
+  };
+}
+
 export const TARGET_DEFINITIONS: Record<DeploymentTargetName, TargetDefinition> = {
-  "claude-code": {
-    label: "Claude Code",
-    strategy: "symlink",
-    envVar: "SKILL_FLOW_TARGET_CLAUDE_CODE",
-    writerKey: "claude-home",
-    writeRootCandidates: [path.join(os.homedir(), ".claude", "skills")],
-    detectionRootCandidates: [path.join(os.homedir(), ".claude")],
-    compatReadRootCandidates: [],
-    documentedProjectPath: ".claude/skills/",
-    documentedGlobalPath: "~/.claude/skills/",
-    iconAssetName: "claude-code.svg",
-  },
-  codex: {
-    label: "Codex",
-    strategy: "symlink",
-    envVar: "SKILL_FLOW_TARGET_CODEX",
+  "claude-code": defineTarget("claude-code", "Claude Code", [".claude"], "claude-code.svg", { writerKey: "claude-home" }),
+  codex: defineTarget("codex", "Codex", [".codex"], "codex.svg", {
     writerKey: "agents-skills",
-    writeRootCandidates: [
-      path.join(os.homedir(), ".codex", "skills"),
-    ],
-    detectionRootCandidates: [path.join(os.homedir(), ".codex")],
-    compatReadRootCandidates: [
-      path.join(os.homedir(), ".agents", "skills"),
-      path.join(os.homedir(), ".codex", ".agents", "skills"),
-      path.join("/etc", "codex", "skills"),
-    ],
+    compatReadRootCandidates: [home(".agents", "skills"), home(".codex", ".agents", "skills"), path.join("/etc", "codex", "skills")],
     documentedProjectPath: ".agents/skills/",
-    documentedGlobalPath: "~/.codex/skills/",
-    iconAssetName: "codex.svg",
-  },
-  cursor: {
-    label: "Cursor",
-    strategy: "symlink",
-    envVar: "SKILL_FLOW_TARGET_CURSOR",
-    writerKey: "cursor-home",
-    writeRootCandidates: [path.join(os.homedir(), ".cursor", "skills")],
-    detectionRootCandidates: [path.join(os.homedir(), ".cursor")],
-    compatReadRootCandidates: [
-      path.join(os.homedir(), ".agents", "skills"),
-      path.join(os.homedir(), ".claude", "skills"),
-      path.join(os.homedir(), ".codex", "skills"),
-    ],
+  }),
+  cursor: defineTarget("cursor", "Cursor", [".cursor"], "cursor.svg", {
+    compatReadRootCandidates: [home(".agents", "skills"), home(".claude", "skills"), home(".codex", "skills")],
     documentedProjectPath: ".agents/skills/",
-    documentedGlobalPath: "~/.cursor/skills/",
-    iconAssetName: "cursor.svg",
-  },
-  "grok-build": {
-    label: "Grok Build",
-    strategy: "symlink",
-    envVar: "SKILL_FLOW_TARGET_GROK_BUILD",
-    writerKey: "grok-home",
-    writeRootCandidates: [path.join(os.homedir(), ".grok", "skills")],
-    detectionRootCandidates: [path.join(os.homedir(), ".grok")],
-    compatReadRootCandidates: [],
-    documentedProjectPath: ".grok/skills/",
-    documentedGlobalPath: "~/.grok/skills/",
-    iconAssetName: "grok-build.svg",
-    documentedAgentIds: ["grok"],
-  },
-  "github-copilot": {
-    label: "GitHub Copilot",
-    strategy: "symlink",
-    envVar: "SKILL_FLOW_TARGET_GITHUB_COPILOT",
+  }),
+  "grok-build": defineTarget("grok-build", "Grok Build", [".grok"], "grok-build.svg", { writerKey: "grok-home", documentedAgentIds: ["grok"] }),
+  "github-copilot": defineTarget("github-copilot", "GitHub Copilot", [".copilot"], "copilot.svg", {
     writerKey: "copilot-home",
-    writeRootCandidates: [path.join(os.homedir(), ".copilot", "skills")],
-    detectionRootCandidates: [path.join(os.homedir(), ".copilot")],
-    compatReadRootCandidates: [
-      path.join(os.homedir(), ".claude", "skills"),
-      path.join(os.homedir(), ".agents", "skills"),
-    ],
+    compatReadRootCandidates: [home(".claude", "skills"), home(".agents", "skills")],
     documentedProjectPath: ".agents/skills/",
-    documentedGlobalPath: "~/.copilot/skills/",
-    iconAssetName: "copilot.svg",
-  },
-  "gemini-cli": {
-    label: "Gemini CLI",
-    strategy: "symlink",
-    envVar: "SKILL_FLOW_TARGET_GEMINI_CLI",
+  }),
+  "gemini-cli": defineTarget("gemini-cli", "Gemini CLI", [".gemini"], "gemini.svg", {
     writerKey: "gemini-home",
-    writeRootCandidates: [path.join(os.homedir(), ".gemini", "skills")],
-    detectionRootCandidates: [path.join(os.homedir(), ".gemini")],
-    compatReadRootCandidates: [path.join(os.homedir(), ".agents", "skills")],
+    compatReadRootCandidates: [home(".agents", "skills")],
     documentedProjectPath: ".agents/skills/",
-    documentedGlobalPath: "~/.gemini/skills/",
-    iconAssetName: "gemini.svg",
-  },
-  opencode: {
-    label: "OpenCode",
-    strategy: "symlink",
-    envVar: "SKILL_FLOW_TARGET_OPENCODE",
-    writerKey: "opencode-home",
-    writeRootCandidates: [
-      path.join(os.homedir(), ".config", "opencode", "skills"),
-    ],
-    detectionRootCandidates: [path.join(os.homedir(), ".config", "opencode")],
-    compatReadRootCandidates: [
-      path.join(os.homedir(), ".opencode", "skills"),
-      path.join(os.homedir(), ".claude", "skills"),
-      path.join(os.homedir(), ".agents", "skills"),
-    ],
+  }),
+  opencode: defineTarget("opencode", "OpenCode", [".config", "opencode"], "opencode.svg", {
+    compatReadRootCandidates: [home(".opencode", "skills"), home(".claude", "skills"), home(".agents", "skills")],
     documentedProjectPath: ".opencode/skills/",
-    documentedGlobalPath: "~/.config/opencode/skills/",
-    iconAssetName: "opencode.svg",
-  },
-  openclaw: {
-    label: "OpenClaw",
-    strategy: "copy",
-    envVar: "SKILL_FLOW_TARGET_OPENCLAW",
-    writerKey: "openclaw-home",
-    writeRootCandidates: [path.join(os.homedir(), ".openclaw", "skills")],
-    detectionRootCandidates: [path.join(os.homedir(), ".openclaw")],
-    compatReadRootCandidates: [],
-    documentedProjectPath: "skills/",
-    documentedGlobalPath: "~/.openclaw/skills/",
-    iconAssetName: "openclaw.svg",
-  },
-  "hermes-agent": {
-    label: "Hermes Agent",
-    strategy: "symlink",
-    envVar: "SKILL_FLOW_TARGET_HERMES_AGENT",
-    writerKey: "hermes-home",
-    writeRootCandidates: [path.join(os.homedir(), ".hermes", "skills")],
-    detectionRootCandidates: [path.join(os.homedir(), ".hermes")],
-    compatReadRootCandidates: [],
-    documentedProjectPath: ".hermes/skills/",
-    documentedGlobalPath: "~/.hermes/skills/",
-    iconAssetName: "hermesagent.svg",
-    documentedAgentIds: ["hermes"],
-  },
-  "minimax-code": {
-    label: "MiniMax Code",
-    strategy: "symlink",
-    envVar: "SKILL_FLOW_TARGET_MINIMAX_CODE",
+  }),
+  openclaw: defineTarget("openclaw", "OpenClaw", [".openclaw"], "openclaw.svg", { strategy: "copy", documentedProjectPath: "skills/" }),
+  "hermes-agent": defineTarget("hermes-agent", "Hermes Agent", [".hermes"], "hermesagent.svg", { writerKey: "hermes-home", documentedAgentIds: ["hermes"] }),
+  "minimax-code": defineTarget("minimax-code", "MiniMax Code", [".minimax"], "minimax.svg", {
     writerKey: "minimax-home",
-    writeRootCandidates: [path.join(os.homedir(), ".minimax", "skills")],
-    detectionRootCandidates: [path.join(os.homedir(), ".minimax")],
-    compatReadRootCandidates: [],
     documentedProjectPath: ".mavis/skills/",
-    documentedGlobalPath: "~/.minimax/skills/",
-    iconAssetName: "minimax.svg",
     documentedAgentIds: ["minimax"],
-  },
-  "kimi-code": {
-    label: "Kimi Code",
-    strategy: "symlink",
-    envVar: "SKILL_FLOW_TARGET_KIMI_CODE",
+  }),
+  "kimi-code": defineTarget("kimi-code", "Kimi Code", [".kimi-code"], "kimi.svg", {
     writerKey: "kimi-home",
-    writeRootCandidates: [path.join(os.homedir(), ".kimi-code", "skills")],
-    detectionRootCandidates: [path.join(os.homedir(), ".kimi-code")],
-    compatReadRootCandidates: [path.join(os.homedir(), ".agents", "skills")],
-    documentedProjectPath: ".kimi-code/skills/",
-    documentedGlobalPath: "~/.kimi-code/skills/",
-    iconAssetName: "kimi.svg",
-  },
-  workbuddy: {
-    label: "WorkBuddy",
-    strategy: "symlink",
-    envVar: "SKILL_FLOW_TARGET_WORKBUDDY",
-    writerKey: "workbuddy-home",
-    writeRootCandidates: [path.join(os.homedir(), ".workbuddy", "skills")],
-    detectionRootCandidates: [path.join(os.homedir(), ".workbuddy")],
-    compatReadRootCandidates: [],
-    documentedProjectPath: ".workbuddy/skills/",
-    documentedGlobalPath: "~/.workbuddy/skills/",
-    iconAssetName: "codebuddy.svg",
-  },
-  codebuddy: {
-    label: "CodeBuddy",
-    strategy: "symlink",
-    envVar: "SKILL_FLOW_TARGET_CODEBUDDY",
-    writerKey: "codebuddy-home",
-    writeRootCandidates: [path.join(os.homedir(), ".codebuddy", "skills")],
-    detectionRootCandidates: [path.join(os.homedir(), ".codebuddy")],
-    compatReadRootCandidates: [],
-    documentedProjectPath: ".codebuddy/skills/",
-    documentedGlobalPath: "~/.codebuddy/skills/",
-    iconAssetName: "codebuddy.svg",
-  },
-  pi: {
-    label: "Pi",
-    strategy: "symlink",
-    envVar: "SKILL_FLOW_TARGET_PI",
-    writerKey: "pi-home",
-    writeRootCandidates: [path.join(os.homedir(), ".pi", "agent", "skills")],
-    detectionRootCandidates: [path.join(os.homedir(), ".pi", "agent")],
-    compatReadRootCandidates: [
-      path.join(os.homedir(), ".agents", "skills"),
-      path.join(os.homedir(), ".claude", "skills"),
-      path.join(os.homedir(), ".codex", "skills"),
-    ],
+    compatReadRootCandidates: [home(".agents", "skills")],
+  }),
+  workbuddy: defineTarget("workbuddy", "WorkBuddy", [".workbuddy"], "codebuddy.svg"),
+  codebuddy: defineTarget("codebuddy", "CodeBuddy", [".codebuddy"], "codebuddy.svg"),
+  pi: defineTarget("pi", "Pi", [".pi", "agent"], "pi.svg", {
+    compatReadRootCandidates: [home(".agents", "skills"), home(".claude", "skills"), home(".codex", "skills")],
     documentedProjectPath: ".pi/skills/",
-    documentedGlobalPath: "~/.pi/agent/skills/",
-    iconAssetName: "pi.svg",
-  },
-  trae: {
-    label: "Trae",
-    strategy: "symlink",
-    envVar: "SKILL_FLOW_TARGET_TRAE",
-    writerKey: "trae-home",
-    writeRootCandidates: [path.join(os.homedir(), ".trae", "skills")],
-    detectionRootCandidates: [path.join(os.homedir(), ".trae")],
-    compatReadRootCandidates: [],
-    documentedProjectPath: ".trae/skills/",
-    documentedGlobalPath: "~/.trae/skills/",
-    iconAssetName: "trae.svg",
-  },
-  "trae-cn": {
-    label: "Trae CN",
-    strategy: "symlink",
-    envVar: "SKILL_FLOW_TARGET_TRAE_CN",
-    writerKey: "trae-cn-home",
-    writeRootCandidates: [path.join(os.homedir(), ".trae-cn", "skills")],
-    detectionRootCandidates: [path.join(os.homedir(), ".trae-cn")],
-    compatReadRootCandidates: [],
-    documentedProjectPath: ".trae/skills/",
-    documentedGlobalPath: "~/.trae-cn/skills/",
-    iconAssetName: "trae.svg",
-  },
-  windsurf: {
-    label: "Windsurf",
-    strategy: "symlink",
-    envVar: "SKILL_FLOW_TARGET_WINDSURF",
-    writerKey: "windsurf-home",
-    writeRootCandidates: [path.join(os.homedir(), ".codeium", "windsurf", "skills")],
-    detectionRootCandidates: [path.join(os.homedir(), ".codeium", "windsurf")],
-    compatReadRootCandidates: [
-      path.join("/Library", "Application Support", "Windsurf", "skills"),
-    ],
+  }),
+  trae: defineTarget("trae", "Trae", [".trae"], "trae.svg"),
+  "trae-cn": defineTarget("trae-cn", "Trae CN", [".trae-cn"], "trae.svg", { documentedProjectPath: ".trae/skills/" }),
+  windsurf: defineTarget("windsurf", "Windsurf", [".codeium", "windsurf"], "windsurf.svg", {
+    compatReadRootCandidates: [path.join("/Library", "Application Support", "Windsurf", "skills")],
     documentedProjectPath: ".windsurf/skills/",
-    documentedGlobalPath: "~/.codeium/windsurf/skills/",
-    iconAssetName: "windsurf.svg",
-  },
-  "roo-code": {
-    label: "Roo Code",
-    strategy: "symlink",
-    envVar: "SKILL_FLOW_TARGET_ROO_CODE",
-    writerKey: "roo-home",
-    writeRootCandidates: [path.join(os.homedir(), ".roo", "skills")],
-    detectionRootCandidates: [path.join(os.homedir(), ".roo")],
-    compatReadRootCandidates: [],
-    documentedProjectPath: ".roo/skills/",
-    documentedGlobalPath: "~/.roo/skills/",
-    iconAssetName: "roo.svg",
-    documentedAgentIds: ["roo"],
-  },
-  cline: {
-    label: "Cline",
-    strategy: "symlink",
-    envVar: "SKILL_FLOW_TARGET_CLINE",
-    writerKey: "cline-home",
-    writeRootCandidates: [path.join(os.homedir(), ".cline", "skills")],
-    detectionRootCandidates: [path.join(os.homedir(), ".cline")],
-    compatReadRootCandidates: [
-      path.join(os.homedir(), ".claude", "skills"),
-    ],
-    documentedProjectPath: ".cline/skills/",
-    documentedGlobalPath: "~/.cline/skills/",
-    iconAssetName: "cline.svg",
-  },
-  amp: {
-    label: "Amp",
-    strategy: "symlink",
-    envVar: "SKILL_FLOW_TARGET_AMP",
-    writerKey: "amp-home",
-    writeRootCandidates: [
-      path.join(os.homedir(), ".config", "agents", "skills"),
-    ],
-    detectionRootCandidates: [path.join(os.homedir(), ".config", "agents")],
-    compatReadRootCandidates: [
-      path.join(os.homedir(), ".config", "amp", "skills"),
-      path.join(os.homedir(), ".claude", "skills"),
-    ],
+  }),
+  "roo-code": defineTarget("roo-code", "Roo Code", [".roo"], "roo.svg", { writerKey: "roo-home", documentedAgentIds: ["roo"] }),
+  cline: defineTarget("cline", "Cline", [".cline"], "cline.svg", { compatReadRootCandidates: [home(".claude", "skills")] }),
+  amp: defineTarget("amp", "Amp", [".config", "agents"], "amp.svg", {
+    compatReadRootCandidates: [home(".config", "amp", "skills"), home(".claude", "skills")],
     documentedProjectPath: ".agents/skills/",
-    documentedGlobalPath: "~/.config/agents/skills/",
-    iconAssetName: "amp.svg",
-  },
-  kiro: {
-    label: "Kiro",
-    strategy: "symlink",
-    envVar: "SKILL_FLOW_TARGET_KIRO",
-    writerKey: "kiro-home",
-    writeRootCandidates: [path.join(os.homedir(), ".kiro", "skills")],
-    detectionRootCandidates: [path.join(os.homedir(), ".kiro")],
-    compatReadRootCandidates: [],
-    documentedProjectPath: ".kiro/skills/",
-    documentedGlobalPath: "~/.kiro/skills/",
-    iconAssetName: "kiro-cli.svg",
-    documentedAgentIds: ["kiro-cli"],
-  },
-  zcode: {
-    label: "ZCode",
-    strategy: "symlink",
-    envVar: "SKILL_FLOW_TARGET_ZCODE",
-    writerKey: "zcode-home",
-    writeRootCandidates: [path.join(os.homedir(), ".zcode", "skills")],
-    detectionRootCandidates: [path.join(os.homedir(), ".zcode")],
-    compatReadRootCandidates: [],
-    documentedProjectPath: ".zcode/skills/",
-    documentedGlobalPath: "~/.zcode/skills/",
-    iconAssetName: "zcode.svg",
-  },
-  "deepseek-harness": {
-    label: "DeepSeek Harness",
-    strategy: "symlink",
-    envVar: "SKILL_FLOW_TARGET_DEEPSEEK_HARNESS",
-    writerKey: "deepseek-harness-home",
-    writeRootCandidates: [path.join(os.homedir(), ".dsh", "skills")],
-    detectionRootCandidates: [path.join(os.homedir(), ".dsh")],
-    compatReadRootCandidates: [],
-    documentedProjectPath: ".dsh/skills/",
-    documentedGlobalPath: "~/.dsh/skills/",
-    iconAssetName: "deepseek.svg",
-  },
-  antigravity: {
-    label: "Antigravity",
-    strategy: "symlink",
-    envVar: "SKILL_FLOW_TARGET_ANTIGRAVITY",
-    writerKey: "antigravity-home",
-    writeRootCandidates: [path.join(os.homedir(), ".gemini", "config", "skills")],
-    detectionRootCandidates: [
-      path.join(os.homedir(), ".gemini", "config"),
-      path.join(os.homedir(), ".gemini", "antigravity"),
-    ],
-    compatReadRootCandidates: [],
+  }),
+  kiro: defineTarget("kiro", "Kiro", [".kiro"], "kiro-cli.svg", { documentedAgentIds: ["kiro-cli"] }),
+  zcode: defineTarget("zcode", "ZCode", [".zcode"], "zcode.svg"),
+  "deepseek-harness": defineTarget("deepseek-harness", "DeepSeek Harness", [".dsh"], "deepseek.svg"),
+  antigravity: defineTarget("antigravity", "Antigravity", [".gemini", "config"], "antigravity.svg", {
+    detectionRootCandidates: [home(".gemini", "config"), home(".gemini", "antigravity")],
     documentedProjectPath: ".agents/skills/",
-    documentedGlobalPath: "~/.gemini/config/skills/",
-    iconAssetName: "antigravity.svg",
-  },
-  junie: {
-    label: "Junie",
-    strategy: "symlink",
-    envVar: "SKILL_FLOW_TARGET_JUNIE",
-    writerKey: "junie-home",
-    writeRootCandidates: [path.join(os.homedir(), ".junie", "skills")],
-    detectionRootCandidates: [path.join(os.homedir(), ".junie")],
-    compatReadRootCandidates: [],
-    documentedProjectPath: ".junie/skills/",
-    documentedGlobalPath: "~/.junie/skills/",
-    iconAssetName: "junie.svg",
-  },
-  "mistral-vibe": {
-    label: "Mistral Vibe",
-    strategy: "symlink",
-    envVar: "SKILL_FLOW_TARGET_MISTRAL_VIBE",
-    writerKey: "mistral-vibe-home",
-    writeRootCandidates: [path.join(os.homedir(), ".vibe", "skills")],
-    detectionRootCandidates: [path.join(os.homedir(), ".vibe")],
-    compatReadRootCandidates: [],
-    documentedProjectPath: ".vibe/skills/",
-    documentedGlobalPath: "~/.vibe/skills/",
-    iconAssetName: "mistral.svg",
-  },
-  openhands: {
-    label: "OpenHands",
-    strategy: "symlink",
-    envVar: "SKILL_FLOW_TARGET_OPENHANDS",
-    writerKey: "openhands-home",
-    writeRootCandidates: [path.join(os.homedir(), ".openhands", "skills")],
-    detectionRootCandidates: [path.join(os.homedir(), ".openhands")],
-    compatReadRootCandidates: [],
-    documentedProjectPath: ".openhands/skills/",
-    documentedGlobalPath: "~/.openhands/skills/",
-    iconAssetName: "openhands.svg",
-  },
-  qoder: {
-    label: "Qoder",
-    strategy: "symlink",
-    envVar: "SKILL_FLOW_TARGET_QODER",
-    writerKey: "qoder-home",
-    writeRootCandidates: [path.join(os.homedir(), ".qoder", "skills")],
-    detectionRootCandidates: [path.join(os.homedir(), ".qoder")],
-    compatReadRootCandidates: [],
-    documentedProjectPath: ".qoder/skills/",
-    documentedGlobalPath: "~/.qoder/skills/",
-    iconAssetName: "qoder.svg",
-  },
-  "qwen-code": {
-    label: "Qwen Code",
-    strategy: "symlink",
-    envVar: "SKILL_FLOW_TARGET_QWEN_CODE",
-    writerKey: "qwen-code-home",
-    writeRootCandidates: [path.join(os.homedir(), ".qwen", "skills")],
-    detectionRootCandidates: [path.join(os.homedir(), ".qwen")],
-    compatReadRootCandidates: [],
-    documentedProjectPath: ".qwen/skills/",
-    documentedGlobalPath: "~/.qwen/skills/",
-    iconAssetName: "qwen.svg",
-  },
-  zencoder: {
-    label: "Zencoder",
-    strategy: "symlink",
-    envVar: "SKILL_FLOW_TARGET_ZENCODER",
-    writerKey: "zencoder-home",
-    writeRootCandidates: [path.join(os.homedir(), ".zencoder", "skills")],
-    detectionRootCandidates: [path.join(os.homedir(), ".zencoder")],
-    compatReadRootCandidates: [],
-    documentedProjectPath: ".zencoder/skills/",
-    documentedGlobalPath: "~/.zencoder/skills/",
-    iconAssetName: "zencoder.svg",
-  },
-  "kilo-code": {
-    label: "Kilo Code",
-    strategy: "symlink",
-    envVar: "SKILL_FLOW_TARGET_KILO_CODE",
-    writerKey: "kilo-code-home",
-    writeRootCandidates: [path.join(os.homedir(), ".kilocode", "skills")],
-    detectionRootCandidates: [path.join(os.homedir(), ".kilocode")],
-    compatReadRootCandidates: [],
-    documentedProjectPath: ".kilocode/skills/",
-    documentedGlobalPath: "~/.kilocode/skills/",
-    iconAssetName: "kilocode.svg",
-  },
-  goose: {
-    label: "Goose",
-    strategy: "symlink",
-    envVar: "SKILL_FLOW_TARGET_GOOSE",
-    writerKey: "goose-home",
-    writeRootCandidates: [path.join(os.homedir(), ".config", "goose", "skills")],
-    detectionRootCandidates: [path.join(os.homedir(), ".config", "goose")],
-    compatReadRootCandidates: [],
-    documentedProjectPath: ".goose/skills/",
-    documentedGlobalPath: "~/.config/goose/skills/",
-    iconAssetName: "goose.svg",
-  },
+  }),
+  junie: defineTarget("junie", "Junie", [".junie"], "junie.svg"),
+  "mistral-vibe": defineTarget("mistral-vibe", "Mistral Vibe", [".vibe"], "mistral.svg"),
+  openhands: defineTarget("openhands", "OpenHands", [".openhands"], "openhands.svg"),
+  qoder: defineTarget("qoder", "Qoder", [".qoder"], "qoder.svg"),
+  "qwen-code": defineTarget("qwen-code", "Qwen Code", [".qwen"], "qwen.svg"),
+  zencoder: defineTarget("zencoder", "Zencoder", [".zencoder"], "zencoder.svg"),
+  "kilo-code": defineTarget("kilo-code", "Kilo Code", [".kilocode"], "kilocode.svg"),
+  goose: defineTarget("goose", "Goose", [".config", "goose"], "goose.svg", { documentedProjectPath: ".goose/skills/" }),
 };
 
 export function getBuiltInTargetDefinitions(): MergedTargetDefinition[] {
@@ -547,7 +225,7 @@ export function getMergedTargetDefinitions(
   );
 
   if (!agentDisplayOrder || agentDisplayOrder.length === 0) {
-    return merged;
+    return [...indexById.values()];
   }
 
   const ordered: MergedTargetDefinition[] = [];
@@ -581,19 +259,6 @@ export function getMergedTargetDefinitionById(
 
 export const TARGET_LABELS: Record<DeploymentTargetName, string> = Object.fromEntries(
   TARGET_ORDER.map((target) => [target, TARGET_DEFINITIONS[target].label]),
-) as Record<DeploymentTargetName, string>;
-
-export const TARGET_STRATEGIES: Record<DeploymentTargetName, DeploymentStrategy> =
-  Object.fromEntries(
-    TARGET_ORDER.map((target) => [target, TARGET_DEFINITIONS[target].strategy]),
-  ) as Record<DeploymentTargetName, DeploymentStrategy>;
-
-export const TARGET_ENV_VARS: Record<DeploymentTargetName, string> = Object.fromEntries(
-  TARGET_ORDER.map((target) => [target, TARGET_DEFINITIONS[target].envVar]),
-) as Record<DeploymentTargetName, string>;
-
-export const TARGET_WRITER_KEYS: Record<DeploymentTargetName, string> = Object.fromEntries(
-  TARGET_ORDER.map((target) => [target, TARGET_DEFINITIONS[target].writerKey]),
 ) as Record<DeploymentTargetName, string>;
 
 export const TARGET_PATH_CANDIDATES: Record<DeploymentTargetName, string[]> =

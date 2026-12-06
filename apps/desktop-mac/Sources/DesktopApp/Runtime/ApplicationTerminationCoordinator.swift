@@ -55,7 +55,7 @@ final class ApplicationTerminationCoordinator {
         guard hasDurableWork || hasCancellableHelper() || phase != .idle else { return .terminateNow }
         guard pendingReply == nil else { return .terminateLater }
 
-        requiresDurableRecovery = hasDurableWork || phase == .recoveryRequired || phase == .recoveryFailed
+        requiresDurableRecovery = requiresDurableRecovery || hasDurableWork || phase == .recoveryRequired || phase == .recoveryFailed
         pendingReply = reply
         shutdownProtectedOperations()
         beginRecoveryAttempt()
@@ -68,6 +68,7 @@ final class ApplicationTerminationCoordinator {
     }
 
     func cancelExit() {
+        guard phase != .idle else { return }
         recoveryTask?.cancel()
         recoveryTask = nil
         phase = .recoveryRequired
@@ -100,6 +101,7 @@ final class ApplicationTerminationCoordinator {
                 if !shouldTerminate {
                     resumeProtectedOperations()
                 }
+                requiresDurableRecovery = false
                 phase = .idle
                 let reply = pendingReply
                 pendingReply = nil
