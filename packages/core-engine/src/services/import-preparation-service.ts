@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import path from "node:path";
 import type {
   ImportPreparationRecord,
   ImportPreparationResult,
@@ -17,6 +18,7 @@ import type {
   AddSourceOptionsWithCheckout,
   SourceAuthorityService,
 } from "./source-authority-service.js";
+import { SecurityScanner } from "./security-scanner.js";
 import type {
   SourceCheckoutKind,
   SourceCheckoutService,
@@ -28,12 +30,16 @@ export type ImportPreparationServiceOptions = {
   cacheStore: ImportPreparationCacheStore;
   sourceAuthority: SourceAuthorityService;
   checkoutService: SourceCheckoutService;
+  securityScanner?: SecurityScanner;
 };
 
 export class ImportPreparationService {
   private readonly inFlight = new Map<string, Promise<Result<ImportPreparationResult>>>();
+  private readonly securityScanner: SecurityScanner;
 
-  constructor(private readonly options: ImportPreparationServiceOptions) {}
+  constructor(private readonly options: ImportPreparationServiceOptions) {
+    this.securityScanner = options.securityScanner ?? new SecurityScanner();
+  }
 
   async prepareImportSource(
     locator: string,
@@ -83,6 +89,26 @@ export class ImportPreparationService {
         reasonCode: "IMPORT_PREPARATION_MISSING",
         retryable: true,
       });
+    }
+
+    const securityScan = await this.scanPreparation(record);
+    if (!securityScan.ok) {
+      return ok({
+        status: "failed",
+        reasonCode: "IMPORT_SECURITY_SCAN_FAILED",
+        retryable: true,
+      }, securityScan.warnings);
+    }
+    if (record.securityScan && (
+      record.securityScan.rootContentHash !== securityScan.data.summary.rootContentHash
+      || record.securityScan.scannerRevision !== securityScan.data.summary.scannerRevision
+    )) {
+      await this.options.cacheStore.writeImportPreparationRecord({ ...record, status: "stale" });
+      return ok({
+        status: "failed",
+        reasonCode: "IMPORT_PREPARATION_CONTENT_CHANGED",
+        retryable: true,
+      }, securityScan.warnings);
     }
 
     const checkoutKind = this.sourceCheckoutKind(record);
@@ -175,7 +201,7 @@ export class ImportPreparationService {
       canonicalRepo: record.canonicalRepo,
       preparationId,
       usedPreparation: true,
-    }, [...snapshot.warnings, ...committed.warnings]);
+    }, [...securityScan.warnings, ...snapshot.warnings, ...committed.warnings]);
   }
 
   private async prepareFreshImportSource(
@@ -231,6 +257,7 @@ export class ImportPreparationService {
       }, prepared.warnings);
     }
 
+    const securityScan = await this.scanPreparedCheckout(prepared.data.checkoutPath, prepared.data.requestedPath);
     const record: ImportPreparationRecord = {
       id: preparationId,
       cacheKey,
@@ -244,6 +271,7 @@ export class ImportPreparationService {
       status: "ready",
       preparedAt,
       expiresAt,
+      ...(securityScan.ok ? { securityScan: securityScan.data.summary } : {}),
     };
     await this.options.cacheStore.writeImportPreparationRecord(record);
     await this.options.cacheStore.writeImportPreparationCache(
@@ -257,7 +285,8 @@ export class ImportPreparationService {
       canonicalRepo: record.canonicalRepo,
       preparedAt,
       expiresAt,
-    }, prepared.warnings);
+      ...(securityScan.ok ? { securityScan: securityScan.data.summary } : {}),
+    }, [...prepared.warnings, ...securityScan.warnings]);
   }
 
   private async findReusablePreparation(cacheKey: string): Promise<ImportPreparationResult | undefined> {
@@ -288,6 +317,7 @@ export class ImportPreparationService {
             canonicalRepo: record.canonicalRepo,
             preparedAt: record.preparedAt,
             expiresAt: record.expiresAt,
+            ...(record.securityScan ? { securityScan: record.securityScan } : {}),
           };
         }
         await this.options.cacheStore.deleteImportPreparationRecord(record.id);
@@ -329,6 +359,48 @@ export class ImportPreparationService {
     }
 
     return undefined;
+  }
+
+  private async scanPreparation(record: ImportPreparationRecord): Promise<Result<{
+    summary: NonNullable<ImportPreparationRecord["securityScan"]>;
+  }>> {
+    const scanned = await this.scanPreparedCheckout(record.checkoutPath, record.requestedPath);
+    if (!scanned.ok) return scanned;
+    return ok({ summary: scanned.data.summary }, scanned.warnings);
+  }
+
+  private async scanPreparedCheckout(
+    checkoutPath: string,
+    requestedPath?: string,
+  ): Promise<Result<{
+    summary: NonNullable<ImportPreparationRecord["securityScan"]>;
+  }>> {
+    const rootPath = requestedPath ? path.join(checkoutPath, requestedPath) : checkoutPath;
+    try {
+      const report = await this.securityScanner.scanSkillDirectory(rootPath);
+      const summary = this.securityScanner.summary(report);
+      const warnings = summary.warningCount > 0 || summary.coverage === "partial"
+        ? [{
+            code: "IMPORT_SECURITY_SCAN_WARNING",
+            message: `Security scan found ${summary.warningCount} warning(s) with ${summary.coverage} coverage.`,
+          }]
+        : [];
+      return ok({ summary }, warnings);
+    } catch (error) {
+      return ok({
+        summary: {
+          status: "failed",
+          coverage: "partial",
+          warningCount: 1,
+          noteCount: 0,
+          rootContentHash: "unavailable",
+          scannerRevision: this.securityScanner.scannerRevision,
+        },
+      }, [{
+        code: "IMPORT_SECURITY_SCAN_FAILED",
+        message: `Security scan could not complete: ${String(error)}`,
+      }]);
+    }
   }
 
   private failedRecord(args: {

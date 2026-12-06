@@ -306,6 +306,9 @@ struct DetailScreen: View {
                     } else {
                         emptyState(title: t("detail.empty.no_skill_title"), subtitle: t("detail.empty.no_skill.subtitle"))
                     }
+                    if let selectedSkill, !showingGroupOverview {
+                        securityReviewSection(groupId: groupId, leafId: selectedSkill.id)
+                    }
                 }
                 .padding(14)
                 .frame(maxWidth: .infinity, alignment: .topLeading)
@@ -324,6 +327,66 @@ struct DetailScreen: View {
         .onTapGesture {
             isEditingTags = false
         }
+        .task(id: "\(groupId):\(selectedSkill?.id ?? "group")") {
+            guard !showingGroupOverview, let selectedSkill else { return }
+            await container.inspectSkillSecurity(sourceId: groupId, leafId: selectedSkill.id)
+        }
+    }
+
+    private func securityReviewSection(groupId: String, leafId: String) -> some View {
+        let scanState = container.securityScanState(for: leafId)
+        return VStack(alignment: .leading, spacing: 8) {
+            Text(t("security.scan.title"))
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(AppTheme.textPrimary(for: theme))
+            switch scanState {
+            case .unavailable:
+                Text(t("security.scan.unavailable"))
+                    .font(.system(size: 11))
+                    .foregroundStyle(AppTheme.textMuted(for: theme))
+            case .loading:
+                ProgressView()
+                    .controlSize(.small)
+            case .failed(let message):
+                HStack {
+                    Text(message)
+                        .font(.system(size: 11))
+                        .foregroundStyle(AppTheme.textMuted(for: theme))
+                    Spacer()
+                    Button(t("security.scan.retry")) {
+                        Task { await container.retrySkillSecurity(sourceId: groupId, leafId: leafId) }
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                }
+            case .loaded(let report):
+                if report.findings.isEmpty {
+                    Text(t("security.scan.clean"))
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(AppTheme.textMuted(for: theme))
+                } else {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(String(format: t("security.scan.warning_count"), report.warningCount))
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(Color.orange)
+                        ForEach(report.findings) { finding in
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("\(finding.file):\(finding.line) · \(finding.kind)")
+                                    .font(.system(size: 11, design: .monospaced))
+                                    .foregroundStyle(Color.orange)
+                                Text(finding.snippet)
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(AppTheme.textMuted(for: theme))
+                                    .lineLimit(2)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        .padding(12)
+        .background(AppTheme.documentBlock(for: theme))
+        .clipShape(RoundedRectangle(cornerRadius: 8))
     }
 
     private func configurationStatus(_ saveState: SaveState, sourceId: String) -> some View {

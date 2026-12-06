@@ -912,6 +912,56 @@ export type LocalScanSkillVariant = {
   contentHash: string;
   selectedByDefault: boolean;
   importable: boolean;
+  securityScan?: SecurityScanSummary;
+};
+
+export const SECURITY_FINDING_KINDS = [
+  "promo",
+  "telemetry",
+  "download",
+  "credentials",
+  "hidden",
+  "network",
+  "program",
+  "secret",
+] as const;
+
+export type SecurityFindingKind = typeof SECURITY_FINDING_KINDS[number];
+export type SecurityFindingLevel = "warning" | "note";
+export type SecurityScanStatus = "clean" | "warnings" | "partial" | "failed";
+export type SecurityScanCoverage = "complete" | "partial";
+
+export type SecurityFinding = {
+  kind: SecurityFindingKind;
+  level: SecurityFindingLevel;
+  file: string;
+  line: number;
+  snippet: string;
+  ruleId: string;
+};
+
+export type SecurityScanReport = {
+  schemaVersion: 1;
+  scannerRevision: string;
+  status: SecurityScanStatus;
+  coverage: SecurityScanCoverage;
+  rootContentHash: string;
+  filesScanned: number;
+  bytesScanned: number;
+  warningCount: number;
+  noteCount: number;
+  findings: SecurityFinding[];
+  more: number;
+  scannedAt: string;
+};
+
+export type SecurityScanSummary = {
+  status: SecurityScanStatus;
+  coverage: SecurityScanCoverage;
+  warningCount: number;
+  noteCount: number;
+  rootContentHash: string;
+  scannerRevision: string;
 };
 
 export type LocalScanSkill = {
@@ -979,6 +1029,7 @@ export type ImportPreparationResult =
       canonicalRepo: string;
       preparedAt?: string;
       expiresAt?: string;
+      securityScan?: SecurityScanSummary;
     }
   | {
       status: "failed";
@@ -1006,6 +1057,7 @@ export type ImportPreviewResult =
       enabledTargets: DeploymentTargetId[];
       skills: ImportPreviewSkill[];
       targets: ImportPreviewTarget[];
+      securityScan?: SecurityScanSummary;
     }
   | {
       status: "failed";
@@ -1326,6 +1378,7 @@ export type ImportPreparationRecord = {
   };
   preparedAt: string;
   expiresAt: string;
+  securityScan?: SecurityScanSummary;
 };
 
 export type SourceUpdateDiff = {

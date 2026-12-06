@@ -8,4 +8,5 @@ export * from "./state-schema.js";
 export * from "./state-store.js";
 export * from "./usage-store.js";
 export * from "./desktop-workspace-store.js";
+export * from "./security-scan-cache-store.js";
 // ./store.js removed: V1 authority lives only in state-migration-service.

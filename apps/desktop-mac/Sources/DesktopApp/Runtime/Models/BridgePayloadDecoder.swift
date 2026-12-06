@@ -5,6 +5,54 @@ import Foundation
 /// The bridge protocol intentionally transports arbitrary JSON. Keeping the
 /// casts here gives ViewModels one typed interface for each decoded shape.
 enum BridgePayloadDecoder {
+    static func securityScanSummary(from payload: Any?) -> SecurityScanSummaryViewData? {
+        guard let item = payload as? [String: Any],
+              let status = string(item["status"]),
+              let coverage = string(item["coverage"]),
+              let rootContentHash = string(item["rootContentHash"]),
+              let scannerRevision = string(item["scannerRevision"]) else { return nil }
+        return SecurityScanSummaryViewData(
+            status: status,
+            coverage: coverage,
+            warningCount: integer(item["warningCount"]) ?? 0,
+            noteCount: integer(item["noteCount"]) ?? 0,
+            rootContentHash: rootContentHash,
+            scannerRevision: scannerRevision
+        )
+    }
+
+    static func securityScanReport(from payload: [String: Any]?) -> SecurityScanReportViewData? {
+        guard let report = payload.flatMap({ object($0["report"]) }) else { return nil }
+        let sourceId = string(payload?["sourceId"]) ?? "source"
+        let leafId = string(payload?["leafId"]) ?? "leaf"
+        let findings = objects(report["findings"]).enumerated().compactMap { index, item -> SecurityFindingViewData? in
+            guard let file = string(item["file"]), let kind = string(item["kind"]) else { return nil }
+            return SecurityFindingViewData(
+                id: "\(sourceId):\(leafId):\(file):\(integer(item["line"]) ?? 0):\(index)",
+                kind: kind,
+                level: string(item["level"]) ?? "note",
+                file: file,
+                line: integer(item["line"]) ?? 0,
+                snippet: string(item["snippet"]) ?? "",
+                ruleID: string(item["ruleId"]) ?? "unknown"
+            )
+        }
+        return SecurityScanReportViewData(
+            schemaVersion: integer(report["schemaVersion"]) ?? 1,
+            scannerRevision: string(report["scannerRevision"]) ?? "unknown",
+            status: string(report["status"]) ?? "failed",
+            coverage: string(report["coverage"]) ?? "partial",
+            rootContentHash: string(report["rootContentHash"]) ?? "",
+            filesScanned: integer(report["filesScanned"]) ?? 0,
+            bytesScanned: integer(report["bytesScanned"]) ?? 0,
+            warningCount: integer(report["warningCount"]) ?? 0,
+            noteCount: integer(report["noteCount"]) ?? 0,
+            findings: findings,
+            more: integer(report["more"]) ?? 0,
+            scannedAt: string(report["scannedAt"]) ?? ""
+        )
+    }
+
     static func usageSnapshot(from payload: [String: Any]?) -> UsageSnapshotViewData? {
         guard let payload else { return nil }
 

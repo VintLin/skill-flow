@@ -23,9 +23,11 @@ protocol DesktopImportCommanding: Sendable {
     func importSource(locator: String, selectedSkills: [ImportSkillSelection], enabledTargets: [String]) async throws -> BridgeResponse
     func importSource(locator: String, selectedSkills: [ImportSkillSelection], enabledTargets: [String], skillSelectionMode: ImportSkillSelectionMode) async throws -> BridgeResponse
     func importSource(locator: String, selectedSkills: [ImportSkillSelection], enabledTargets: [String], skillSelectionMode: ImportSkillSelectionMode, scope: ProjectScopeSelection) async throws -> BridgeResponse
+    func importSource(locator: String, selectedSkills: [ImportSkillSelection], enabledTargets: [String], skillSelectionMode: ImportSkillSelectionMode, scope: ProjectScopeSelection, acknowledgeSecurityWarnings: Bool) async throws -> BridgeResponse
     func commitImportSource(preparationId: String, selectedSkills: [ImportSkillSelection], enabledTargets: [String]) async throws -> BridgeResponse
     func commitImportSource(preparationId: String, selectedSkills: [ImportSkillSelection], enabledTargets: [String], skillSelectionMode: ImportSkillSelectionMode) async throws -> BridgeResponse
     func commitImportSource(preparationId: String, selectedSkills: [ImportSkillSelection], enabledTargets: [String], skillSelectionMode: ImportSkillSelectionMode, scope: ProjectScopeSelection) async throws -> BridgeResponse
+    func commitImportSource(preparationId: String, selectedSkills: [ImportSkillSelection], enabledTargets: [String], skillSelectionMode: ImportSkillSelectionMode, scope: ProjectScopeSelection, acknowledgeSecurityWarnings: Bool) async throws -> BridgeResponse
 }
 
 protocol DesktopCollectionCommanding: Sendable {
@@ -74,6 +76,10 @@ extension DesktopImportCommanding {
         try await importSource(locator: locator, selectedSkills: selectedSkills, enabledTargets: enabledTargets, skillSelectionMode: skillSelectionMode)
     }
 
+    func importSource(locator: String, selectedSkills: [ImportSkillSelection], enabledTargets: [String], skillSelectionMode: ImportSkillSelectionMode, scope: ProjectScopeSelection, acknowledgeSecurityWarnings: Bool) async throws -> BridgeResponse {
+        try await importSource(locator: locator, selectedSkills: selectedSkills, enabledTargets: enabledTargets, skillSelectionMode: skillSelectionMode, scope: scope)
+    }
+
     func commitImportSource(preparationId: String, selectedSkills: [ImportSkillSelection], enabledTargets: [String]) async throws -> BridgeResponse {
         throw BridgeClientError.invalidResponse
     }
@@ -84,6 +90,10 @@ extension DesktopImportCommanding {
 
     func commitImportSource(preparationId: String, selectedSkills: [ImportSkillSelection], enabledTargets: [String], skillSelectionMode: ImportSkillSelectionMode, scope: ProjectScopeSelection) async throws -> BridgeResponse {
         try await commitImportSource(preparationId: preparationId, selectedSkills: selectedSkills, enabledTargets: enabledTargets, skillSelectionMode: skillSelectionMode)
+    }
+
+    func commitImportSource(preparationId: String, selectedSkills: [ImportSkillSelection], enabledTargets: [String], skillSelectionMode: ImportSkillSelectionMode, scope: ProjectScopeSelection, acknowledgeSecurityWarnings: Bool) async throws -> BridgeResponse {
+        try await commitImportSource(preparationId: preparationId, selectedSkills: selectedSkills, enabledTargets: enabledTargets, skillSelectionMode: skillSelectionMode, scope: scope)
     }
 }
 

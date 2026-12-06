@@ -582,3 +582,15 @@
 "settings.update.release_notes.loading" = "リリースノートを読み込み中…";
 "settings.update.release_notes.unavailable" = "リリースノートを取得できません。GitHub Releases で詳細を確認してください。";
 "settings.update.release_notes.title" = "リリースノート";
+"security.scan.title" = "セキュリティ確認";
+"security.scan.clean" = "問題は見つかりませんでした";
+"security.scan.not_scanned" = "未スキャン";
+"security.scan.partial" = "不完全なスキャンを確認";
+"security.scan.unavailable" = "セキュリティスキャンを利用できません";
+"security.scan.retry" = "再スキャン";
+"security.scan.review" = "検出内容を確認";
+"security.scan.continue" = "インポートを続行";
+"security.scan.cancel" = "キャンセル";
+"security.scan.warning_count" = "警告 %@ 件";
+"security.scan.note_count" = "メモ %@ 件";
+"security.scan.finding" = "%@：%@";

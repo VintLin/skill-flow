@@ -6,6 +6,7 @@ export * from "./services/inventory-service.js";
 export * from "./services/operation-recovery-service.js";
 export * from "./services/protected-group-operation-service.js";
 export * from "./services/recent-project-service.js";
+export * from "./services/security-scanner.js";
 export * from "./services/skill-usage-service.js";
 export * from "./services/state-migration-service.js";
 export * from "./services/source-types.js";

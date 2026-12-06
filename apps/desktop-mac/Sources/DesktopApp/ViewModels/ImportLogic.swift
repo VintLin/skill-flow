@@ -88,7 +88,7 @@ final class ImportLogic {
 
         localImportScanPhase = .loading
         do {
-            let response = try await queryFacade.scanLocalImportGroups(path: path)
+            let response = try await queryFacade.scanLocalImportGroups(path: path, includeSecurityScan: true)
             let payload = response.data?.value as? [String: Any] ?? [:]
             let groups = parseLocalScanGroupsPayload(payload: payload)
 
@@ -210,7 +210,8 @@ final class ImportLogic {
         locator: String,
         selectedSkills: [ImportSkillSelection],
         skillSelectionMode: ImportSkillSelectionMode = .selected,
-        enabledTargets: [String]
+        enabledTargets: [String],
+        acknowledgeSecurityWarnings: Bool = false
     ) async {
         var finalSelectedSkills = selectedSkills
         var finalEnabledTargets = enabledTargets
@@ -252,7 +253,8 @@ final class ImportLogic {
                     selectedSkills: finalSelectedSkills,
                     enabledTargets: finalEnabledTargets,
                     skillSelectionMode: skillSelectionMode,
-                    scope: delegate?.importScope ?? .global
+                    scope: delegate?.importScope ?? .global,
+                    acknowledgeSecurityWarnings: acknowledgeSecurityWarnings
                 )
             } else {
                 response = try await commandFacade.importSource(
@@ -260,7 +262,8 @@ final class ImportLogic {
                     selectedSkills: finalSelectedSkills,
                     enabledTargets: finalEnabledTargets,
                     skillSelectionMode: skillSelectionMode,
-                    scope: delegate?.importScope ?? .global
+                    scope: delegate?.importScope ?? .global,
+                    acknowledgeSecurityWarnings: acknowledgeSecurityWarnings
                 )
             }
             guard var payload = response.data?.value as? [String: Any],
@@ -284,7 +287,8 @@ final class ImportLogic {
                             selectedSkills: finalSelectedSkills,
                             enabledTargets: finalEnabledTargets,
                             skillSelectionMode: skillSelectionMode,
-                            scope: delegate?.importScope ?? .global
+                            scope: delegate?.importScope ?? .global,
+                            acknowledgeSecurityWarnings: acknowledgeSecurityWarnings
                         )
                         guard let retryPayload = retryResponse.data?.value as? [String: Any],
                               let retryStatus = retryPayload["status"] as? String
@@ -399,7 +403,8 @@ final class ImportLogic {
                 preparationId: (payload["preparationId"] as? String)?.nonEmpty,
                 preparationStatus: (payload["status"] as? String)?.nonEmpty ?? "failed",
                 preparedAt: (payload["preparedAt"] as? String)?.nonEmpty,
-                expiresAt: (payload["expiresAt"] as? String)?.nonEmpty
+                expiresAt: (payload["expiresAt"] as? String)?.nonEmpty,
+                securityScan: BridgePayloadDecoder.securityScanSummary(from: payload["securityScan"])
             )
         } catch {
             guard importPreparationTokensByGroupId[groupId] == activeToken else {
@@ -1006,7 +1011,8 @@ final class ImportLogic {
         preparationId: String?,
         preparationStatus: String?,
         preparedAt: String?,
-        expiresAt: String?
+        expiresAt: String?,
+        securityScan: SecurityScanSummaryViewData? = nil
     ) {
         mutateImportGroup(groupId) { item in
             ImportGroupItem(
@@ -1016,6 +1022,7 @@ final class ImportLogic {
                 canonicalRepo: item.canonicalRepo,
                 preparationId: preparationId,
                 preparationStatus: preparationStatus,
+                securityScan: securityScan ?? item.securityScan,
                 preparedAt: preparedAt,
                 expiresAt: expiresAt,
                 isInstalledLocally: item.isInstalledLocally,
@@ -1044,7 +1051,8 @@ final class ImportLogic {
             preparationId: item?.preparationId,
             preparationStatus: status,
             preparedAt: item?.preparedAt,
-            expiresAt: item?.expiresAt
+            expiresAt: item?.expiresAt,
+            securityScan: item?.securityScan
         )
     }
 
@@ -1165,7 +1173,7 @@ final class ImportLogic {
         importPreviewTokenSeed &+= 1
         let token = importPreviewTokenSeed
         let task = Task { [queryFacade] in
-            try await queryFacade.previewImportSource(locator: locator)
+            try await queryFacade.previewImportSource(locator: locator, includeSecurityScan: true)
         }
         importPreviewTasksByGroupId[groupId] = task
         importPreviewTokensByGroupId[groupId] = token

@@ -26,6 +26,33 @@ const app = new SkillFlowApp();
 
 process.env.SKILL_FLOW_CALLER ??= "cli";
 
+const securityProgram = program
+  .command("security")
+  .description("Inspect local Skill content with the deterministic security scanner");
+
+securityProgram
+  .command("scan")
+  .argument("<skillPath>", "Local Skill directory or source checkout")
+  .option("--json", "Print the complete stable report as JSON")
+  .action(async (skillPath: string, options: { json?: boolean }) => {
+    try {
+      const report = await app.securityScanner.scanSkillDirectory(skillPath);
+      if (options.json) {
+        console.log(JSON.stringify(report, null, 2));
+      } else {
+        console.log(`${report.status} · ${report.coverage} · ${report.warningCount} warning(s) · ${report.noteCount} note(s)`);
+        for (const finding of report.findings) {
+          console.log(`${finding.file}:${finding.line}  ${finding.kind} ${finding.level}  ${finding.snippet}`);
+        }
+        if (report.more > 0) console.log(`... ${report.more} more finding(s)`);
+      }
+      if (report.status === "failed") process.exitCode = 1;
+    } catch (error) {
+      printErrors([{ message: error instanceof Error ? error.message : String(error) }]);
+      process.exitCode = 1;
+    }
+  });
+
 program
   .name("skill-flow")
   .description("Workflow-first skill projection manager")

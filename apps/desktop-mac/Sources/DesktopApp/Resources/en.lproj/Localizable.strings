@@ -584,3 +584,15 @@
 "settings.update.release_notes.loading" = "Loading release notes...";
 "settings.update.release_notes.unavailable" = "Release notes are unavailable. Open GitHub Releases for details.";
 "settings.update.release_notes.title" = "Release notes";
+"security.scan.title" = "Security review";
+"security.scan.clean" = "No findings";
+"security.scan.not_scanned" = "Not scanned yet";
+"security.scan.partial" = "Review incomplete scan";
+"security.scan.unavailable" = "Security scan unavailable";
+"security.scan.retry" = "Retry scan";
+"security.scan.review" = "Review findings";
+"security.scan.continue" = "Continue import";
+"security.scan.cancel" = "Cancel";
+"security.scan.warning_count" = "%@ warnings";
+"security.scan.note_count" = "%@ notes";
+"security.scan.finding" = "%@: %@";

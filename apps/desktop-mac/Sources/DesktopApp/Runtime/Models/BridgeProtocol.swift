@@ -6,6 +6,7 @@ enum BridgeCommand: String, Codable, Sendable, CaseIterable {
     case inspectStateMigration = "inspect-state-migration"
     case migrateState = "migrate-state"
     case inspect
+    case inspectSkillSecurity = "inspect-skill-security"
     case inspectEnrichment = "inspect-enrichment"
     case searchImportGroups = "search-import-groups"
     case scanLocalImportGroups = "scan-local-import-groups"
@@ -60,6 +61,7 @@ extension BridgeCommand {
             return .preparation
         case .searchImportGroups,
              .scanLocalImportGroups,
+             .inspectSkillSecurity,
              .previewImportSource:
             return .disposableQuery
         default:
@@ -86,6 +88,7 @@ extension BridgeCommand {
              .inspectStateMigration,
              .migrateState,
              .inspect,
+             .inspectSkillSecurity,
              .inspectEnrichment,
              .createCollection,
              .mergeGroups,

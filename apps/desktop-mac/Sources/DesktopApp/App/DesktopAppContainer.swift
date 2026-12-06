@@ -125,6 +125,10 @@ final class DesktopAppContainer {
             retryConfiguration: { [weak mainViewModel] sourceId in
                 mainViewModel?.retryConfiguration(sourceId: sourceId)
             },
+            securityScanProvider: { [weak mainViewModel] sourceId, leafId, refresh in
+                await mainViewModel?.inspectSkillSecurity(sourceId: sourceId, leafId: leafId, refresh: refresh)
+                    ?? .unavailable
+            },
             onRenameGroup: { [weak mainViewModel] sourceId, title, originalDisplayName in
                 mainViewModel?.pendingDetailRename = PendingDetailRename(
                     sourceId: sourceId,

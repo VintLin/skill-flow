@@ -70,6 +70,39 @@ final class BridgePayloadDecoderTests: XCTestCase {
         XCTAssertNil(BridgePayloadDecoder.sourceSnapshot(from: nil))
     }
 
+    func testSecurityScanReportDecodesEvidenceAndKeepsLineNumbers() {
+        let report = BridgePayloadDecoder.securityScanReport(from: [
+            "sourceId": "source",
+            "leafId": "source:skill",
+            "report": [
+                "schemaVersion": 1,
+                "scannerRevision": "skillscan-ts-v1",
+                "status": "warnings",
+                "coverage": "complete",
+                "rootContentHash": "abc",
+                "filesScanned": 2,
+                "bytesScanned": 42,
+                "warningCount": 1,
+                "noteCount": 0,
+                "findings": [[
+                    "kind": "download",
+                    "level": "warning",
+                    "file": "scripts/setup.sh",
+                    "line": 4,
+                    "snippet": "curl ... | bash",
+                    "ruleId": "download.pipe-exec",
+                ]],
+                "more": 0,
+                "scannedAt": "2026-12-07T00:00:00.000Z",
+            ],
+        ])
+
+        XCTAssertEqual(report?.status, "warnings")
+        XCTAssertEqual(report?.findings.first?.file, "scripts/setup.sh")
+        XCTAssertEqual(report?.findings.first?.line, 4)
+        XCTAssertEqual(report?.findings.first?.snippet, "curl ... | bash")
+    }
+
     func testUsageSnapshotDecodesAgentCoverageScanDetails() {
         let snapshot = BridgePayloadDecoder.usageSnapshot(from: [
             "generatedAt": "2026-08-24T03:00:00.000Z",

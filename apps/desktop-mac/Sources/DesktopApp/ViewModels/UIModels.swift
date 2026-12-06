@@ -974,6 +974,7 @@ struct ImportGroupItem: Identifiable, Equatable {
     let canonicalRepo: String
     let preparationId: String?
     let preparationStatus: String?
+    let securityScan: SecurityScanSummaryViewData?
     let preparedAt: String?
     let expiresAt: String?
     let isInstalledLocally: Bool
@@ -999,6 +1000,7 @@ struct ImportGroupItem: Identifiable, Equatable {
         canonicalRepo: String,
         preparationId: String? = nil,
         preparationStatus: String? = nil,
+        securityScan: SecurityScanSummaryViewData? = nil,
         preparedAt: String? = nil,
         expiresAt: String? = nil,
         isInstalledLocally: Bool,
@@ -1023,6 +1025,7 @@ struct ImportGroupItem: Identifiable, Equatable {
         self.canonicalRepo = canonicalRepo
         self.preparationId = preparationId
         self.preparationStatus = preparationStatus
+        self.securityScan = securityScan
         self.preparedAt = preparedAt
         self.expiresAt = expiresAt
         self.isInstalledLocally = isInstalledLocally

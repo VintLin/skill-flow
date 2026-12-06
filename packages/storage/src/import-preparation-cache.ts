@@ -2,6 +2,7 @@ import type {
   ImportPreparationCache,
   ImportPreparationRecord,
   ImportPreparationStatus,
+  SecurityScanSummary,
   SourceKind,
 } from "@skill-flow/domain/types";
 
@@ -123,7 +124,36 @@ function normalizeRecord(id: string, value: unknown): ImportPreparationRecord | 
     status,
     preparedAt,
     expiresAt,
+    ...(normalizeSecurityScan(value.securityScan) ? { securityScan: normalizeSecurityScan(value.securityScan)! } : {}),
     ...(normalizeFailure(value.failure) ? { failure: normalizeFailure(value.failure)! } : {}),
+  };
+}
+
+function normalizeSecurityScan(value: unknown): SecurityScanSummary | undefined {
+  if (!isRecord(value)) return undefined;
+  const status = value.status;
+  const coverage = value.coverage;
+  const rootContentHash = stringValue(value.rootContentHash);
+  const scannerRevision = stringValue(value.scannerRevision);
+  const warningCount = value.warningCount;
+  const noteCount = value.noteCount;
+  if (
+    (status !== "clean" && status !== "warnings" && status !== "partial" && status !== "failed")
+    || (coverage !== "complete" && coverage !== "partial")
+    || !rootContentHash
+    || !scannerRevision
+    || typeof warningCount !== "number"
+    || typeof noteCount !== "number"
+  ) {
+    return undefined;
+  }
+  return {
+    status,
+    coverage,
+    rootContentHash,
+    scannerRevision,
+    warningCount,
+    noteCount,
   };
 }
 

@@ -70,6 +70,7 @@ struct ImportViewModel: Equatable {
         let canonicalRepo: String
         let preparationId: String?
         let preparationStatus: String?
+        let securityScan: SecurityScanSummaryViewData?
         let isInstalledLocally: Bool
         let aliases: [String]
         let summary: String
@@ -96,6 +97,7 @@ struct ImportViewModel: Equatable {
             canonicalRepo: String,
             preparationId: String? = nil,
             preparationStatus: String? = nil,
+            securityScan: SecurityScanSummaryViewData? = nil,
             isInstalledLocally: Bool,
             aliases: [String],
             summary: String,
@@ -121,6 +123,7 @@ struct ImportViewModel: Equatable {
             self.canonicalRepo = canonicalRepo
             self.preparationId = preparationId
             self.preparationStatus = preparationStatus
+            self.securityScan = securityScan
             self.isInstalledLocally = isInstalledLocally
             self.aliases = aliases
             self.summary = summary
@@ -176,6 +179,7 @@ struct ImportViewModel: Equatable {
             canonicalRepo: item.canonicalRepo,
             preparationId: item.preparationId,
             preparationStatus: item.preparationStatus,
+            securityScan: item.securityScan,
             isInstalledLocally: item.isInstalledLocally,
             aliases: item.aliases,
             summary: summary(for: item, locale: locale),
@@ -241,6 +245,7 @@ struct ImportViewModel: Equatable {
             canonicalRepo: baseCard.canonicalRepo,
             preparationId: baseCard.preparationId,
             preparationStatus: baseCard.preparationStatus,
+            securityScan: baseCard.securityScan,
             isInstalledLocally: baseCard.isInstalledLocally,
             aliases: baseCard.aliases,
             summary: baseCard.summary,

@@ -504,6 +504,7 @@ export class SourceLifecycle {
     canonicalRepo?: string,
     localSkillPath?: string,
     scope: ProjectScope = { kind: "global" },
+    acknowledgeSecurityWarnings = false,
   ): Promise<Result<ImportSourceResult>> {
     const {
       stateStore,

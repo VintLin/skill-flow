@@ -47,6 +47,45 @@ struct ImportScreen: View {
                 }
             }
         }
+        .sheet(
+            isPresented: Binding(
+                get: { screenState.securityReviewCardId != nil },
+                set: { if !$0 { container.cancelSecurityReview() } }
+            )
+        ) {
+            if let card = container.securityReviewCard {
+                securityReviewSheet(card)
+            }
+        }
+    }
+
+    private func securityReviewSheet(_ card: ImportViewModel.Card) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(t("security.scan.title"))
+                .font(.headline)
+            if let scan = card.securityScan {
+                Text(String(format: t("security.scan.warning_count"), scan.warningCount))
+                    .foregroundStyle(Color.orange)
+                Text(scan.coverage == "partial" ? t("security.scan.partial") : t("security.scan.review"))
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                Text("\(scan.scannerRevision) · \(scan.rootContentHash.prefix(12))")
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundStyle(.secondary)
+            }
+            HStack {
+                Button(t("security.scan.cancel")) {
+                    container.cancelSecurityReview()
+                }
+                Spacer()
+                Button(t("security.scan.continue")) {
+                    Task { await container.continueSecurityReview() }
+                }
+                .buttonStyle(.borderedProminent)
+            }
+        }
+        .padding(20)
+        .frame(minWidth: 320)
     }
 
     @ViewBuilder
@@ -234,8 +273,8 @@ struct ImportScreen: View {
             sourceKind: "import-preview",
             sourceLocator: card.locator,
             isPinned: false,
-            health: "DISCOVER",
-            warningCount: 0,
+            health: card.securityScan?.requiresReview == true ? "PARTIAL" : "DISCOVER",
+            warningCount: card.securityScan?.warningCount ?? 0,
             errorCount: 0,
             skillSelection: importSelectionState(allIds: card.skills.map(\.id), selectedIds: Array(selectedSkillIds)),
             targetSelection: importSelectionState(allIds: card.targets.map(\.id), selectedIds: draft.enabledTargetIds),

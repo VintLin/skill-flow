@@ -142,6 +142,13 @@ const bridgeCommandHandlers = {
     const scope = expectProjectScope(payload.scope);
     return runBridgeResult(request, () => app.inspectSource(sourceId, scope));
   },
+  "inspect-skill-security": async (app, request) => {
+    const payload = expectObjectPayload(request.payload, "inspect-skill-security");
+    const sourceId = expectString(payload.sourceId, "sourceId", "inspect-skill-security");
+    const leafId = expectString(payload.leafId, "leafId", "inspect-skill-security");
+    const refresh = expectOptionalBoolean(payload.refresh, "refresh", "inspect-skill-security") ?? false;
+    return runBridgeResult(request, () => app.inspectSkillSecurity(sourceId, leafId, refresh));
+  },
   "inspect-enrichment": async (app, request) => {
     const payload = expectObjectPayload(request.payload, "inspect-enrichment");
     const sourceId = expectString(payload.sourceId, "sourceId", "inspect-enrichment");
@@ -155,7 +162,12 @@ const bridgeCommandHandlers = {
   "scan-local-import-groups": async (app, request) => {
     const payload = expectOptionalObject(request.payload, "scan-local-import-groups");
     const localPath = payload ? expectOptionalString(payload.path, "path", "scan-local-import-groups") : undefined;
-    return runBridgeResult(request, () => app.scanLocalImportGroups(localPath));
+    const includeSecurityScan = payload
+      ? expectOptionalBoolean(payload.includeSecurityScan, "includeSecurityScan", "scan-local-import-groups")
+      : undefined;
+    return runBridgeResult(request, () => includeSecurityScan === undefined
+      ? app.scanLocalImportGroups(localPath)
+      : app.scanLocalImportGroups(localPath, includeSecurityScan));
   },
   "prepare-import-source": async (app, request) => {
     const payload = expectObjectPayload(request.payload, "prepare-import-source");
@@ -165,21 +177,38 @@ const bridgeCommandHandlers = {
   "preview-import-source": async (app, request) => {
     const payload = expectObjectPayload(request.payload, "preview-import-source");
     const locator = expectString(payload.locator, "locator", "preview-import-source");
-    return runBridgeResult(request, () => app.previewImportSource(locator));
+    const includeSecurityScan = expectOptionalBoolean(payload.includeSecurityScan, "includeSecurityScan", "preview-import-source");
+    return runBridgeResult(request, () => includeSecurityScan === undefined
+      ? app.previewImportSource(locator)
+      : app.previewImportSource(locator, includeSecurityScan));
   },
   "commit-import-source": async (app, request) => {
     const payload = expectObjectPayload(request.payload, "commit-import-source");
     const preparationId = expectString(payload.preparationId, "preparationId", "commit-import-source");
     const draft = expectOptionalImportDraft(payload.draft);
     const scope = expectProjectScope(payload.scope);
-    return runBridgeMutationWithWorkspace(app, request, () => app.commitPreparedImportSource(preparationId, draft, scope));
+    const acknowledgeSecurityWarnings = expectOptionalBoolean(
+      payload.acknowledgeSecurityWarnings,
+      "acknowledgeSecurityWarnings",
+      "commit-import-source",
+    ) ?? false;
+    return runBridgeMutationWithWorkspace(app, request, () => acknowledgeSecurityWarnings === undefined
+      ? app.commitPreparedImportSource(preparationId, draft, scope)
+      : app.commitPreparedImportSource(preparationId, draft, scope, acknowledgeSecurityWarnings));
   },
   "import-source": async (app, request) => {
     const payload = expectObjectPayload(request.payload, "import-source");
     const locator = expectString(payload.locator, "locator", "import-source");
     const draft = expectOptionalImportDraft(payload.draft);
     const scope = expectProjectScope(payload.scope);
-    return runBridgeMutationWithWorkspace(app, request, () => app.importSource(locator, draft, scope));
+    const acknowledgeSecurityWarnings = expectOptionalBoolean(
+      payload.acknowledgeSecurityWarnings,
+      "acknowledgeSecurityWarnings",
+      "import-source",
+    ) ?? false;
+    return runBridgeMutationWithWorkspace(app, request, () => acknowledgeSecurityWarnings === undefined
+      ? app.importSource(locator, draft, scope)
+      : app.importSource(locator, draft, scope, acknowledgeSecurityWarnings));
   },
   "toggle-pin": async (app, request) => {
     const payload = expectObjectPayload(request.payload, "toggle-pin");

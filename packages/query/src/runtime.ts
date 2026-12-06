@@ -24,6 +24,7 @@ import type {
   ImportPreparationResult,
   ImportReasonCode,
   ImportSourceResult,
+  SecurityScanReport,
   LeafRecord,
   LockFile,
   LocalScanGroup,
@@ -63,6 +64,7 @@ import { RuntimeStore } from "@skill-flow/storage/runtime-store";
 import { StateStore } from "@skill-flow/storage/state-store";
 import { UsageStore } from "@skill-flow/storage/usage-store";
 import { ImportPreparationCacheStore } from "@skill-flow/storage/import-preparation-cache-store";
+import { SecurityScanCacheStore } from "@skill-flow/storage/security-scan-cache-store";
 import {
   isImportDataCacheExpired,
 } from "@skill-flow/storage/import-data-cache";
@@ -118,6 +120,7 @@ import {
 import { buildInitialDrafts, ConfigCoordinator } from "./config-coordinator.js";
 import { checkProjectHealth } from "./project-doctor.js";
 import { DoctorService } from "@skill-flow/core-engine/services/doctor-service";
+import { SecurityScanner } from "@skill-flow/core-engine/services/security-scanner";
 import {
   ExternalSourceLifecycle,
   type AdoptExternalSourceOptions,
@@ -453,6 +456,7 @@ export class SkillFlowApp {
   readonly sourceAuthorityService: SourceAuthorityService;
   readonly externalSourceLifecycle: ExternalSourceLifecycle;
   readonly importPreparationService: ImportPreparationService;
+  readonly securityScanner: SecurityScanner;
   readonly importDiscovery: ImportDiscovery;
   readonly importSourcePolicy: ImportSourcePolicy;
   readonly operationRecoveryService: OperationRecoveryService;
@@ -475,6 +479,9 @@ export class SkillFlowApp {
     this.store = new RuntimeStore();
     this.stateStore = new StateStore(this.store.rootPath);
     this.importPreparationCacheStore = new ImportPreparationCacheStore(this.store.rootPath);
+    this.securityScanner = new SecurityScanner({
+      cacheStore: new SecurityScanCacheStore(this.store.rootPath),
+    });
     const adapters = createChannelAdapters();
     this.adapters = adapters;
     this.inventoryService = new InventoryService();
@@ -494,6 +501,7 @@ export class SkillFlowApp {
       cacheStore: this.importPreparationCacheStore,
       sourceAuthority: this.sourceAuthorityService,
       checkoutService: this.sourceCheckoutService,
+      securityScanner: this.securityScanner,
     });
     this.importDiscovery = new ImportDiscovery({
       store: this.store,
@@ -1485,8 +1493,9 @@ export class SkillFlowApp {
 
   async scanLocalImportGroups(
     localPath?: string,
+    includeSecurityScan = false,
   ): Promise<Result<{ localScanGroups: LocalScanGroup[] }>> {
-    return this.scanLocalImportGroupsImpl(localPath);
+    return this.scanLocalImportGroupsImpl(localPath, includeSecurityScan);
   }
 
   async searchImportGroups(
@@ -1495,8 +1504,35 @@ export class SkillFlowApp {
     return this.searchImportGroupsImpl(query);
   }
 
-  async previewImportSource(locator: string): Promise<Result<ImportPreviewResult>> {
-    return this.previewImportSourceImpl(locator);
+  async inspectSkillSecurity(
+    sourceId: string,
+    leafId: string,
+    refresh = false,
+  ): Promise<Result<{ sourceId: string; leafId: string; report: SecurityScanReport }>> {
+    try {
+      const { lockFile } = await this.readRuntimeAuthorityView();
+      const leaf = lockFile.leafInventory.find((candidate) =>
+        candidate.sourceId === sourceId && candidate.id === leafId,
+      );
+      if (!leaf) {
+        return fail({ code: "SECURITY_SKILL_NOT_FOUND", message: `Skill '${leafId}' was not found in source '${sourceId}'.` });
+      }
+      const report = await this.securityScanner.scanSkillDirectory(leaf.absolutePath);
+      // Refresh is intentionally accepted for protocol compatibility. The scanner's
+      // content-hash cache already invalidates stale reports deterministically.
+      void refresh;
+      return ok({ sourceId, leafId, report });
+    } catch (error) {
+      return fail({
+        code: "SECURITY_SCAN_UNAVAILABLE",
+        message: `Security scan could not be completed: ${String(error)}`,
+      });
+    }
+  }
+
+  async previewImportSource(locator: string, includeSecurityScan = false): Promise<Result<ImportPreviewResult>> {
+    const result = await this.previewImportSourceImpl(locator, includeSecurityScan);
+    return this.attachPreparedSecurityScan(locator, result, includeSecurityScan);
   }
 
   async prepareImportSource(locator: string): Promise<Result<ImportPreparationResult>> {
@@ -1507,6 +1543,7 @@ export class SkillFlowApp {
     preparationId: string,
     draft?: ImportDraft,
     scope: ProjectScope = { kind: "global" },
+    acknowledgeSecurityWarnings = false,
   ): Promise<Result<ImportSourceResult>> {
     return this.runAuditedMutation(
       "import-source",
@@ -1515,8 +1552,9 @@ export class SkillFlowApp {
         selectedSkillUiIds: draft?.selectedSkills?.map((skill) => skill.uiId) ?? [],
         enabledTargets: draft?.enabledTargets ?? [],
         scope,
+        acknowledgeSecurityWarnings,
       },
-      () => this.commitPreparedImportSourceImpl(preparationId, draft, undefined, undefined, scope),
+      () => this.commitPreparedImportSourceImpl(preparationId, draft, undefined, undefined, scope, acknowledgeSecurityWarnings),
     );
   }
 
@@ -1524,6 +1562,7 @@ export class SkillFlowApp {
     locator: string,
     draft?: ImportDraft,
     scope: ProjectScope = { kind: "global" },
+    acknowledgeSecurityWarnings = false,
   ): Promise<Result<ImportSourceResult>> {
     return this.runAuditedMutation(
       "import-source",
@@ -1532,8 +1571,9 @@ export class SkillFlowApp {
         selectedSkillUiIds: draft?.selectedSkills?.map((skill) => skill.uiId) ?? [],
         enabledTargets: draft?.enabledTargets ?? [],
         scope,
+        acknowledgeSecurityWarnings,
       },
-      () => this.importSourceImpl(locator, draft, scope),
+      () => this.importSourceImpl(locator, draft, scope, acknowledgeSecurityWarnings),
     );
   }
 
@@ -1924,6 +1964,7 @@ export class SkillFlowApp {
 
   private async scanLocalImportGroupsImpl(
     localPath?: string,
+    includeSecurityScan = false,
   ): Promise<Result<{ localScanGroups: LocalScanGroup[] }>> {
     try {
       const { manifest, lockFile } = await this.readRuntimeAuthorityView();
@@ -1933,7 +1974,10 @@ export class SkillFlowApp {
           manifest,
           lockFile,
         );
-      const localScanGroups = this.buildLocalScanGroups(scanned, manifest);
+      let localScanGroups = this.buildLocalScanGroups(scanned, manifest);
+      if (includeSecurityScan) {
+        localScanGroups = await this.attachLocalSecurityScans(localScanGroups);
+      }
 
       return ok({
         localScanGroups: localScanGroups.sort((left, right) => left.title.localeCompare(right.title)),
@@ -1944,6 +1988,37 @@ export class SkillFlowApp {
         message: `Unable to scan local import groups: ${String(error)}`,
       });
     }
+  }
+
+  private async attachLocalSecurityScans(groups: LocalScanGroup[]): Promise<LocalScanGroup[]> {
+    const result: LocalScanGroup[] = [];
+    for (const group of groups) {
+      const skills: LocalScanGroup["skills"] = [];
+      for (const skill of group.skills) {
+        const variants: LocalScanSkillVariant[] = [];
+        for (const variant of skill.variants) {
+          try {
+            const report = await this.securityScanner.scanSkillDirectory(variant.path);
+            variants.push({ ...variant, securityScan: this.securityScanner.summary(report) });
+          } catch {
+            variants.push({
+              ...variant,
+              securityScan: {
+                status: "failed",
+                coverage: "partial",
+                warningCount: 1,
+                noteCount: 0,
+                rootContentHash: variant.contentHash,
+                scannerRevision: this.securityScanner.scannerRevision,
+              },
+            });
+          }
+        }
+        skills.push({ ...skill, variants });
+      }
+      result.push({ ...group, skills });
+    }
+    return result;
   }
 
   private async scanSingleLocalImportSkill(
@@ -2336,6 +2411,7 @@ export class SkillFlowApp {
     canonicalRepo?: string,
     localSkillPath?: string,
     scope: ProjectScope = { kind: "global" },
+    acknowledgeSecurityWarnings = false,
   ): Promise<Result<ImportSourceResult>> {
     return this.sourceLifecycle.commitPreparedImportSource(
       preparationId,
@@ -2343,10 +2419,15 @@ export class SkillFlowApp {
       canonicalRepo,
       localSkillPath,
       scope,
+      acknowledgeSecurityWarnings,
     );
   }
 
-  private async previewImportSourceImpl(locator: string): Promise<Result<ImportPreviewResult>> {
+  private async previewImportSourceImpl(
+    locator: string,
+    includeSecurityScan = false,
+  ): Promise<Result<ImportPreviewResult>> {
+    void includeSecurityScan;
     await this.stateStore.init();
     const githubLocator = this.importSourcePolicy.parseGitHubLocator(locator);
     const canonicalRepo = githubLocator?.canonicalRepo;
@@ -2439,10 +2520,35 @@ export class SkillFlowApp {
     }
   }
 
+  private async attachPreparedSecurityScan(
+    locator: string,
+    result: Result<ImportPreviewResult>,
+    includeSecurityScan: boolean,
+  ): Promise<Result<ImportPreviewResult>> {
+    if (!includeSecurityScan || !result.ok) {
+      return result;
+    }
+    const preview = result.data;
+    if (preview.status !== "ready" || preview.securityScan) return result;
+    const normalizedLocator = locator.trim();
+    const cache = await this.importPreparationCacheStore.readImportPreparationCache().catch(() => undefined);
+    const preparation = cache
+      ? Object.values(cache.records)
+        .filter((record) => record.status === "ready" && (
+          record.locator === normalizedLocator
+          || record.canonicalRepo === preview.canonicalRepo
+        ))
+        .sort((left, right) => Date.parse(right.preparedAt) - Date.parse(left.preparedAt))[0]
+      : undefined;
+    if (!preparation?.securityScan) return result;
+    return ok({ ...preview, securityScan: preparation.securityScan }, result.warnings);
+  }
+
   private async importSourceImpl(
     locator: string,
     draft?: ImportDraft,
     scope: ProjectScope = { kind: "global" },
+    acknowledgeSecurityWarnings = false,
   ): Promise<Result<ImportSourceResult>> {
     const githubLocator = this.importSourcePolicy.parseGitHubLocator(locator);
     const normalizedLocator = githubLocator?.locator ?? locator.trim();
@@ -2496,6 +2602,7 @@ export class SkillFlowApp {
       canonicalRepo,
       localSkillPath,
       scope,
+      acknowledgeSecurityWarnings,
     );
   }
 

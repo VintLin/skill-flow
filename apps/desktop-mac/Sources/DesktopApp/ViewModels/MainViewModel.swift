@@ -307,7 +307,8 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
                         locator: request.locator,
                         selectedSkills: request.selectedSkills,
                         skillSelectionMode: request.skillSelectionMode,
-                        enabledTargets: request.enabledTargets
+                        enabledTargets: request.enabledTargets,
+                        acknowledgeSecurityWarnings: request.acknowledgeSecurityWarnings
                     )
                 },
                 onAlreadyQueued: { [weak self] in
@@ -1548,13 +1549,34 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
         importLogic.prefetchImportGroupDetailsIfNeeded(groupIds)
     }
 
-    func importImportGroup(groupId: String, locator: String, selectedSkills: [ImportSkillSelection], skillSelectionMode: ImportSkillSelectionMode = .selected, enabledTargets: [String]) async {
+    func inspectSkillSecurity(sourceId: String, leafId: String, refresh: Bool = false) async -> SecurityScanViewState {
+        do {
+            let response = try await detailEnrichmentQuery.inspectSkillSecurity(
+                sourceId: sourceId,
+                leafId: leafId,
+                refresh: refresh
+            )
+            guard response.ok else {
+                return .failed(response.errors.first?.message ?? "Security scan unavailable")
+            }
+            let payload = response.data?.value as? [String: Any]
+            guard let report = BridgePayloadDecoder.securityScanReport(from: payload) else {
+                return .failed("Security scan returned an invalid report")
+            }
+            return .loaded(report)
+        } catch {
+            return .failed(error.localizedDescription)
+        }
+    }
+
+    func importImportGroup(groupId: String, locator: String, selectedSkills: [ImportSkillSelection], skillSelectionMode: ImportSkillSelectionMode = .selected, enabledTargets: [String], acknowledgeSecurityWarnings: Bool = false) async {
         await groupOperations.enqueueImport(
             groupId: groupId,
             locator: locator,
             selectedSkills: selectedSkills,
             skillSelectionMode: skillSelectionMode,
-            enabledTargets: enabledTargets
+            enabledTargets: enabledTargets,
+            acknowledgeSecurityWarnings: acknowledgeSecurityWarnings
         )
     }
 

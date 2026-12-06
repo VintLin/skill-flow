@@ -9,12 +9,15 @@ protocol DesktopSourceQuerying: Sendable {
 protocol DesktopImportQuerying: Sendable {
     func searchImportGroups(query: String?) async throws -> BridgeResponse
     func scanLocalImportGroups(path: String?) async throws -> BridgeResponse
+    func scanLocalImportGroups(path: String?, includeSecurityScan: Bool) async throws -> BridgeResponse
     func prepareImportSource(locator: String) async throws -> BridgeResponse
     func previewImportSource(locator: String) async throws -> BridgeResponse
+    func previewImportSource(locator: String, includeSecurityScan: Bool) async throws -> BridgeResponse
 }
 
 protocol DesktopDetailEnrichmentQuerying: Sendable {
     func inspectEnrichment(sourceId: String) async throws -> BridgeResponse
+    func inspectSkillSecurity(sourceId: String, leafId: String, refresh: Bool) async throws -> BridgeResponse
 }
 
 protocol DesktopUsageQuerying: Sendable {
@@ -37,12 +40,19 @@ extension DesktopSourceQuerying {
 extension DesktopImportQuerying {
     func searchImportGroups(query: String?) async throws -> BridgeResponse { throw BridgeClientError.invalidResponse }
     func scanLocalImportGroups(path: String?) async throws -> BridgeResponse { throw BridgeClientError.invalidResponse }
+    func scanLocalImportGroups(path: String?, includeSecurityScan: Bool) async throws -> BridgeResponse {
+        try await scanLocalImportGroups(path: path)
+    }
     func prepareImportSource(locator: String) async throws -> BridgeResponse { throw BridgeClientError.invalidResponse }
     func previewImportSource(locator: String) async throws -> BridgeResponse { throw BridgeClientError.invalidResponse }
+    func previewImportSource(locator: String, includeSecurityScan: Bool) async throws -> BridgeResponse {
+        try await previewImportSource(locator: locator)
+    }
 }
 
 extension DesktopDetailEnrichmentQuerying {
     func inspectEnrichment(sourceId: String) async throws -> BridgeResponse { throw BridgeClientError.invalidResponse }
+    func inspectSkillSecurity(sourceId: String, leafId: String, refresh: Bool) async throws -> BridgeResponse { throw BridgeClientError.invalidResponse }
 }
 
 extension DesktopUsageQuerying {

@@ -34,6 +34,7 @@ final class ImportScreenState {
     var searchText: String = ""
     var placeholderIndex: Int = 0
     var localChoiceByItemId: [String: String] = [:]
+    var securityReviewCardId: String?
 }
 
 @MainActor
@@ -128,7 +129,7 @@ final class ImportScreenContainer {
         mainViewModel.importPageMode = .localScan
     }
 
-    func importGroup(_ card: ImportViewModel.Card) async {
+    func importGroup(_ card: ImportViewModel.Card, acknowledgeSecurityWarnings: Bool = false) async {
         let initialDraft = draft(for: card)
         var importCard = card
 
@@ -150,7 +151,8 @@ final class ImportScreenContainer {
             locator: locator,
             selectedSkills: selectedSkills,
             skillSelectionMode: skillSelectionMode,
-            enabledTargets: draft.enabledTargetIds
+            enabledTargets: draft.enabledTargetIds,
+            acknowledgeSecurityWarnings: acknowledgeSecurityWarnings
         )
 
         if mainViewModel.importDisplayGroups.first(where: { $0.id == card.id })?.isInstalledLocally == true {
@@ -183,7 +185,30 @@ final class ImportScreenContainer {
             return
         }
 
+        if card.securityScan?.requiresReview == true {
+            screenState.securityReviewCardId = card.id
+            return
+        }
+
         await importGroup(card)
+    }
+
+    var securityReviewCard: ImportViewModel.Card? {
+        guard let id = screenState.securityReviewCardId else { return nil }
+        return snapshot(locale: .current)?.content.first(where: { $0.id == id })
+    }
+
+    func cancelSecurityReview() {
+        screenState.securityReviewCardId = nil
+    }
+
+    func continueSecurityReview() async {
+        guard let card = securityReviewCard else {
+            screenState.securityReviewCardId = nil
+            return
+        }
+        screenState.securityReviewCardId = nil
+        await importGroup(card, acknowledgeSecurityWarnings: true)
     }
 
     func targetLabel(for targetId: String) -> String {

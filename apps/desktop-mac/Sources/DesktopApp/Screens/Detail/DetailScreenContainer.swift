@@ -17,6 +17,7 @@ final class DetailScreenState {
     var detailDocumentSelectionTokenByGroup: [String: UInt64] = [:]
     var detailDocumentSelectionTokenBySkill: [String: UInt64] = [:]
     var detailDocumentLoadRevision: UInt64 = 0
+    var securityScanStateByLeafId: [String: SecurityScanViewState] = [:]
 }
 
 @MainActor
@@ -36,6 +37,7 @@ final class DetailScreenContainer {
     private let toggleAllTargetsAction: (String) async -> Void
     private let setTargetEnabledAction: (String, Bool, Bool, String) async -> Void
     private let retryConfigurationAction: (String) -> Void
+    private let securityScanProvider: (String, String, Bool) async -> SecurityScanViewState
     private var cachedDetailSourceId: String?
     private var cachedDetailRevision: String?
     var onRenameGroup: ((String, String, String) -> Void)?
@@ -71,6 +73,7 @@ final class DetailScreenContainer {
         toggleAllTargets: @escaping (String) async -> Void = { _ in },
         setTargetEnabled: @escaping (String, Bool, Bool, String) async -> Void = { _, _, _, _ in },
         retryConfiguration: @escaping (String) -> Void = { _ in },
+        securityScanProvider: @escaping (String, String, Bool) async -> SecurityScanViewState = { _, _, _ in .unavailable },
         onRenameGroup: ((String, String, String) -> Void)? = nil
     ) {
         self.state = state
@@ -88,6 +91,7 @@ final class DetailScreenContainer {
         self.toggleAllTargetsAction = toggleAllTargets
         self.setTargetEnabledAction = setTargetEnabled
         self.retryConfigurationAction = retryConfiguration
+        self.securityScanProvider = securityScanProvider
         self.onRenameGroup = onRenameGroup
     }
 
@@ -106,6 +110,7 @@ final class DetailScreenContainer {
         toggleAllTargets: @escaping (String) async -> Void = { _ in },
         setTargetEnabled: @escaping (String, Bool, Bool, String) async -> Void = { _, _, _, _ in },
         retryConfiguration: @escaping (String) -> Void = { _ in },
+        securityScanProvider: @escaping (String, String, Bool) async -> SecurityScanViewState = { _, _, _ in .unavailable },
         onRenameGroup: ((String, String, String) -> Void)? = nil
     ) {
         self.init(
@@ -123,7 +128,8 @@ final class DetailScreenContainer {
             setSkillEnabled: setSkillEnabled,
             toggleAllTargets: toggleAllTargets,
             setTargetEnabled: setTargetEnabled,
-            retryConfiguration: retryConfiguration
+            retryConfiguration: retryConfiguration,
+            securityScanProvider: securityScanProvider
         )
     }
 
@@ -132,6 +138,19 @@ final class DetailScreenContainer {
             return nil
         }
         return sourceId
+    }
+
+    func securityScanState(for leafId: String) -> SecurityScanViewState {
+        screenState.securityScanStateByLeafId[leafId] ?? .unavailable
+    }
+
+    func inspectSkillSecurity(sourceId: String, leafId: String, refresh: Bool = false) async {
+        screenState.securityScanStateByLeafId[leafId] = .loading
+        screenState.securityScanStateByLeafId[leafId] = await securityScanProvider(sourceId, leafId, refresh)
+    }
+
+    func retrySkillSecurity(sourceId: String, leafId: String) async {
+        await inspectSkillSecurity(sourceId: sourceId, leafId: leafId, refresh: true)
     }
 
     var fallbackRow: SourceRow? {

@@ -321,6 +321,17 @@ final class BridgeClient: @unchecked Sendable {
         )
     }
 
+    func inspectSkillSecurity(sourceId: String, leafId: String, refresh: Bool = false) async throws -> BridgeResponse {
+        try await send(
+            command: .inspectSkillSecurity,
+            payload: [
+                "sourceId": AnyCodable(sourceId),
+                "leafId": AnyCodable(leafId),
+                "refresh": AnyCodable(refresh),
+            ]
+        )
+    }
+
     func inspectEnrichment(sourceId: String) async throws -> BridgeResponse {
         try await send(command: .inspectEnrichment, payload: ["sourceId": AnyCodable(sourceId)])
     }
@@ -346,18 +357,22 @@ final class BridgeClient: @unchecked Sendable {
         return try await send(command: .searchImportGroups, payload: payload)
     }
 
-    func scanLocalImportGroups(path: String?) async throws -> BridgeResponse {
+    func scanLocalImportGroups(path: String?, includeSecurityScan: Bool = false) async throws -> BridgeResponse {
         let payload: [String: AnyCodable]
         if let path {
-            payload = ["path": AnyCodable(path)]
+            var next = ["path": AnyCodable(path)]
+            if includeSecurityScan { next["includeSecurityScan"] = AnyCodable(true) }
+            payload = next
         } else {
-            payload = [:]
+            payload = includeSecurityScan ? ["includeSecurityScan": AnyCodable(true)] : [:]
         }
         return try await send(command: .scanLocalImportGroups, payload: payload)
     }
 
-    func previewImportSource(locator: String) async throws -> BridgeResponse {
-        try await send(command: .previewImportSource, payload: ["locator": AnyCodable(locator)])
+    func previewImportSource(locator: String, includeSecurityScan: Bool = false) async throws -> BridgeResponse {
+        var payload: [String: AnyCodable] = ["locator": AnyCodable(locator)]
+        if includeSecurityScan { payload["includeSecurityScan"] = AnyCodable(true) }
+        return try await send(command: .previewImportSource, payload: payload)
     }
 
     func prepareImportSource(locator: String) async throws -> BridgeResponse {
@@ -368,14 +383,16 @@ final class BridgeClient: @unchecked Sendable {
         preparationId: String,
         selectedSkills: [ImportSkillSelection],
         enabledTargets: [String],
-        skillSelectionMode: ImportSkillSelectionMode = .selected
+        skillSelectionMode: ImportSkillSelectionMode = .selected,
+        acknowledgeSecurityWarnings: Bool = false
     ) async throws -> BridgeResponse {
         try await commitImportSource(
             preparationId: preparationId,
             selectedSkills: selectedSkills,
             enabledTargets: enabledTargets,
             skillSelectionMode: skillSelectionMode,
-            scope: .global
+            scope: .global,
+            acknowledgeSecurityWarnings: acknowledgeSecurityWarnings
         )
     }
 
@@ -384,7 +401,8 @@ final class BridgeClient: @unchecked Sendable {
         selectedSkills: [ImportSkillSelection],
         enabledTargets: [String],
         skillSelectionMode: ImportSkillSelectionMode = .selected,
-        scope: ProjectScopeSelection
+        scope: ProjectScopeSelection,
+        acknowledgeSecurityWarnings: Bool = false
     ) async throws -> BridgeResponse {
         try await mutationCoordinator.runMutation {
             try await self.sendCommitImportSourceDraft(
@@ -392,7 +410,8 @@ final class BridgeClient: @unchecked Sendable {
                 selectedSkills: selectedSkills,
                 enabledTargets: enabledTargets,
                 skillSelectionMode: skillSelectionMode,
-                scope: scope
+                scope: scope,
+                acknowledgeSecurityWarnings: acknowledgeSecurityWarnings
             )
         }
     }
@@ -401,14 +420,16 @@ final class BridgeClient: @unchecked Sendable {
         locator: String,
         selectedSkills: [ImportSkillSelection],
         enabledTargets: [String],
-        skillSelectionMode: ImportSkillSelectionMode = .selected
+        skillSelectionMode: ImportSkillSelectionMode = .selected,
+        acknowledgeSecurityWarnings: Bool = false
     ) async throws -> BridgeResponse {
         try await importSource(
             locator: locator,
             selectedSkills: selectedSkills,
             enabledTargets: enabledTargets,
             skillSelectionMode: skillSelectionMode,
-            scope: .global
+            scope: .global,
+            acknowledgeSecurityWarnings: acknowledgeSecurityWarnings
         )
     }
 
@@ -417,7 +438,8 @@ final class BridgeClient: @unchecked Sendable {
         selectedSkills: [ImportSkillSelection],
         enabledTargets: [String],
         skillSelectionMode: ImportSkillSelectionMode = .selected,
-        scope: ProjectScopeSelection
+        scope: ProjectScopeSelection,
+        acknowledgeSecurityWarnings: Bool = false
     ) async throws -> BridgeResponse {
         let prepared = try await prepareImportSource(locator: locator)
         guard
@@ -433,7 +455,8 @@ final class BridgeClient: @unchecked Sendable {
             selectedSkills: selectedSkills,
             enabledTargets: enabledTargets,
             skillSelectionMode: skillSelectionMode,
-            scope: scope
+            scope: scope,
+            acknowledgeSecurityWarnings: acknowledgeSecurityWarnings
         )
     }
 
@@ -442,19 +465,24 @@ final class BridgeClient: @unchecked Sendable {
         selectedSkills: [ImportSkillSelection],
         enabledTargets: [String],
         skillSelectionMode: ImportSkillSelectionMode,
-        scope: ProjectScopeSelection
+        scope: ProjectScopeSelection,
+        acknowledgeSecurityWarnings: Bool
     ) async throws -> BridgeResponse {
-        try await send(
+        var payload: [String: AnyCodable] = [
+            "preparationId": AnyCodable(preparationId),
+            "draft": AnyCodable([
+                "skillSelectionMode": skillSelectionMode.rawValue,
+                "selectedSkills": selectedSkills.map(\.bridgePayload),
+                "enabledTargets": enabledTargets,
+            ]),
+            "scope": AnyCodable(scope.bridgePayload),
+        ]
+        if acknowledgeSecurityWarnings {
+            payload["acknowledgeSecurityWarnings"] = AnyCodable(true)
+        }
+        return try await send(
             command: .commitImportSource,
-            payload: [
-                "preparationId": AnyCodable(preparationId),
-                "draft": AnyCodable([
-                    "skillSelectionMode": skillSelectionMode.rawValue,
-                    "selectedSkills": selectedSkills.map(\.bridgePayload),
-                    "enabledTargets": enabledTargets,
-                ]),
-                "scope": AnyCodable(scope.bridgePayload),
-            ]
+            payload: payload
         )
     }
 

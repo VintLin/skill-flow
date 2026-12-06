@@ -582,3 +582,15 @@
 "settings.update.release_notes.loading" = "正在加载发布说明……";
 "settings.update.release_notes.unavailable" = "发布说明暂不可用，请打开 GitHub Releases 查看详情。";
 "settings.update.release_notes.title" = "发布说明";
+"security.scan.title" = "安全巡检";
+"security.scan.clean" = "未发现风险";
+"security.scan.not_scanned" = "尚未扫描";
+"security.scan.partial" = "扫描未完成，请审阅";
+"security.scan.unavailable" = "安全扫描不可用";
+"security.scan.retry" = "重试扫描";
+"security.scan.review" = "查看发现";
+"security.scan.continue" = "继续导入";
+"security.scan.cancel" = "取消";
+"security.scan.warning_count" = "%@ 个警告";
+"security.scan.note_count" = "%@ 个提示";
+"security.scan.finding" = "%@：%@";

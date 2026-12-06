@@ -11,6 +11,7 @@ final class GroupOperationCoordinator {
         let selectedSkills: [ImportSkillSelection]
         let skillSelectionMode: ImportSkillSelectionMode
         let enabledTargets: [String]
+        let acknowledgeSecurityWarnings: Bool
     }
 
     struct Hosts {
@@ -124,7 +125,8 @@ final class GroupOperationCoordinator {
         locator: String,
         selectedSkills: [ImportSkillSelection],
         skillSelectionMode: ImportSkillSelectionMode,
-        enabledTargets: [String]
+        enabledTargets: [String],
+        acknowledgeSecurityWarnings: Bool = false
     ) async {
         let normalized = groupId.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !normalized.isEmpty else {
@@ -140,7 +142,8 @@ final class GroupOperationCoordinator {
                 locator: locator,
                 selectedSkills: selectedSkills,
                 skillSelectionMode: skillSelectionMode,
-                enabledTargets: enabledTargets
+                enabledTargets: enabledTargets,
+                acknowledgeSecurityWarnings: acknowledgeSecurityWarnings
             )
             pendingImportRequestsByGroupId[normalized] = request
             if isDraining {
