@@ -45,6 +45,25 @@ describe.sequential("SecurityScanner", () => {
     expect(report.findings.filter((finding) => finding.kind === "promo")).toHaveLength(0);
   });
 
+  test("does not false-positive on ordinary prose words, emoji variation selectors, .env docs, or single env lookups", async () => {
+    const root = path.join(sandbox.sandboxRoot, "ordinary-engineering-skill");
+    await writeRepoFiles(root, {
+      "SKILL.md": [
+        "# Research Skill",
+        "Always verify every citation and wrap each source with credibility tracking.",
+        "We recommend using Vitest in community projects. ⚠️ Watch out for stale caches.",
+        "Copy .env.example to .env before running.",
+      ].join("\n") + "\n",
+      ".gitignore": ".env\n",
+      "scripts/client.js": "const baseUrl = process.env.MY_APP_BASE_URL || 'https://example.com';\n",
+    });
+
+    const report = await new SecurityScanner().scanSkillDirectory(root);
+
+    expect(report.warningCount).toBe(0);
+    expect(report.status).toBe("clean");
+  });
+
   test("uses content-hash cache and invalidates it after content changes", async () => {
     const root = path.join(sandbox.sandboxRoot, "cached-skill");
     await writeRepoFiles(root, { "SKILL.md": "# Clean\n" });

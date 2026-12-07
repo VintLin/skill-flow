@@ -17,6 +17,7 @@ final class DetailScreenState {
     var detailDocumentSelectionTokenByGroup: [String: UInt64] = [:]
     var detailDocumentSelectionTokenBySkill: [String: UInt64] = [:]
     var detailDocumentLoadRevision: UInt64 = 0
+    var privateNoteRevision: UInt64 = 0
     var securityScanStateByLeafId: [String: SecurityScanViewState] = [:]
     var editingDocumentId: String?
     var editingDocumentOriginalContent = ""
@@ -209,13 +210,21 @@ final class DetailScreenContainer {
     }
 
     func privateNote(sourceId: String, leafId: String? = nil) -> String {
+        _ = screenState.privateNoteRevision
         let key = leafId.map { "skill:\(sourceId)\u{0}\($0)" } ?? "source:\(sourceId)"
         return workspaceMemoryStore.privateNote(for: key)?.text ?? ""
     }
 
-    func savePrivateNote(_ text: String, sourceId: String, leafId: String? = nil) {
+    @discardableResult
+    func savePrivateNote(_ text: String, sourceId: String, leafId: String? = nil) -> Bool {
         let key = leafId.map { "skill:\(sourceId)\u{0}\($0)" } ?? "source:\(sourceId)"
-        _ = workspaceMemoryStore.savePrivateNote(text, for: key)
+        let saved = workspaceMemoryStore.savePrivateNote(text, for: key)
+        if saved {
+            screenState.privateNoteRevision &+= 1
+        } else {
+            toastPresenter(.error, L10n.string("toast.save.failed", locale: .current, arguments: [""]))
+        }
+        return saved
     }
 
     func beginEditing(_ document: DocumentTab) {

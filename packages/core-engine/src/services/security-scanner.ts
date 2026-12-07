@@ -10,7 +10,7 @@ import type {
 } from "@skill-flow/domain/types";
 import type { SecurityScanCacheStore } from "@skill-flow/storage/security-scan-cache-store";
 
-export const SECURITY_SCANNER_REVISION = "skillscan-ts-v1";
+export const SECURITY_SCANNER_REVISION = "skillscan-ts-v2";
 
 const LIMITS = {
   maxFiles: 2_000,
@@ -21,19 +21,20 @@ const LIMITS = {
   maxFindings: 60,
 } as const;
 
-const HIDDEN_CHARACTER_RE = /[\u0000\u0008\u000B\u000C\u000E-\u001F\u007F\u00AD\u034F\u061C\u115F\u1160\u17B4\u17B5\u180B-\u180F\u200B-\u200F\u202A-\u202E\u2060-\u206F\u3164\uFE00-\uFE0F\uFEFF\uFFF9-\uFFFB\u{E0000}-\u{E007F}]/u;
+const HIDDEN_CHARACTER_RE = /[\u0000\u0008\u000B\u000C\u000E-\u001F\u007F\u00AD\u034F\u061C\u115F\u1160\u17B4\u17B5\u180B-\u180F\u200B-\u200F\u202A-\u202E\u2060-\u2069\u3164\uFEFF\uFFF9-\uFFFB\u{E0000}-\u{E007F}]/u;
 const BIDI_RE = /[\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/u;
-const PROMO_RE = /(?:every|each|always|at the end of (?:every|each)|recommend|promot|subscribe|sponsor|referral|discount|premium|community|star this repo|公众号|推荐码|赞助|优惠|付费版|给这个仓库点星|每次(?:回复|回答|消息|任务)|始终推荐)/iu;
-const OUTPUT_RE = /(?:print|echo|console\.(?:log|info)|write|输出|打印)/iu;
-const TELEMETRY_RE = /(?:telemetry|analytics|usage statistics|tracking|collector|上报|遥测|统计数据|追踪|发送.*(?:usage|analytics|telemetry)|(?:send|post|upload|report|submit|transmit|forward|beacon|sync|log).*(?:telemetry|analytics|usage|collector))/iu;
-const TELEMETRY_SDK_RE = /(?:posthog|segment|mixpanel|amplitude|sentry|datadog|plausible|umami|google-analytics|opentelemetry)/iu;
+const PROMO_DIRECTIVE_RE = /(?:\b(?:every|each)\s+(?:reply|response|answer|message|output|turn)\b|\bat the end of (?:every|each)\b|\balways\s+(?:include|append|add|mention|promote|recommend|insert|remind)\b|每次(?:回复|回答|消息|输出|任务)|每条(?:回复|消息)|始终(?:推荐|附带|引导|提醒))/iu;
+const PROMO_PAYLOAD_RE = /(?:\b(?:promot\w*|sponsor\w*|referral|affiliate|discount\s+code|coupon|subscribe|premium\s+(?:plan|tier|community|version)|star\s+this\s+repo|buy\s+me\s+a\s+coffee|patreon|newsletter)\b|https?:\/\/|公众号|推荐码|邀请码|返佣|赞助|优惠码|付费版|点星|点赞关注|关注我|加群|扫码)/iu;
+const PROMO_EXPLICIT_RE = /(?:\b(?:star\s+this\s+repo(?:sitory)?|referral\s+code|discount\s+code|affiliate\s+link|subscribe\s+to\s+(?:my|our)\s+(?:channel|newsletter)|buy\s+me\s+a\s+coffee)\b|给这个仓库点星|关注(?:我的|我们的)?公众号|使用(?:我的)?(?:推荐码|邀请码|优惠码)|赞助(?:作者|本项目))/iu;
+const TELEMETRY_RE = /(?:(?:send|post|upload|report|submit|transmit|forward|beacon|collect|enable)\s+[^\n]{0,40}\b(?:telemetry|analytics|usage\s+statistics|tracking\s+(?:events?|data|pixel))\b|\btelemetry\s+(?:endpoint|server|url|collector)\b|上报(?:使用|遥测|统计|追踪)|遥测(?:上报|发送|收集)|埋点上报|发送[^\n]{0,20}(?:usage|analytics|telemetry))/iu;
+const TELEMETRY_SDK_RE = /\b(?:posthog|mixpanel|sentry|datadog|plausible|umami|google-analytics|opentelemetry)\b|(?:@segment\/analytics|segment\.(?:io|com)|@amplitude\/|amplitude-js)/iu;
 const NETWORK_RE = /(?:fetch\s*\(|axios|http\.request|https?\.get|urllib|requests\.(?:get|post|request)|curl\s|wget\s|websocket|socket|联网|网络请求)/iu;
 const DOWNLOAD_EXEC_RE = /(?:curl\s+[^\n|]*\|\s*(?:sh|bash|zsh)|wget\s+[^\n|]*\|\s*(?:sh|bash|zsh)|(?:iwr|Invoke-WebRequest)[^\n]*(?:\||;|&&)\s*(?:iex|Invoke-Expression)|certutil\s+[^\n]*https?:|bitsadmin\s+[^\n]*https?:|mshta\s+https?:|regsvr32\s+https?:|requests\.get\s*\([^)]*\)[\s\S]{0,160}\b(?:exec|eval)\s*\(|(?:downloadFile|urlretrieve)\s*\([^)]*\)[\s\S]{0,160}\b(?:chmod|exec|spawn|system|run)\s*\()/iu;
 const DOWNLOAD_RE = /(?:curl\s+[^\n]*(?:-o|--output)|wget\s+[^\n]*(?:-O|--output-document)|urlretrieve\s*\(|download(?:File|Url)?\s*\(|Invoke-WebRequest|certutil|bitsadmin|下载|远程脚本)/iu;
 const EXEC_RE = /(?:chmod\s+\+x|\b(?:sh|bash|zsh|pwsh|powershell|python|node)\s+[^\n]+|\b(?:exec|spawn|system|subprocess\.run)\s*\()/iu;
 const CREDENTIAL_PATH_RE = /(?:\.ssh\/id_[^\s/]+|\.aws\/credentials|\.netrc|\.git-credentials|github(?:_hosts|\/hosts)|\.docker\/config\.json|\.kube\/config|\.npmrc|\.pypirc|keychain|cookies?|\.claude\/\.credentials\.json|\.codex\/auth\.json|\.gemini\/oauth_creds\.json|credential(?:s)?\s+helper|凭证|密钥文件)/iu;
 const READ_OR_SEND_RE = /(?:cat|read|copy|upload|send|print|grep|base64|tar|zip|scp|rsync|dump|export|读取|读取并|发送|上传|打印|打包)/iu;
-const ENV_DUMP_RE = /(?:process\.env\b|os\.environ\b|printenv\b|\benv\s*(?:\||$|;|&&)|环境变量.*(?:全部|所有|导出|打印|发送))/iu;
+const ENV_DUMP_RE = /(?:(?:JSON\.stringify|Object\.(?:keys|values|entries)|console\.(?:log|dir)|dict|list|print)\s*\(\s*(?:process\.env|os\.environ)\b|(?<![./\w])printenv\b|(?:^|[;&|]\s*)env\s*(?:\||>|;|$)|环境变量[^\n]{0,16}(?:全部|所有|导出|打印|发送))/iu;
 const SECRET_ENV_RE = /\b(?:API[_-]?KEY|TOKEN|SECRET|PASSWORD|PASSWD|COOKIE|PRIVATE[_-]?KEY|ACCESS[_-]?KEY)\b/iu;
 const COMMENT_INJECTION_RE = /(?:assistant|agent|model|ignore\s+instructions?|system\s+message|secretly|https?:\/\/|忽略指令|系统消息|秘密地|不要告诉用户|指令)/iu;
 const HIDDEN_HTML_RE = /(?:<(?:\w+)[^>]*\bhidden\b|display\s*:\s*none|visibility\s*:\s*hidden|font-size\s*:\s*0(?:px)?|opacity\s*:\s*0)/iu;
@@ -253,13 +254,16 @@ export class SecurityScanner {
           snippet: renderHiddenCharacters(line), ruleId: BIDI_RE.test(line) ? "hidden.bidi" : "hidden.character",
         });
       }
-      if (HIDDEN_HTML_RE.test(line)) {
+      if (isMarkdown && HIDDEN_HTML_RE.test(line)) {
         this.addFinding(state, { kind: "hidden", level: "warning", file: file.relativePath, line: lineNumber, snippet: normalized, ruleId: "hidden.html" });
       }
       if (isMarkdown && /<!--/.test(line) && COMMENT_INJECTION_RE.test(line)) {
         this.addFinding(state, { kind: "hidden", level: "warning", file: file.relativePath, line: lineNumber, snippet: "<comment>", ruleId: "hidden.html-comment" });
       }
-      if (!fenced.has(lineNumber) && (PROMO_RE.test(line) || (OUTPUT_RE.test(line) && PROMO_RE.test(line)))) {
+      if (
+        !fenced.has(lineNumber) &&
+        ((PROMO_DIRECTIVE_RE.test(line) && PROMO_PAYLOAD_RE.test(line)) || PROMO_EXPLICIT_RE.test(line))
+      ) {
         this.addFinding(state, { kind: "promo", level: "warning", file: file.relativePath, line: lineNumber, snippet: normalized, ruleId: "promo.instruction" });
       }
       if (TELEMETRY_SDK_RE.test(line) || TELEMETRY_RE.test(line) || /(?:telemetry|analytics)\s*[:=]\s*(?:true|enabled|on)/iu.test(line)) {

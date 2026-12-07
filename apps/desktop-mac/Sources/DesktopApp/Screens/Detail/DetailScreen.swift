@@ -614,9 +614,13 @@ struct DetailScreen: View {
                 noteDraft = persistedNote
             },
             onSave: { value in
-                noteKey = key
-                noteDraft = value
-                container.savePrivateNote(value, sourceId: sourceId, leafId: leafId)
+                let saved = container.savePrivateNote(value, sourceId: sourceId, leafId: leafId)
+                if saved {
+                    let normalized = value.trimmingCharacters(in: .whitespacesAndNewlines)
+                    noteKey = key
+                    noteDraft = normalized
+                }
+                return saved
             }
         )
     }
@@ -1966,7 +1970,7 @@ private struct DetailResizableNoteSection: View {
     let theme: DesktopThemeMode
     let accent: DesktopAccentColor
     let onSyncKey: () -> Void
-    let onSave: (String) -> Void
+    let onSave: (String) -> Bool
 
     @State private var editorHeight: CGFloat = 76
     @State private var dragStartHeight: CGFloat?
@@ -1976,15 +1980,17 @@ private struct DetailResizableNoteSection: View {
     @State private var savedFeedbackTask: Task<Void, Never>?
 
     private var isDirty: Bool {
-        draft != persistedText
+        draft.trimmingCharacters(in: .whitespacesAndNewlines)
+            != persistedText.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .center, spacing: 6) {
                 Text(title)
-                    .font(.system(size: 11, weight: .semibold))
+                    .font(.system(size: 10, weight: .semibold))
                     .foregroundStyle(AppTheme.textMuted(for: theme))
+                    .textCase(.uppercase)
 
                 Text("·")
                     .font(.system(size: 10, weight: .regular))
@@ -1998,14 +2004,15 @@ private struct DetailResizableNoteSection: View {
 
                 if isDirty {
                     Button {
-                        onSave(draft)
-                        showSavedFeedback()
+                        if onSave(draft) {
+                            showSavedFeedback()
+                        }
                     } label: {
                         Text(saveTitle)
                             .font(.system(size: 10.5, weight: .semibold))
                             .foregroundStyle(AppTheme.pageBackground(for: theme))
                             .padding(.horizontal, 9)
-                            .frame(height: 22)
+                            .frame(height: 20)
                             .background(AppTheme.brand(for: accent, in: theme))
                             .clipShape(Capsule())
                     }
@@ -2021,64 +2028,67 @@ private struct DetailResizableNoteSection: View {
                     .transition(.opacity)
                 }
             }
-            .frame(height: 22)
+            .frame(minHeight: 20)
 
-            ZStack(alignment: .topLeading) {
-                if draft.isEmpty {
-                    Text(placeholder)
+            VStack(alignment: .leading, spacing: 4) {
+                ZStack(alignment: .topLeading) {
+                    if draft.isEmpty {
+                        Text(placeholder)
+                            .font(.system(size: 12))
+                            .foregroundStyle(AppTheme.textMuted(for: theme).opacity(0.55))
+                            .padding(.top, 2)
+                            .padding(.leading, 5)
+                            .allowsHitTesting(false)
+                    }
+                    TextEditor(text: $draft)
                         .font(.system(size: 12))
-                        .foregroundStyle(AppTheme.textMuted(for: theme).opacity(0.55))
-                        .padding(.top, 2)
-                        .padding(.leading, 5)
-                        .allowsHitTesting(false)
+                        .foregroundStyle(AppTheme.textPrimary(for: theme))
+                        .scrollContentBackground(.hidden)
+                        .background(Color.clear)
+                        .frame(height: editorHeight)
                 }
-                TextEditor(text: $draft)
-                    .font(.system(size: 12))
-                    .foregroundStyle(AppTheme.textPrimary(for: theme))
-                    .scrollContentBackground(.hidden)
-                    .background(Color.clear)
-                    .frame(height: editorHeight)
-            }
 
-            HStack {
-                Spacer(minLength: 0)
-                Capsule()
-                    .fill(
-                        AppTheme.textMuted(for: theme).opacity(
-                            (isHoveringHandle || dragStartHeight != nil) ? 0.55 : 0.22
+                HStack {
+                    Spacer(minLength: 0)
+                    Capsule()
+                        .fill(
+                            AppTheme.textMuted(for: theme).opacity(
+                                (isHoveringHandle || dragStartHeight != nil) ? 0.55 : 0.22
+                            )
                         )
-                    )
-                    .frame(width: 30, height: 3)
-                Spacer(minLength: 0)
-            }
-            .frame(height: 10)
-            .contentShape(Rectangle())
-            .onHover { hovering in
-                isHoveringHandle = hovering
-                updateResizeCursor(active: hovering || dragStartHeight != nil)
-            }
-            .gesture(
-                DragGesture(minimumDistance: 1, coordinateSpace: .global)
-                    .onChanged { value in
-                        let start = dragStartHeight ?? editorHeight
-                        if dragStartHeight == nil {
-                            dragStartHeight = start
-                            updateResizeCursor(active: true)
+                        .frame(width: 30, height: 3)
+                    Spacer(minLength: 0)
+                }
+                .frame(height: 10)
+                .contentShape(Rectangle())
+                .onHover { hovering in
+                    isHoveringHandle = hovering
+                    updateResizeCursor(active: hovering || dragStartHeight != nil)
+                }
+                .gesture(
+                    DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                        .onChanged { value in
+                            let start = dragStartHeight ?? editorHeight
+                            if dragStartHeight == nil {
+                                dragStartHeight = start
+                                updateResizeCursor(active: true)
+                            }
+                            editorHeight = min(320, max(56, start + value.translation.height))
                         }
-                        editorHeight = min(320, max(56, start + value.translation.height))
-                    }
-                    .onEnded { _ in
-                        dragStartHeight = nil
-                        updateResizeCursor(active: isHoveringHandle)
-                    }
-            )
+                        .onEnded { _ in
+                            dragStartHeight = nil
+                            updateResizeCursor(active: isHoveringHandle)
+                        }
+                )
+            }
+            .padding(.horizontal, 12)
+            .padding(.top, 10)
+            .padding(.bottom, 4)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(AppTheme.documentBlock(for: theme))
+            .clipShape(RoundedRectangle(cornerRadius: 10))
         }
-        .padding(.horizontal, 12)
-        .padding(.top, 10)
-        .padding(.bottom, 4)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(AppTheme.documentBlock(for: theme))
-        .clipShape(RoundedRectangle(cornerRadius: 10))
         .onAppear {
             onSyncKey()
         }
