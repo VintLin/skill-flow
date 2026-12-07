@@ -19,10 +19,12 @@ final class DetailScreenState {
     var detailDocumentLoadRevision: UInt64 = 0
     var securityScanStateByLeafId: [String: SecurityScanViewState] = [:]
     var editingDocumentId: String?
+    var editingDocumentOriginalContent = ""
     var editingDocumentDraft = ""
     var editingDocumentOpenedHash: String?
     var editingDocumentError: String?
     var isSavingDocument = false
+    var isUnsavedLeaveConfirmPresented = false
 }
 
 @MainActor
@@ -51,6 +53,7 @@ final class DetailScreenContainer {
     private var cachedDetailViewModel: DetailViewModel?
     private var cachedDocumentsByRenderCacheKey: [String: DocumentTab] = [:]
     private var documentTasksByRenderCacheKey: [String: Task<DocumentTab?, Never>] = [:]
+    private var pendingUnsavedLeaveAction: (() -> Void)?
     let screenState = DetailScreenState()
 
     private static func defaultGroupTagController(state: DesktopAppState) -> GroupTagController {
@@ -161,8 +164,48 @@ final class DetailScreenContainer {
         screenState.securityScanStateByLeafId[leafId] = await securityScanProvider(sourceId, leafId, refresh)
     }
 
+    func inspectGroupSecurity(sourceId: String, leafIds: [String]) async {
+        for leafId in leafIds {
+            if case .loaded = screenState.securityScanStateByLeafId[leafId] {
+                continue
+            }
+            if case .loading = screenState.securityScanStateByLeafId[leafId] {
+                continue
+            }
+            await inspectSkillSecurity(sourceId: sourceId, leafId: leafId, refresh: false)
+        }
+    }
+
     func retrySkillSecurity(sourceId: String, leafId: String) async {
         await inspectSkillSecurity(sourceId: sourceId, leafId: leafId, refresh: true)
+    }
+
+    var hasUnsavedEditingChanges: Bool {
+        screenState.editingDocumentId != nil
+            && screenState.editingDocumentDraft != screenState.editingDocumentOriginalContent
+    }
+
+    func requestLeaveWithUnsavedChanges(_ action: @escaping () -> Void) {
+        guard hasUnsavedEditingChanges else {
+            discardEditing()
+            action()
+            return
+        }
+        pendingUnsavedLeaveAction = action
+        screenState.isUnsavedLeaveConfirmPresented = true
+    }
+
+    func confirmDiscardAndLeave() {
+        let action = pendingUnsavedLeaveAction
+        pendingUnsavedLeaveAction = nil
+        screenState.isUnsavedLeaveConfirmPresented = false
+        discardEditing()
+        action?()
+    }
+
+    func cancelUnsavedLeave() {
+        pendingUnsavedLeaveAction = nil
+        screenState.isUnsavedLeaveConfirmPresented = false
     }
 
     func privateNote(sourceId: String, leafId: String? = nil) -> String {
@@ -178,6 +221,7 @@ final class DetailScreenContainer {
     func beginEditing(_ document: DocumentTab) {
         guard document.isEditable, document.title == "SKILL.md", document.isLoaded else { return }
         screenState.editingDocumentId = document.id
+        screenState.editingDocumentOriginalContent = document.content
         screenState.editingDocumentDraft = document.content
         screenState.editingDocumentOpenedHash = document.contentHash
         screenState.editingDocumentError = nil
@@ -185,6 +229,7 @@ final class DetailScreenContainer {
 
     func discardEditing() {
         screenState.editingDocumentId = nil
+        screenState.editingDocumentOriginalContent = ""
         screenState.editingDocumentDraft = ""
         screenState.editingDocumentOpenedHash = nil
         screenState.editingDocumentError = nil

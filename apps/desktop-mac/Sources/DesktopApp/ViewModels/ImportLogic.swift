@@ -76,8 +76,8 @@ final class ImportLogic {
         seedRecommendedImportGroupsIfNeeded()
     }
 
-    func loadLocalImportGroups(path: String?) async {
-        if path == nil {
+    func loadLocalImportGroups(path: String?, force: Bool = false) async {
+        if path == nil, !force {
             switch localImportScanPhase {
             case .loading, .ready:
                 return

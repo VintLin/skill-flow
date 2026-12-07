@@ -9,6 +9,7 @@ struct ImportScreen: View {
     let gridFrameWidth: CGFloat
     let theme: DesktopThemeMode
     let accent: DesktopAccentColor
+    let onChooseLocalDirectory: (() -> Void)?
 
     init(
         container: ImportScreenContainer,
@@ -16,7 +17,8 @@ struct ImportScreen: View {
         gridColumnCount: Int,
         gridFrameWidth: CGFloat,
         theme: DesktopThemeMode,
-        accent: DesktopAccentColor
+        accent: DesktopAccentColor,
+        onChooseLocalDirectory: (() -> Void)? = nil
     ) {
         self.container = container
         self.screenState = screenState
@@ -24,6 +26,7 @@ struct ImportScreen: View {
         self.gridFrameWidth = gridFrameWidth
         self.theme = theme
         self.accent = accent
+        self.onChooseLocalDirectory = onChooseLocalDirectory
     }
 
     var body: some View {
@@ -33,39 +36,46 @@ struct ImportScreen: View {
         let searchPhase = snapshot?.searchPhase ?? .idle
         let importPhases = snapshot?.importPhases ?? [:]
         let isLocalScanMode = submittedQuery.isEmpty && container.importPageMode == .localScan
-        let externalCandidates = isLocalScanMode ? container.externalSkillCandidates : []
-        let totalVisibleItemCount = displayedCards.count + externalCandidates.count
+        let unmatchedCandidates = isLocalScanMode ? container.unmatchedExternalCandidates(for: displayedCards) : []
+        let totalVisibleItemCount = displayedCards.count + unmatchedCandidates.count
 
         return ZStack {
             Group {
-                if Self.usesCenteredStandaloneState(searchPhase: searchPhase, cardCount: totalVisibleItemCount) {
+                if !isLocalScanMode && Self.usesCenteredStandaloneState(searchPhase: searchPhase, cardCount: totalVisibleItemCount) {
                     centeredStateContent(
                         searchPhase: searchPhase,
                         submittedQuery: submittedQuery,
-                        isLocalScanMode: isLocalScanMode
+                        isLocalScanMode: false
                     )
                     .padding(16)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
                 } else {
                     ScrollView {
                         VStack(alignment: .leading, spacing: 16) {
-                            if !externalCandidates.isEmpty {
-                                externalCandidatesSection(externalCandidates)
+                            if isLocalScanMode {
+                                localDiscoveryHeaderBar(
+                                    itemCount: totalVisibleItemCount,
+                                    isScanning: {
+                                        if case .loading = searchPhase { return true }
+                                        return false
+                                    }()
+                                )
                             }
-                            if !displayedCards.isEmpty {
-                                if isLocalScanMode && !externalCandidates.isEmpty {
-                                    HStack {
-                                        Spacer(minLength: 0)
-                                        localSectionHeader(
-                                            title: t("import.local.scanned_groups.title"),
-                                            count: displayedCards.count,
-                                            subtitle: t("import.local.scanned_groups.subtitle")
-                                        )
-                                        .frame(maxWidth: gridFrameWidth, alignment: .leading)
-                                        Spacer(minLength: 0)
-                                    }
+
+                            if isLocalScanMode && Self.usesCenteredStandaloneState(searchPhase: searchPhase, cardCount: totalVisibleItemCount) {
+                                centeredStateContent(
+                                    searchPhase: searchPhase,
+                                    submittedQuery: submittedQuery,
+                                    isLocalScanMode: true
+                                )
+                                .frame(maxWidth: .infinity, minHeight: 260, alignment: .center)
+                            } else {
+                                if !unmatchedCandidates.isEmpty {
+                                    externalCandidatesSection(unmatchedCandidates)
                                 }
-                                contentBody(cards: displayedCards, importPhases: importPhases)
+                                if !displayedCards.isEmpty {
+                                    contentBody(cards: displayedCards, importPhases: importPhases)
+                                }
                             }
                         }
                         .padding(16)
@@ -84,7 +94,7 @@ struct ImportScreen: View {
                         }
 
                     securityReviewDialog(card)
-                        .frame(maxWidth: 420)
+                        .frame(maxWidth: 460)
                         .shadow(color: AppTheme.softShadow(for: theme), radius: 18, y: 8)
                 }
                 .transition(.opacity)
@@ -93,40 +103,98 @@ struct ImportScreen: View {
         }
     }
 
-    private func localSectionHeader(title: String, count: Int, subtitle: String) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
-            HStack(spacing: 6) {
-                Text(title)
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(AppTheme.textPrimary(for: theme))
-                Text("\(count)")
-                    .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                    .foregroundStyle(AppTheme.brand(for: accent, in: theme))
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 1)
-                    .background(AppTheme.brand(for: accent, in: theme).opacity(theme == .dark ? 0.22 : 0.12))
-                    .clipShape(Capsule())
+    private func localDiscoveryHeaderBar(itemCount: Int, isScanning: Bool) -> some View {
+        HStack {
+            Spacer(minLength: 0)
+            HStack(alignment: .center, spacing: 12) {
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 6) {
+                        Text(t("import.mode.local_scan"))
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(AppTheme.textPrimary(for: theme))
+                        if itemCount > 0 {
+                            Text("\(itemCount)")
+                                .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                                .foregroundStyle(AppTheme.brand(for: accent, in: theme))
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 1)
+                                .background(AppTheme.brand(for: accent, in: theme).opacity(theme == .dark ? 0.22 : 0.12))
+                                .clipShape(Capsule())
+                        }
+                    }
+                    Text(t("import.local.discovery.subtitle"))
+                        .font(.system(size: 11, weight: .regular))
+                        .foregroundStyle(AppTheme.textMuted(for: theme))
+                }
+
+                Spacer(minLength: 8)
+
+                if let onChooseLocalDirectory {
+                    Button(action: onChooseLocalDirectory) {
+                        HStack(spacing: 6) {
+                            actionIcon(.importLocal, size: 12)
+                                .foregroundStyle(AppTheme.textPrimary(for: theme))
+                            Text(t("import.local.choose_folder"))
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(AppTheme.textPrimary(for: theme))
+                        }
+                        .padding(.horizontal, 10)
+                        .frame(height: 28)
+                        .background(AppTheme.toolbarButtonBackground(for: theme))
+                        .clipShape(RoundedRectangle(cornerRadius: 7))
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 7)
+                                .stroke(AppTheme.cardBorder(for: theme), lineWidth: 0.5)
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .help(t("import.local.button.help"))
+                }
+
+                Button {
+                    Task { await container.rescanLocalDiscovery() }
+                } label: {
+                    Group {
+                        if isScanning {
+                            ProgressView()
+                                .controlSize(.mini)
+                        } else {
+                            Image(systemName: "arrow.clockwise")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(AppTheme.textMuted(for: theme))
+                        }
+                    }
+                    .frame(width: 28, height: 28)
+                    .background(AppTheme.toolbarButtonBackground(for: theme))
+                    .clipShape(RoundedRectangle(cornerRadius: 7))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 7)
+                            .stroke(AppTheme.cardBorder(for: theme), lineWidth: 0.5)
+                    }
+                }
+                .buttonStyle(.plain)
+                .disabled(isScanning)
+                .help(t("import.local.rescan_help"))
             }
-            Text(subtitle)
-                .font(.system(size: 11, weight: .regular))
-                .foregroundStyle(AppTheme.textMuted(for: theme))
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+            .background(AppTheme.surface(for: theme))
+            .clipShape(RoundedRectangle(cornerRadius: 10))
+            .overlay {
+                RoundedRectangle(cornerRadius: 10)
+                    .stroke(AppTheme.cardBorder(for: theme), lineWidth: 0.5)
+            }
+            .frame(maxWidth: gridFrameWidth, alignment: .leading)
+            Spacer(minLength: 0)
         }
     }
 
     private func externalCandidatesSection(_ candidates: [SourceManagement.ExternalSkillCandidate]) -> some View {
         HStack {
             Spacer(minLength: 0)
-            VStack(alignment: .leading, spacing: 10) {
-                localSectionHeader(
-                    title: t("import.local.external.section_title"),
-                    count: candidates.count,
-                    subtitle: t("import.local.external.section_subtitle")
-                )
-
-                VStack(alignment: .leading, spacing: 8) {
-                    ForEach(candidates) { candidate in
-                        externalCandidateRow(candidate)
-                    }
+            VStack(alignment: .leading, spacing: 8) {
+                ForEach(candidates) { candidate in
+                    externalCandidateRow(candidate)
                 }
             }
             .frame(maxWidth: gridFrameWidth, alignment: .leading)
@@ -246,23 +314,74 @@ struct ImportScreen: View {
                 Image(systemName: "exclamationmark.shield.fill")
                     .font(.system(size: 15, weight: .semibold))
                     .foregroundStyle(AppTheme.statusWarning(for: theme))
-                Text(t("security.scan.title"))
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(AppTheme.textPrimary(for: theme))
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(t("security.scan.title"))
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(AppTheme.textPrimary(for: theme))
+                    Text(card.title)
+                        .font(.system(size: 11, weight: .regular))
+                        .foregroundStyle(AppTheme.textMuted(for: theme))
+                        .lineLimit(1)
+                }
             }
 
             if let scan = card.securityScan {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text(t("security.scan.warning_count", "\(scan.warningCount)"))
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(AppTheme.statusWarning(for: theme))
-                    Text(scan.coverage == "partial" ? t("security.scan.partial") : t("security.scan.review"))
-                        .font(.system(size: 12, weight: .regular))
-                        .foregroundStyle(AppTheme.textMuted(for: theme))
-                        .fixedSize(horizontal: false, vertical: true)
-                    Text("\(scan.scannerRevision) · \(scan.rootContentHash.prefix(12))")
-                        .font(.system(size: 10, design: .monospaced))
-                        .foregroundStyle(AppTheme.textMuted(for: theme))
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 6) {
+                        Text(t("security.scan.warning_count", "\(scan.warningCount)"))
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(AppTheme.statusWarning(for: theme))
+                        if scan.coverage == "partial" {
+                            Text("·")
+                                .foregroundStyle(AppTheme.textMuted(for: theme))
+                            Text(t("security.scan.partial"))
+                                .font(.system(size: 11, weight: .regular))
+                                .foregroundStyle(AppTheme.textMuted(for: theme))
+                        }
+                    }
+
+                    if scan.findings.isEmpty {
+                        Text(t("security.scan.review_hint"))
+                            .font(.system(size: 11, weight: .regular))
+                            .foregroundStyle(AppTheme.textMuted(for: theme))
+                            .fixedSize(horizontal: false, vertical: true)
+                    } else {
+                        ScrollView(.vertical, showsIndicators: false) {
+                            VStack(alignment: .leading, spacing: 8) {
+                                ForEach(scan.findings.prefix(5)) { finding in
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        HStack(spacing: 6) {
+                                            Text(SecurityFindingKindLocalizer.localizedLabel(for: finding.kind, locale: locale))
+                                                .font(.system(size: 10, weight: .semibold))
+                                                .foregroundStyle(AppTheme.statusWarning(for: theme))
+                                                .padding(.horizontal, 6)
+                                                .padding(.vertical, 2)
+                                                .background(AppTheme.statusWarning(for: theme).opacity(theme == .dark ? 0.20 : 0.14))
+                                                .clipShape(Capsule())
+                                            Text("\(finding.file):\(finding.line)")
+                                                .font(.system(size: 10, design: .monospaced))
+                                                .foregroundStyle(AppTheme.textMuted(for: theme))
+                                                .lineLimit(1)
+                                                .truncationMode(.middle)
+                                        }
+                                        if !finding.snippet.isEmpty {
+                                            Text(finding.snippet)
+                                                .font(.system(size: 11, design: .monospaced))
+                                                .foregroundStyle(AppTheme.textPrimary(for: theme))
+                                                .lineLimit(2)
+                                        }
+                                    }
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                }
+                                if scan.warningCount > scan.findings.prefix(5).count {
+                                    Text(t("security.scan.more_findings", scan.warningCount - scan.findings.prefix(5).count))
+                                        .font(.system(size: 10, weight: .medium))
+                                        .foregroundStyle(AppTheme.textMuted(for: theme))
+                                }
+                            }
+                        }
+                        .frame(maxHeight: 180)
+                    }
                 }
                 .padding(10)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -442,37 +561,99 @@ struct ImportScreen: View {
                 recommendationDescription: card.recommendationDescription
             )
 
-            if card.localValidationStatus != nil, card.localChoices.count > 1 || card.localValidationStatus == "version-conflict" {
-                localChoiceControl(for: card)
+            let matchedCandidate = card.provider == "local" ? container.matchingExternalCandidate(for: card) : nil
+            let showsVersionChoice = card.localValidationStatus != nil
+                && (card.localChoices.count > 1 || card.localValidationStatus == "version-conflict")
+            if showsVersionChoice || matchedCandidate != nil {
+                localDiscoveryCardFooter(for: card, candidate: matchedCandidate, showsVersionChoice: showsVersionChoice)
             }
         }
     }
 
-    private func localChoiceControl(for card: ImportViewModel.Card) -> some View {
+    private func localDiscoveryCardFooter(
+        for card: ImportViewModel.Card,
+        candidate: SourceManagement.ExternalSkillCandidate?,
+        showsVersionChoice: Bool
+    ) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 6) {
-                Circle()
-                    .fill(
-                        card.localValidationStatus == "version-conflict"
-                            ? AppTheme.statusWarning(for: theme)
-                            : AppTheme.textMuted(for: theme)
-                    )
-                    .frame(width: 6, height: 6)
-                Text(t(Self.localValidationStatusTextKey(for: card.localValidationStatus)))
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(AppTheme.textMuted(for: theme))
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-
-            if card.localChoices.count > 1 {
-                Picker("", selection: localChoiceSelection(for: card)) {
-                    ForEach(card.localChoices) { choice in
-                        Text(localChoiceTitle(choice)).tag(choice.id)
+            if let candidate {
+                HStack(spacing: 6) {
+                    Text(t("import.local.external.agent_count", candidate.observedTargets.count))
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(AppTheme.textMuted(for: theme))
+                    if let sharedRoot = candidate.sharedRoots.first {
+                        Text("·")
+                            .font(.system(size: 10))
+                            .foregroundStyle(AppTheme.textMuted(for: theme))
+                        Text(t("home.external_takeover.shared_root", Self.abbreviateHomePath(sharedRoot)))
+                            .font(.system(size: 10, design: .monospaced))
+                            .foregroundStyle(AppTheme.textMuted(for: theme))
+                            .lineLimit(1)
+                            .truncationMode(.middle)
                     }
                 }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .environment(\.colorScheme, theme == .dark ? .dark : .light)
+            }
+
+            if showsVersionChoice {
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(
+                            card.localValidationStatus == "version-conflict"
+                                ? AppTheme.statusWarning(for: theme)
+                                : AppTheme.textMuted(for: theme)
+                        )
+                        .frame(width: 6, height: 6)
+                    Text(t(Self.localValidationStatusTextKey(for: card.localValidationStatus)))
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(AppTheme.textMuted(for: theme))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                if card.localChoices.count > 1 {
+                    Picker("", selection: localChoiceSelection(for: card)) {
+                        ForEach(card.localChoices) { choice in
+                            Text(localChoiceTitle(choice)).tag(choice.id)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .environment(\.colorScheme, theme == .dark ? .dark : .light)
+                }
+            }
+
+            if let candidate, !card.isInstalledLocally {
+                HStack(spacing: 8) {
+                    Button {
+                        Task { await container.observeExternalCandidate(candidate) }
+                    } label: {
+                        Text(t("home.external_takeover.observe"))
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(AppTheme.textPrimary(for: theme))
+                            .padding(.horizontal, 9)
+                            .frame(height: 24)
+                            .background(AppTheme.toolbarButtonBackground(for: theme))
+                            .clipShape(RoundedRectangle(cornerRadius: 6))
+                            .overlay {
+                                RoundedRectangle(cornerRadius: 6)
+                                    .stroke(AppTheme.cardBorder(for: theme), lineWidth: 0.5)
+                            }
+                    }
+                    .buttonStyle(.plain)
+
+                    Button {
+                        container.ignoreExternalCandidate(candidate)
+                    } label: {
+                        Text(t("home.external_takeover.ignore"))
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(AppTheme.textMuted(for: theme))
+                            .padding(.horizontal, 6)
+                            .frame(height: 24)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+
+                    Spacer(minLength: 0)
+                }
             }
         }
         .padding(10)

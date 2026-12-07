@@ -1140,6 +1140,7 @@ export type SecurityScanSummary = {
   noteCount: number;
   rootContentHash: string;
   scannerRevision: string;
+  findings?: SecurityFinding[];
 };
 
 export type LocalScanSkill = {

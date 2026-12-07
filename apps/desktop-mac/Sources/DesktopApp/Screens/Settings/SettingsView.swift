@@ -8,10 +8,14 @@ struct SettingsView: View {
     @State private var isTargetingAgentListEnd = false
     @State private var draggingAgentTargetId: String?
     @State private var isUpdateDetailPresented = false
+    @State private var isRouterAdvancedExpanded = false
     @Bindable var viewModel: SettingsViewModel
 
     var theme: DesktopThemeMode = .light
     var detectedTargetIds: [String] = []
+    var routerSummaries: [String: MainViewModel.RouterTargetSummary] = [:]
+    var onRefreshRouterSummary: (() async -> Void)? = nil
+    var onOpenBackupsFolder: (() -> Void)? = nil
     var onEditCustomAgent: (String) -> Void = { _ in }
 
     private enum DropdownKind: Hashable {
@@ -368,7 +372,7 @@ struct SettingsView: View {
                             }
                         }
 
-                        HStack(alignment: .center, spacing: 6) {
+                        HStack(alignment: .center, spacing: 8) {
                             Image(systemName: "checkmark.shield.fill")
                                 .font(.system(size: 11, weight: .semibold))
                                 .foregroundStyle(AppTheme.statusSuccess(for: theme))
@@ -376,6 +380,19 @@ struct SettingsView: View {
                                 .font(.system(size: 11, weight: .regular))
                                 .foregroundStyle(AppTheme.textMuted(for: theme))
                                 .fixedSize(horizontal: false, vertical: true)
+                            Spacer(minLength: 8)
+                            if let onOpenBackupsFolder {
+                                Button(action: onOpenBackupsFolder) {
+                                    HStack(spacing: 4) {
+                                        Text(t("settings.row.skill_updates.open_backups"))
+                                            .font(.system(size: 11, weight: .semibold))
+                                        Image(systemName: "arrow.up.forward.square")
+                                            .font(.system(size: 10, weight: .semibold))
+                                    }
+                                    .foregroundStyle(AppTheme.brand(for: currentAccent, in: theme))
+                                }
+                                .buttonStyle(.plain)
+                            }
                         }
                         .padding(.top, 2)
                     }
@@ -394,30 +411,58 @@ struct SettingsView: View {
                         }
 
                         if viewModel.skillRouterEnabled {
-                            settingsRow(
-                                title: t("settings.row.skill_router.name.title"),
-                                description: t("settings.row.skill_router.name.description")
-                            ) {
-                                TextField("skillflow-router", text: $viewModel.skillRouterName)
-                                    .textFieldStyle(.plain)
-                                    .font(.system(size: 12, weight: .medium))
-                                    .foregroundStyle(AppTheme.textPrimary(for: theme))
-                                    .padding(.horizontal, 10)
-                                    .frame(width: controlColumnWidth, height: 32, alignment: .leading)
-                                    .background(Self.controlBackground(for: .pageBackground, theme: theme))
-                                    .clipShape(RoundedRectangle(cornerRadius: 8))
-                                    .overlay {
-                                        RoundedRectangle(cornerRadius: 8)
-                                            .stroke(AppTheme.cardBorder(for: theme), lineWidth: 0.5)
-                                    }
-                            }
+                            routerSavingsSummaryStrip
+                                .task(id: "\(viewModel.skillRouterEnabled):\(viewModel.skillRouterBudget):\(viewModel.skillRouterName)") {
+                                    await onRefreshRouterSummary?()
+                                }
 
                             settingsRow(
                                 title: t("settings.row.skill_router.budget.title"),
                                 description: t("settings.row.skill_router.budget.description")
                             ) {
-                                routerTokenBudgetControl
+                                VStack(alignment: .trailing, spacing: 6) {
+                                    routerBudgetPresetBar
+                                    routerTokenBudgetControl
+                                }
                             }
+
+                            VStack(alignment: .leading, spacing: 8) {
+                                Button {
+                                    withAnimation(.easeInOut(duration: 0.16)) {
+                                        isRouterAdvancedExpanded.toggle()
+                                    }
+                                } label: {
+                                    HStack(spacing: 4) {
+                                        Image(systemName: isRouterAdvancedExpanded ? "chevron.down" : "chevron.right")
+                                            .font(.system(size: 9, weight: .semibold))
+                                        Text(t("settings.row.skill_router.advanced"))
+                                            .font(.system(size: 11, weight: .medium))
+                                    }
+                                    .foregroundStyle(AppTheme.textMuted(for: theme))
+                                }
+                                .buttonStyle(.plain)
+
+                                if isRouterAdvancedExpanded {
+                                    settingsRow(
+                                        title: t("settings.row.skill_router.name.title"),
+                                        description: t("settings.row.skill_router.name.description")
+                                    ) {
+                                        TextField("skillflow-router", text: $viewModel.skillRouterName)
+                                            .textFieldStyle(.plain)
+                                            .font(.system(size: 12, weight: .medium))
+                                            .foregroundStyle(AppTheme.textPrimary(for: theme))
+                                            .padding(.horizontal, 10)
+                                            .frame(width: controlColumnWidth, height: 32, alignment: .leading)
+                                            .background(Self.controlBackground(for: .pageBackground, theme: theme))
+                                            .clipShape(RoundedRectangle(cornerRadius: 8))
+                                            .overlay {
+                                                RoundedRectangle(cornerRadius: 8)
+                                                    .stroke(AppTheme.cardBorder(for: theme), lineWidth: 0.5)
+                                            }
+                                    }
+                                }
+                            }
+                            .padding(.top, 2)
                         }
                     }
                 )
@@ -959,6 +1004,94 @@ struct SettingsView: View {
             to: min(adjustedDestination, agentRows.count),
             detectedTargetIds: detectedTargetIds
         )
+    }
+
+    private var routerSavingsSummaryStrip: some View {
+        let activeRouted = routerSummaries.values.filter { $0.mode == "router" }
+        let routedCount = activeRouted.reduce(0) { $0 + $1.routedCount }
+        let directTokens = activeRouted.reduce(0) { $0 + $1.directEstimatedTokens }
+        let usedTokens = activeRouted.reduce(0) { $0 + $1.usedTokens }
+        let savedTokens = max(0, directTokens - usedTokens)
+
+        return HStack(spacing: 8) {
+            Image(systemName: routedCount > 0 ? "sparkles" : "info.circle")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(routedCount > 0 ? AppTheme.statusSuccess(for: theme) : AppTheme.textMuted(for: theme))
+            if routedCount > 0 {
+                Text(
+                    t(
+                        "settings.row.skill_router.savings_summary",
+                        routedCount,
+                        Self.formattedInt(savedTokens),
+                        Self.formattedInt(directTokens),
+                        Self.formattedInt(usedTokens)
+                    )
+                )
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(AppTheme.textPrimary(for: theme))
+            } else {
+                Text(t("settings.row.skill_router.savings_idle"))
+                    .font(.system(size: 11, weight: .regular))
+                    .foregroundStyle(AppTheme.textMuted(for: theme))
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .background(Self.controlBackground(for: .pageBackground, theme: theme))
+        .clipShape(RoundedRectangle(cornerRadius: 8))
+        .overlay {
+            RoundedRectangle(cornerRadius: 8)
+                .stroke(AppTheme.cardBorder(for: theme), lineWidth: 0.5)
+        }
+    }
+
+    private var routerBudgetPresetBar: some View {
+        let presets: [(Int, String)] = [
+            (512, t("settings.option.skill_router.preset.compact")),
+            (1024, t("settings.option.skill_router.preset.balanced")),
+            (2048, t("settings.option.skill_router.preset.generous")),
+        ]
+        return HStack(spacing: 4) {
+            ForEach(presets, id: \.0) { value, label in
+                let isSelected = viewModel.skillRouterBudget == value
+                Button {
+                    viewModel.skillRouterBudget = value
+                } label: {
+                    Text(label)
+                        .font(.system(size: 10, weight: isSelected ? .semibold : .medium))
+                        .foregroundStyle(
+                            isSelected
+                                ? AppTheme.brand(for: currentAccent, in: theme)
+                                : AppTheme.textMuted(for: theme)
+                        )
+                        .frame(maxWidth: .infinity, minHeight: 24)
+                        .background(
+                            isSelected
+                                ? AppTheme.brand(for: currentAccent, in: theme).opacity(theme == .dark ? 0.22 : 0.14)
+                                : Self.controlBackground(for: .pageBackground, theme: theme)
+                        )
+                        .clipShape(RoundedRectangle(cornerRadius: 6))
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 6)
+                                .stroke(
+                                    isSelected
+                                        ? AppTheme.brand(for: currentAccent, in: theme).opacity(0.42)
+                                        : AppTheme.cardBorder(for: theme),
+                                    lineWidth: 0.5
+                                )
+                        }
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .frame(width: controlColumnWidth)
+    }
+
+    private static func formattedInt(_ value: Int) -> String {
+        let formatter = NumberFormatter()
+        formatter.numberStyle = .decimal
+        return formatter.string(from: NSNumber(value: value)) ?? "\(value)"
     }
 
     private var routerTokenBudgetControl: some View {

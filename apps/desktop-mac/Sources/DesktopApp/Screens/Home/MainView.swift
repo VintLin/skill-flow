@@ -408,7 +408,7 @@ struct MainView: View {
     @State private var renameOriginalDisplayName = ""
     @State private var isGroupEditorPresented = false
     @State private var isUpdateDetailPresented = false
-    @State private var copyConfigSourceAgentId: String?
+    @State private var agentCopyDialogMode: AgentCopyDialogMode?
     @State private var groupEditorTab: GroupEditorTab = .create
     @State private var groupEditorName = ""
     @State private var groupEditorSelectedSkills = Set<CollectionSkillRef>()
@@ -575,42 +575,60 @@ struct MainView: View {
                     .zIndex(60)
                 }
 
-                if let sourceAgentId = copyConfigSourceAgentId {
-                    let targetIds = viewModel.visibleTargetIds().filter { $0 != sourceAgentId }
+                if let copyMode = agentCopyDialogMode {
+                    let anchorId = copyMode.anchorAgentId
+                    let candidateIds: [String] = {
+                        let others = viewModel.visibleTargetIds().filter { $0 != anchorId }
+                        if case .importIntoSelected = copyMode {
+                            let withGroups = others.filter { candidateId in
+                                viewModel.groupCards.contains { card in
+                                    card.targets.first(where: { $0.id == candidateId })?.isEnabled == true
+                                }
+                            }
+                            return withGroups.isEmpty ? others : withGroups
+                        }
+                        return others
+                    }()
                     ZStack {
                         Color.black.opacity(theme == .dark ? 0.35 : 0.18)
                             .ignoresSafeArea()
                             .contentShape(Rectangle())
                             .onTapGesture {
-                                copyConfigSourceAgentId = nil
+                                agentCopyDialogMode = nil
                             }
 
                         CopyAgentConfigDialog(
-                            sourceAgentId: sourceAgentId,
-                            sourceAgentLabel: viewModel.importTargetLabel(for: sourceAgentId),
-                            targetAgentIds: targetIds,
+                            mode: copyMode,
+                            candidateAgentIds: candidateIds,
                             labelForAgent: { viewModel.importTargetLabel(for: $0) },
+                            previewProvider: { sourceId, targetId, replaceTarget in
+                                viewModel.agentCopyPreview(
+                                    fromAgentId: sourceId,
+                                    toAgentId: targetId,
+                                    replaceTarget: replaceTarget
+                                )
+                            },
                             isBusy: viewModel.isCopyingAgentConfiguration,
                             theme: theme,
                             accent: accent,
                             locale: locale,
                             onCancel: {
-                                copyConfigSourceAgentId = nil
+                                agentCopyDialogMode = nil
                             },
-                            onConfirm: { targetId, conflictPolicy in
+                            onConfirm: { fromId, toId, conflictPolicy in
                                 Task {
                                     let ok = await viewModel.copyAgentConfiguration(
-                                        fromAgentId: sourceAgentId,
-                                        toAgentId: targetId,
+                                        fromAgentId: fromId,
+                                        toAgentId: toId,
                                         conflictPolicy: conflictPolicy
                                     )
                                     if ok {
-                                        copyConfigSourceAgentId = nil
+                                        agentCopyDialogMode = nil
                                     }
                                 }
                             }
                         )
-                        .frame(maxWidth: 420)
+                        .frame(maxWidth: 440)
                         .shadow(color: AppTheme.softShadow(for: theme), radius: 18, y: 8)
                     }
                     .transition(.opacity)
@@ -793,7 +811,15 @@ struct MainView: View {
             if isHomePage {
                 headerLogoRow
             } else {
-                toolbarIconButton(.back) { navigation.showHome() }
+                toolbarIconButton(.back) {
+                    if case .detail = homeViewModel.currentRoute, detailContainer.hasUnsavedEditingChanges {
+                        detailContainer.requestLeaveWithUnsavedChanges {
+                            navigation.showHome()
+                        }
+                    } else {
+                        navigation.showHome()
+                    }
+                }
 
                 Text(currentPageTitle)
                     .font(.system(size: topBarTitleSize, weight: .semibold))
@@ -982,7 +1008,6 @@ struct MainView: View {
         HStack(spacing: Self.importHeaderItemSpacing(forWindowWidth: width)) {
             importModeButton(.recommended, titleKey: "import.mode.recommended", icon: .importRecommended)
             importModeButton(.localScan, titleKey: "import.mode.local_scan", icon: .importLocalScan)
-            importLocalButton
         }
     }
 
@@ -1379,7 +1404,10 @@ struct MainView: View {
                 gridColumnCount: layout.gridColumnCount,
                 gridFrameWidth: layout.gridFrameWidth,
                 theme: theme,
-                accent: accent
+                accent: accent,
+                onChooseLocalDirectory: {
+                    presentImportLocalDirectoryPanel()
+                }
             )
         case .usage:
             UsageScreen(
@@ -1392,6 +1420,13 @@ struct MainView: View {
                 viewModel: settingsViewModel,
                 theme: theme,
                 detectedTargetIds: viewModel.detectedTargetIdsForSettings,
+                routerSummaries: viewModel.routerSummariesByTarget,
+                onRefreshRouterSummary: {
+                    await viewModel.loadRouterSummary()
+                },
+                onOpenBackupsFolder: {
+                    openBackupsFolder()
+                },
                 onEditCustomAgent: { targetId in
                     beginEditCustomAgent(targetId: targetId)
                 }
@@ -1554,20 +1589,32 @@ struct MainView: View {
                                 agentId: agentId,
                                 scope: viewModel.currentProjectScope()
                             )
-                            let canCopy = viewModel.visibleTargetIds().contains { $0 != agentId }
+                            let otherTargets = viewModel.visibleTargetIds().filter { $0 != agentId }
+                            let canExport = !otherTargets.isEmpty
+                            let canImport = otherTargets.contains { otherId in
+                                viewModel.groupCards.contains { card in
+                                    card.targets.first(where: { $0.id == otherId })?.isEnabled == true
+                                }
+                            }
                             HStack {
                                 Spacer(minLength: 0)
                                 HomeAgentContextBar(
                                     agentId: agentId,
                                     agentLabel: viewModel.importTargetLabel(for: agentId),
+                                    groupCount: visibleCards.count,
                                     summary: viewModel.agentEffectiveSummary(for: agentId),
+                                    routerSummary: settingsViewModel.skillRouterEnabled ? viewModel.routerSummariesByTarget[agentId] : nil,
                                     isLoading: viewModel.loadingAgentEffectiveKey == scopeKey,
-                                    canCopyConfiguration: canCopy,
+                                    canExportConfiguration: canExport,
+                                    canImportConfiguration: canImport,
                                     theme: theme,
                                     accent: accent,
                                     locale: locale,
-                                    onCopyConfiguration: {
-                                        copyConfigSourceAgentId = agentId
+                                    onExportConfiguration: {
+                                        agentCopyDialogMode = .exportFromSelected(agentId: agentId)
+                                    },
+                                    onImportConfiguration: {
+                                        agentCopyDialogMode = .importIntoSelected(agentId: agentId)
                                     },
                                     onClearFilter: {
                                         homeContainer.setSelectedHomeAgentFilter(nil)
@@ -1576,8 +1623,11 @@ struct MainView: View {
                                 .frame(maxWidth: gridFrameWidth, alignment: .leading)
                                 Spacer(minLength: 0)
                             }
-                            .task(id: "\(scopeKey):\(visibleCards.count)") {
+                            .task(id: "\(scopeKey):\(visibleCards.count):\(settingsViewModel.skillRouterEnabled)") {
                                 await viewModel.loadAgentEffectiveSummary(agentId: agentId)
+                                if settingsViewModel.skillRouterEnabled {
+                                    await viewModel.loadRouterSummary()
+                                }
                             }
                         }
 
@@ -1836,6 +1886,14 @@ struct MainView: View {
     private func openPath(_ path: String) {
         let url = URL(fileURLWithPath: path)
         NSWorkspace.shared.open(url)
+    }
+
+    private func openBackupsFolder() {
+        let backupsURL = URL(fileURLWithPath: NSHomeDirectory())
+            .appendingPathComponent(".skillflow", isDirectory: true)
+            .appendingPathComponent("backups", isDirectory: true)
+        try? FileManager.default.createDirectory(at: backupsURL, withIntermediateDirectories: true)
+        NSWorkspace.shared.open(backupsURL)
     }
 
     private func openExternalURL(_ rawValue: String) {
@@ -2747,7 +2805,6 @@ extension MainView {
         let titles = [
             L10n.string("import.mode.recommended", locale: locale),
             L10n.string("import.mode.local_scan", locale: locale),
-            L10n.string("import.local.button", locale: locale),
         ]
         return titles.reduce(CGFloat(0)) { total, title in
             total

@@ -55,6 +55,27 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
         let incompleteTokenEstimate: Bool
         let skills: [AgentEffectiveSkillItem]
     }
+
+    struct AgentCopyPreview: Equatable, Sendable {
+        let sourceGroupCount: Int
+        let addedGroupCount: Int
+        let keptGroupCount: Int
+        let disabledGroupCount: Int
+    }
+
+    struct RouterTargetSummary: Equatable, Sendable {
+        let target: String
+        let mode: String
+        let routedCount: Int
+        let directCount: Int
+        let usedTokens: Int
+        let directEstimatedTokens: Int
+        let budget: Int
+
+        var savedTokens: Int {
+            max(0, directEstimatedTokens - usedTokens)
+        }
+    }
     private struct ScopedSourceKey: Hashable {
         let scope: ProjectScopeSelection
         let sourceId: String
@@ -144,6 +165,8 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
     var agentEffectiveSummaryByKey: [String: AgentEffectiveSummary] = [:]
     var loadingAgentEffectiveKey: String?
     var isCopyingAgentConfiguration = false
+    var routerSummariesByTarget: [String: RouterTargetSummary] = [:]
+    var isLoadingRouterSummary = false
 
     var externalSkillCandidates: [SourceManagement.ExternalSkillCandidate] {
         sourceManagement.externalCandidates
@@ -1591,6 +1614,66 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
         }
     }
 
+    func agentCopyPreview(
+        fromAgentId: String,
+        toAgentId: String,
+        replaceTarget: Bool
+    ) -> AgentCopyPreview {
+        let sourceEnabledIds = Set(
+            groupCards
+                .filter { card in
+                    card.targets.first(where: { $0.id == fromAgentId })?.isEnabled == true
+                }
+                .map(\.id)
+        )
+        let targetEnabledIds = Set(
+            groupCards
+                .filter { card in
+                    card.targets.first(where: { $0.id == toAgentId })?.isEnabled == true
+                }
+                .map(\.id)
+        )
+        let added = sourceEnabledIds.subtracting(targetEnabledIds).count
+        let overlap = sourceEnabledIds.intersection(targetEnabledIds).count
+        let extraInTarget = targetEnabledIds.subtracting(sourceEnabledIds).count
+        return AgentCopyPreview(
+            sourceGroupCount: sourceEnabledIds.count,
+            addedGroupCount: added,
+            keptGroupCount: replaceTarget ? overlap : targetEnabledIds.count,
+            disabledGroupCount: replaceTarget ? extraInTarget : 0
+        )
+    }
+
+    func loadRouterSummary() async {
+        guard !isLoadingRouterSummary else { return }
+        isLoadingRouterSummary = true
+        defer { isLoadingRouterSummary = false }
+        do {
+            let response = try await bridgeClient.inspectRouter()
+            guard response.ok,
+                  let data = response.data?.value as? [String: Any],
+                  let summaries = data["summaries"] as? [[String: Any]] else {
+                return
+            }
+            var parsed: [String: RouterTargetSummary] = [:]
+            for item in summaries {
+                guard let target = item["target"] as? String else { continue }
+                parsed[target] = RouterTargetSummary(
+                    target: target,
+                    mode: item["mode"] as? String ?? "direct",
+                    routedCount: item["routedCount"] as? Int ?? 0,
+                    directCount: item["directCount"] as? Int ?? 0,
+                    usedTokens: item["usedTokens"] as? Int ?? 0,
+                    directEstimatedTokens: item["directEstimatedTokens"] as? Int ?? 0,
+                    budget: item["budget"] as? Int ?? 1024
+                )
+            }
+            routerSummariesByTarget = parsed
+        } catch {
+            // Leave prior cached summary intact.
+        }
+    }
+
     private func refreshList(showProjectScopeToast: Bool) async {
         stateManager.startRefreshing()
         if showProjectScopeToast {
@@ -1842,8 +1925,14 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
         await importLogic.loadRecommendedImportGroups()
     }
 
-    func loadLocalImportGroups(path: String?) async {
-        await importLogic.loadLocalImportGroups(path: path)
+    func loadLocalImportGroups(path: String?, force: Bool = false) async {
+        await importLogic.loadLocalImportGroups(path: path, force: force)
+    }
+
+    func rescanLocalDiscovery() async {
+        _ = try? await bridgeClient.scanExternalCandidates(refresh: true)
+        _ = try? await sourceManagement.refreshList()
+        await importLogic.loadLocalImportGroups(path: nil, force: true)
     }
 
     func submitImportSearch(_ query: String) async {

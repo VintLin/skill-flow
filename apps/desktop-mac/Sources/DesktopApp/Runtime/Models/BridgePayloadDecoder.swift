@@ -11,13 +11,26 @@ enum BridgePayloadDecoder {
               let coverage = string(item["coverage"]),
               let rootContentHash = string(item["rootContentHash"]),
               let scannerRevision = string(item["scannerRevision"]) else { return nil }
+        let findings = objects(item["findings"]).enumerated().compactMap { index, entry -> SecurityFindingViewData? in
+            guard let file = string(entry["file"]), let kind = string(entry["kind"]) else { return nil }
+            return SecurityFindingViewData(
+                id: "summary:\(rootContentHash.prefix(8)):\(file):\(integer(entry["line"]) ?? 0):\(index)",
+                kind: kind,
+                level: string(entry["level"]) ?? "note",
+                file: file,
+                line: integer(entry["line"]) ?? 0,
+                snippet: string(entry["snippet"]) ?? "",
+                ruleID: string(entry["ruleId"]) ?? "unknown"
+            )
+        }
         return SecurityScanSummaryViewData(
             status: status,
             coverage: coverage,
             warningCount: integer(item["warningCount"]) ?? 0,
             noteCount: integer(item["noteCount"]) ?? 0,
             rootContentHash: rootContentHash,
-            scannerRevision: scannerRevision
+            scannerRevision: scannerRevision,
+            findings: findings
         )
     }
 

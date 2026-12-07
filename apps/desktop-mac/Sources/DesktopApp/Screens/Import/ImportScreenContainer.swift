@@ -85,29 +85,74 @@ final class ImportScreenContainer {
 
     func migrateExternalCandidate(_ candidate: SourceManagement.ExternalSkillCandidate) async {
         await mainViewModel.migrateExternalCandidate(candidate)
+        await mainViewModel.loadLocalImportGroups(path: nil, force: true)
     }
 
     func observeExternalCandidate(_ candidate: SourceManagement.ExternalSkillCandidate) async {
         await mainViewModel.observeExternalCandidate(candidate)
+        await mainViewModel.loadLocalImportGroups(path: nil, force: true)
     }
 
     func ignoreExternalCandidate(_ candidate: SourceManagement.ExternalSkillCandidate) {
         mainViewModel.ignoreExternalCandidate(candidate)
     }
 
+    func rescanLocalDiscovery() async {
+        await mainViewModel.rescanLocalDiscovery()
+    }
+
+    func matchingExternalCandidate(for card: ImportViewModel.Card) -> SourceManagement.ExternalSkillCandidate? {
+        let candidatePaths = localPaths(forCardId: card.id, fallbackLocator: card.locator)
+        return mainViewModel.externalSkillCandidates.first { candidate in
+            candidatePaths.contains(candidate.path)
+                || candidate.displayName.caseInsensitiveCompare(card.title) == .orderedSame
+        }
+    }
+
+    func unmatchedExternalCandidates(for cards: [ImportViewModel.Card]) -> [SourceManagement.ExternalSkillCandidate] {
+        let matchedIds = Set(cards.compactMap { matchingExternalCandidate(for: $0)?.candidateId })
+        return mainViewModel.externalSkillCandidates.filter { !matchedIds.contains($0.candidateId) }
+    }
+
+    private func localPaths(forCardId cardId: String, fallbackLocator: String) -> Set<String> {
+        let item = mainViewModel.importDisplayGroups.first(where: { $0.id == cardId })
+        var paths = Set(item?.localImport?.detectedSkills.map(\.localPath) ?? [])
+        if !fallbackLocator.isEmpty {
+            paths.insert(fallbackLocator)
+        }
+        return paths
+    }
+
+    private func isIgnoredLocalGroup(_ item: ImportGroupItem) -> Bool {
+        guard item.provider == "local" else { return false }
+        let dispositions = DesktopWorkspaceMemoryStore.makeShared().externalCandidateDispositions
+        guard !dispositions.isEmpty else { return false }
+        let paths = Set(item.localImport?.detectedSkills.map(\.localPath) ?? [item.locator])
+        guard !paths.isEmpty else { return false }
+        return paths.allSatisfy { path in
+            dispositions.values.contains { disposition in
+                disposition.disposition == "ignored" && disposition.realPath == path
+            }
+        }
+    }
+
     func snapshot(locale: Locale) -> Snapshot? {
         guard isActive else {
             return nil
         }
+        let isLocalScanMode = mainViewModel.importSubmittedQuery.isEmpty && mainViewModel.importPageMode == .localScan
+        let rawItems = isLocalScanMode
+            ? mainViewModel.importDisplayGroups.filter { !isIgnoredLocalGroup($0) }
+            : mainViewModel.importDisplayGroups
         let viewModel = ImportViewModel(
-            items: mainViewModel.importDisplayGroups,
+            items: rawItems,
             locale: locale,
             targetVisibility: .settingsVisible(mainViewModel.importPageTargetIds),
             submittedQuery: mainViewModel.importSubmittedQuery,
             recommendations: recommendations
         )
         let effectivePhase: ImportLoadPhase =
-            (mainViewModel.importSubmittedQuery.isEmpty && mainViewModel.importPageMode == .localScan)
+            isLocalScanMode
                 ? mainViewModel.localImportScanPhase
                 : mainViewModel.importSearchPhase
         return Snapshot(

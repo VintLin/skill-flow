@@ -135,6 +135,7 @@ export class SecurityScanner {
       noteCount: report.noteCount,
       rootContentHash: report.rootContentHash,
       scannerRevision: report.scannerRevision,
+      ...(report.findings.length > 0 ? { findings: report.findings.slice(0, 8) } : {}),
     };
   }
 

@@ -17,9 +17,36 @@ struct SecurityScanSummaryViewData: Equatable, Sendable {
     let noteCount: Int
     let rootContentHash: String
     let scannerRevision: String
+    let findings: [SecurityFindingViewData]
+
+    init(
+        status: String,
+        coverage: String,
+        warningCount: Int,
+        noteCount: Int,
+        rootContentHash: String,
+        scannerRevision: String,
+        findings: [SecurityFindingViewData] = []
+    ) {
+        self.status = status
+        self.coverage = coverage
+        self.warningCount = warningCount
+        self.noteCount = noteCount
+        self.rootContentHash = rootContentHash
+        self.scannerRevision = scannerRevision
+        self.findings = findings
+    }
 
     var requiresReview: Bool {
         status == "warnings" || status == "partial" || status == "failed" || coverage == "partial" || warningCount > 0
+    }
+}
+
+enum SecurityFindingKindLocalizer {
+    static func localizedLabel(for kind: String, locale: Locale) -> String {
+        let key = "security.scan.kind.\(kind)"
+        let resolved = L10n.string(key, locale: locale)
+        return resolved == key ? kind : resolved
     }
 }
 

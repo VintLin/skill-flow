@@ -749,6 +749,14 @@ final class BridgeClient: @unchecked Sendable {
         try await self.send(command: .projectScopeStatus, payload: ["projectId": AnyCodable(projectId)])
     }
 
+    func inspectRouter(target: String? = nil) async throws -> BridgeResponse {
+        var payload: [String: AnyCodable] = [:]
+        if let target {
+            payload["target"] = AnyCodable(target)
+        }
+        return try await self.send(command: .inspectRouter, payload: payload.isEmpty ? nil : payload)
+    }
+
     func syncProjectScope(projectId: String, mode: String = "apply", includeWorktrees: Bool = false) async throws -> BridgeResponse {
         try await mutationCoordinator.runMutation {
             try await self.send(command: .syncProjectScope, payload: [

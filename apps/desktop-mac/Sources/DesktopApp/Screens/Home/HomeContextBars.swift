@@ -1,19 +1,39 @@
 import AppKit
 import SwiftUI
 
+enum AgentCopyDialogMode: Equatable {
+    case exportFromSelected(agentId: String)
+    case importIntoSelected(agentId: String)
+
+    var anchorAgentId: String {
+        switch self {
+        case .exportFromSelected(let agentId), .importIntoSelected(let agentId):
+            return agentId
+        }
+    }
+}
+
 struct HomeAgentContextBar: View {
     let agentId: String
     let agentLabel: String
+    let groupCount: Int
     let summary: MainViewModel.AgentEffectiveSummary?
+    let routerSummary: MainViewModel.RouterTargetSummary?
     let isLoading: Bool
-    let canCopyConfiguration: Bool
+    let canExportConfiguration: Bool
+    let canImportConfiguration: Bool
     let theme: DesktopThemeMode
     let accent: DesktopAccentColor
     let locale: Locale
-    let onCopyConfiguration: () -> Void
+    let onExportConfiguration: () -> Void
+    let onImportConfiguration: () -> Void
     let onClearFilter: () -> Void
 
     @State private var isSkillsExpanded = false
+
+    private var effectiveGroupCount: Int {
+        summary?.groupCount ?? groupCount
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -27,29 +47,45 @@ struct HomeAgentContextBar: View {
                             .foregroundStyle(AppTheme.textPrimary(for: theme))
                             .lineLimit(1)
 
-                        Text(t("home.agent_bar.scope_badge"))
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(AppTheme.brand(for: accent, in: theme))
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(AppTheme.brand(for: accent, in: theme).opacity(theme == .dark ? 0.22 : 0.12))
-                            .clipShape(Capsule())
+                        if let routerSummary, routerSummary.mode == "router" {
+                            Text(t("home.agent_bar.router_badge", Self.formattedNumber(routerSummary.usedTokens)))
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(AppTheme.statusSuccess(for: theme))
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(AppTheme.statusSuccess(for: theme).opacity(theme == .dark ? 0.22 : 0.14))
+                                .clipShape(Capsule())
+                        }
                     }
 
                     if let summary {
-                        HStack(spacing: 6) {
-                            Text(t("home.agent_bar.counts", summary.groupCount, summary.skillCount))
+                        if summary.groupCount == 0 {
+                            Text(t("home.agent_bar.empty"))
                                 .font(.system(size: 11, weight: .regular))
                                 .foregroundStyle(AppTheme.textMuted(for: theme))
-
-                            if let tokens = summary.estimatedTokenCount, !summary.incompleteTokenEstimate {
-                                Text("·")
+                        } else {
+                            HStack(spacing: 5) {
+                                Text(t("home.agent_bar.counts", summary.groupCount, summary.skillCount))
                                     .font(.system(size: 11, weight: .regular))
                                     .foregroundStyle(AppTheme.textMuted(for: theme))
-                                Text(t("home.agent_bar.tokens", Self.formattedNumber(tokens)))
-                                    .font(.system(size: 11, weight: .medium))
-                                    .monospacedDigit()
-                                    .foregroundStyle(AppTheme.textMuted(for: theme))
+
+                                if let routerSummary, routerSummary.mode == "router", routerSummary.savedTokens > 0 {
+                                    Text("·")
+                                        .font(.system(size: 11))
+                                        .foregroundStyle(AppTheme.textMuted(for: theme))
+                                    Text(t("home.agent_bar.router_saved", Self.formattedNumber(routerSummary.savedTokens)))
+                                        .font(.system(size: 11, weight: .medium))
+                                        .monospacedDigit()
+                                        .foregroundStyle(AppTheme.statusSuccess(for: theme))
+                                } else if let tokens = summary.estimatedTokenCount, !summary.incompleteTokenEstimate {
+                                    Text("·")
+                                        .font(.system(size: 11))
+                                        .foregroundStyle(AppTheme.textMuted(for: theme))
+                                    Text(t("home.agent_bar.tokens", Self.formattedNumber(tokens)))
+                                        .font(.system(size: 11, weight: .medium))
+                                        .monospacedDigit()
+                                        .foregroundStyle(AppTheme.textMuted(for: theme))
+                                }
                             }
                         }
                     } else if isLoading {
@@ -94,8 +130,23 @@ struct HomeAgentContextBar: View {
                     .buttonStyle(.plain)
                 }
 
-                if canCopyConfiguration {
-                    Button(action: onCopyConfiguration) {
+                if effectiveGroupCount == 0 && canImportConfiguration {
+                    Button(action: onImportConfiguration) {
+                        HStack(spacing: 5) {
+                            Image(systemName: "arrow.down.doc")
+                                .font(.system(size: 10, weight: .semibold))
+                            Text(t("home.agent_bar.import_action"))
+                                .font(.system(size: 11, weight: .semibold))
+                        }
+                        .foregroundStyle(AppTheme.pageBackground(for: theme))
+                        .padding(.horizontal, 10)
+                        .frame(height: 28)
+                        .background(AppTheme.brand(for: accent, in: theme))
+                        .clipShape(RoundedRectangle(cornerRadius: 7))
+                    }
+                    .buttonStyle(.plain)
+                } else if effectiveGroupCount > 0 && canExportConfiguration {
+                    Button(action: onExportConfiguration) {
                         HStack(spacing: 5) {
                             Image(systemName: "doc.on.doc")
                                 .font(.system(size: 10, weight: .semibold))
@@ -211,68 +262,102 @@ struct HomeAgentContextBar: View {
 }
 
 struct CopyAgentConfigDialog: View {
-    let sourceAgentId: String
-    let sourceAgentLabel: String
-    let targetAgentIds: [String]
+    let mode: AgentCopyDialogMode
+    let candidateAgentIds: [String]
     let labelForAgent: (String) -> String
+    let previewProvider: (String, String, Bool) -> MainViewModel.AgentCopyPreview
     let isBusy: Bool
     let theme: DesktopThemeMode
     let accent: DesktopAccentColor
     let locale: Locale
     let onCancel: () -> Void
-    let onConfirm: (String, String) -> Void
+    let onConfirm: (String, String, String) -> Void
 
-    @State private var selectedTargetId: String
-    @State private var conflictPolicy: String = "only-fill-empty"
+    @State private var selectedOtherAgentId: String
+    @State private var disableExtraTargetGroups = false
 
     init(
-        sourceAgentId: String,
-        sourceAgentLabel: String,
-        targetAgentIds: [String],
+        mode: AgentCopyDialogMode,
+        candidateAgentIds: [String],
         labelForAgent: @escaping (String) -> String,
+        previewProvider: @escaping (String, String, Bool) -> MainViewModel.AgentCopyPreview,
         isBusy: Bool,
         theme: DesktopThemeMode,
         accent: DesktopAccentColor,
         locale: Locale,
         onCancel: @escaping () -> Void,
-        onConfirm: @escaping (String, String) -> Void
+        onConfirm: @escaping (String, String, String) -> Void
     ) {
-        self.sourceAgentId = sourceAgentId
-        self.sourceAgentLabel = sourceAgentLabel
-        self.targetAgentIds = targetAgentIds
+        self.mode = mode
+        self.candidateAgentIds = candidateAgentIds
         self.labelForAgent = labelForAgent
+        self.previewProvider = previewProvider
         self.isBusy = isBusy
         self.theme = theme
         self.accent = accent
         self.locale = locale
         self.onCancel = onCancel
         self.onConfirm = onConfirm
-        _selectedTargetId = State(initialValue: targetAgentIds.first ?? "")
+        _selectedOtherAgentId = State(initialValue: candidateAgentIds.first ?? "")
+    }
+
+    private var sourceAgentId: String {
+        switch mode {
+        case .exportFromSelected(let agentId):
+            return agentId
+        case .importIntoSelected:
+            return selectedOtherAgentId
+        }
+    }
+
+    private var targetAgentId: String {
+        switch mode {
+        case .exportFromSelected:
+            return selectedOtherAgentId
+        case .importIntoSelected(let agentId):
+            return agentId
+        }
+    }
+
+    private var isExportMode: Bool {
+        if case .exportFromSelected = mode { return true }
+        return false
+    }
+
+    private var preview: MainViewModel.AgentCopyPreview? {
+        guard !sourceAgentId.isEmpty, !targetAgentId.isEmpty, sourceAgentId != targetAgentId else {
+            return nil
+        }
+        return previewProvider(sourceAgentId, targetAgentId, disableExtraTargetGroups)
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             VStack(alignment: .leading, spacing: 4) {
-                Text(t("home.agent_bar.copy_dialog.title"))
+                Text(t(isExportMode ? "home.agent_bar.copy_dialog.title" : "home.agent_bar.copy_dialog.import_title"))
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(AppTheme.textPrimary(for: theme))
-                Text(t("home.agent_bar.copy_dialog.subtitle", sourceAgentLabel))
-                    .font(.system(size: 12, weight: .regular))
-                    .foregroundStyle(AppTheme.textMuted(for: theme))
+                Text(
+                    isExportMode
+                        ? t("home.agent_bar.copy_dialog.subtitle", labelForAgent(mode.anchorAgentId))
+                        : t("home.agent_bar.copy_dialog.import_subtitle", labelForAgent(mode.anchorAgentId))
+                )
+                .font(.system(size: 12, weight: .regular))
+                .foregroundStyle(AppTheme.textMuted(for: theme))
             }
 
             VStack(alignment: .leading, spacing: 6) {
-                Text(t("home.agent_bar.copy_dialog.target_label"))
+                Text(t(isExportMode ? "home.agent_bar.copy_dialog.target_label" : "home.agent_bar.copy_dialog.source_label"))
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(AppTheme.textMuted(for: theme))
 
                 WrappingHStack(horizontalSpacing: 6, verticalSpacing: 6) {
-                    ForEach(targetAgentIds, id: \.self) { targetId in
-                        let isSelected = selectedTargetId == targetId
+                    ForEach(candidateAgentIds, id: \.self) { agentId in
+                        let isSelected = selectedOtherAgentId == agentId
                         Button {
-                            selectedTargetId = targetId
+                            selectedOtherAgentId = agentId
                         } label: {
-                            Text(labelForAgent(targetId))
+                            Text(labelForAgent(agentId))
                                 .font(.system(size: 12, weight: isSelected ? .semibold : .medium))
                                 .foregroundStyle(
                                     isSelected
@@ -302,28 +387,56 @@ struct CopyAgentConfigDialog: View {
                 }
             }
 
-            VStack(alignment: .leading, spacing: 6) {
-                Text(t("home.agent_bar.copy_dialog.policy_label"))
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(AppTheme.textMuted(for: theme))
-
-                Picker("", selection: $conflictPolicy) {
-                    Text(t("home.agent_bar.copy_dialog.policy.merge")).tag("only-fill-empty")
-                    Text(t("home.agent_bar.copy_dialog.policy.replace")).tag("overwrite")
+            if let preview {
+                HStack(spacing: 8) {
+                    Image(systemName: "arrow.right.circle.fill")
+                        .font(.system(size: 13))
+                        .foregroundStyle(AppTheme.brand(for: accent, in: theme))
+                    Text(previewText(for: preview))
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(AppTheme.textPrimary(for: theme))
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-                .labelsHidden()
-                .pickerStyle(.segmented)
-                .environment(\.colorScheme, theme == .dark ? .dark : .light)
-
-                Text(
-                    conflictPolicy == "only-fill-empty"
-                        ? t("home.agent_bar.copy_dialog.policy.merge_hint")
-                        : t("home.agent_bar.copy_dialog.policy.replace_hint")
-                )
-                .font(.system(size: 11, weight: .regular))
-                .foregroundStyle(AppTheme.textMuted(for: theme))
-                .fixedSize(horizontal: false, vertical: true)
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(AppTheme.pageBackground(for: theme))
+                .clipShape(RoundedRectangle(cornerRadius: 8))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 8)
+                        .stroke(AppTheme.cardBorder(for: theme), lineWidth: 0.5)
+                }
             }
+
+            Button {
+                disableExtraTargetGroups.toggle()
+            } label: {
+                HStack(alignment: .top, spacing: 8) {
+                    Image(systemName: disableExtraTargetGroups ? "checkmark.square.fill" : "square")
+                        .font(.system(size: 14, weight: .medium))
+                        .foregroundStyle(
+                            disableExtraTargetGroups
+                                ? AppTheme.brand(for: accent, in: theme)
+                                : AppTheme.textMuted(for: theme)
+                        )
+                        .padding(.top, 1)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(t("home.agent_bar.copy_dialog.replace_checkbox", labelForAgent(targetAgentId)))
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(AppTheme.textPrimary(for: theme))
+                        Text(
+                            disableExtraTargetGroups
+                                ? t("home.agent_bar.copy_dialog.policy.replace_hint")
+                                : t("home.agent_bar.copy_dialog.policy.merge_hint")
+                        )
+                        .font(.system(size: 11, weight: .regular))
+                        .foregroundStyle(AppTheme.textMuted(for: theme))
+                        .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
 
             HStack(spacing: 8) {
                 Spacer(minLength: 0)
@@ -338,7 +451,8 @@ struct CopyAgentConfigDialog: View {
                     .clipShape(RoundedRectangle(cornerRadius: 8))
 
                 Button {
-                    onConfirm(selectedTargetId, conflictPolicy)
+                    let policy = disableExtraTargetGroups ? "replace-target-agent" : "only-fill-empty"
+                    onConfirm(sourceAgentId, targetAgentId, policy)
                 } label: {
                     HStack(spacing: 6) {
                         if isBusy {
@@ -355,8 +469,8 @@ struct CopyAgentConfigDialog: View {
                     .clipShape(RoundedRectangle(cornerRadius: 8))
                 }
                 .buttonStyle(.plain)
-                .disabled(selectedTargetId.isEmpty || isBusy)
-                .opacity(selectedTargetId.isEmpty || isBusy ? 0.55 : 1)
+                .disabled(selectedOtherAgentId.isEmpty || isBusy || (preview?.addedGroupCount == 0 && preview?.disabledGroupCount == 0))
+                .opacity(selectedOtherAgentId.isEmpty || isBusy || (preview?.addedGroupCount == 0 && preview?.disabledGroupCount == 0) ? 0.55 : 1)
             }
         }
         .padding(18)
@@ -366,6 +480,27 @@ struct CopyAgentConfigDialog: View {
             RoundedRectangle(cornerRadius: 10)
                 .stroke(AppTheme.cardBorder(for: theme), lineWidth: 0.5)
         }
+    }
+
+    private func previewText(for preview: MainViewModel.AgentCopyPreview) -> String {
+        let targetName = labelForAgent(targetAgentId)
+        if preview.addedGroupCount == 0 && preview.disabledGroupCount == 0 {
+            return t("home.agent_bar.copy_dialog.preview.already_synced")
+        }
+        if preview.disabledGroupCount > 0 {
+            return t(
+                "home.agent_bar.copy_dialog.preview.replace",
+                targetName,
+                preview.addedGroupCount,
+                preview.disabledGroupCount
+            )
+        }
+        return t(
+            "home.agent_bar.copy_dialog.preview.merge",
+            targetName,
+            preview.addedGroupCount,
+            preview.keptGroupCount
+        )
     }
 
     private func t(_ key: String, _ arguments: CVarArg...) -> String {
@@ -384,7 +519,86 @@ struct HomeProjectContextBar: View {
     let onSync: () -> Void
     let onRefresh: () -> Void
 
+    private var needsAttention: Bool {
+        guard let summary else { return false }
+        return summary.gitStatus == "unavailable"
+            || summary.excludeStatus == "drifted"
+            || (summary.gitKind != "none" && summary.issueCount > 0)
+    }
+
     var body: some View {
+        if needsAttention {
+            attentionBar
+        } else {
+            quietHealthyStrip
+        }
+    }
+
+    private var quietHealthyStrip: some View {
+        HStack(alignment: .center, spacing: 8) {
+            Circle()
+                .fill(statusColor)
+                .frame(width: 7, height: 7)
+
+            Text(projectTitle)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(AppTheme.textPrimary(for: theme))
+                .lineLimit(1)
+
+            Text(statusBadgeTitle)
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(statusColor)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
+                .background(statusColor.opacity(theme == .dark ? 0.20 : 0.12))
+                .clipShape(Capsule())
+                .help(statusDescription)
+
+            if let summary, summary.worktreeCount > 1 {
+                Text(t("project_scope.bar.worktrees", summary.worktreeCount))
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(AppTheme.textMuted(for: theme))
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(AppTheme.pageBackground(for: theme))
+                    .clipShape(Capsule())
+                    .overlay {
+                        Capsule().stroke(AppTheme.cardBorder(for: theme), lineWidth: 0.5)
+                    }
+            }
+
+            if let projectPath {
+                Text(Self.abbreviateHomePath(projectPath))
+                    .font(.system(size: 10, weight: .regular, design: .monospaced))
+                    .foregroundStyle(AppTheme.textMuted(for: theme))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+
+            Spacer(minLength: 8)
+
+            Button(action: onRefresh) {
+                Image(systemName: "arrow.clockwise")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(AppTheme.textMuted(for: theme))
+                    .frame(width: 22, height: 22)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help(t("project_scope.bar.refresh_help"))
+            .accessibilityLabel(t("project_scope.bar.refresh_help"))
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 7)
+        .background(AppTheme.surface(for: theme))
+        .clipShape(RoundedRectangle(cornerRadius: 9))
+        .overlay {
+            RoundedRectangle(cornerRadius: 9)
+                .stroke(AppTheme.cardBorder(for: theme), lineWidth: 0.5)
+        }
+    }
+
+    private var attentionBar: some View {
         HStack(alignment: .center, spacing: 10) {
             Circle()
                 .fill(statusColor)
@@ -404,31 +618,17 @@ struct HomeProjectContextBar: View {
                         .padding(.vertical, 2)
                         .background(statusColor.opacity(theme == .dark ? 0.22 : 0.12))
                         .clipShape(Capsule())
-
-                    if let summary, summary.worktreeCount > 1 {
-                        Text(t("project_scope.bar.worktrees", summary.worktreeCount))
-                            .font(.system(size: 10, weight: .medium))
-                            .foregroundStyle(AppTheme.textMuted(for: theme))
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(AppTheme.pageBackground(for: theme))
-                            .clipShape(Capsule())
-                            .overlay {
-                                Capsule().stroke(AppTheme.cardBorder(for: theme), lineWidth: 0.5)
-                            }
-                    }
                 }
 
                 Text(statusDescription)
                     .font(.system(size: 11, weight: .regular))
                     .foregroundStyle(AppTheme.textMuted(for: theme))
-                    .lineLimit(1)
-                    .truncationMode(.tail)
+                    .lineLimit(2)
             }
 
             Spacer(minLength: 8)
 
-            if needsSyncAction {
+            if summary?.gitStatus != "unavailable" {
                 Button(action: onSync) {
                     HStack(spacing: 5) {
                         if isSyncing {
@@ -459,7 +659,6 @@ struct HomeProjectContextBar: View {
                         RoundedRectangle(cornerRadius: 7)
                             .stroke(AppTheme.cardBorder(for: theme), lineWidth: 0.5)
                     }
-                    .contentShape(RoundedRectangle(cornerRadius: 7))
             }
             .buttonStyle(.plain)
             .help(t("project_scope.bar.refresh_help"))
@@ -471,13 +670,8 @@ struct HomeProjectContextBar: View {
         .clipShape(RoundedRectangle(cornerRadius: 10))
         .overlay {
             RoundedRectangle(cornerRadius: 10)
-                .stroke(AppTheme.cardBorder(for: theme), lineWidth: 0.5)
+                .stroke(statusColor.opacity(0.35), lineWidth: 0.75)
         }
-    }
-
-    private var needsSyncAction: Bool {
-        guard let summary else { return false }
-        return summary.excludeStatus == "drifted" || (summary.gitStatus != "unavailable" && summary.gitKind != "none" && summary.issueCount > 0)
     }
 
     private var statusColor: Color {
@@ -485,7 +679,7 @@ struct HomeProjectContextBar: View {
         if summary.gitStatus == "unavailable" {
             return AppTheme.statusError(for: theme)
         }
-        if needsSyncAction {
+        if needsAttention {
             return AppTheme.statusWarning(for: theme)
         }
         if summary.excludeStatus == "synced" {
@@ -502,7 +696,7 @@ struct HomeProjectContextBar: View {
         if summary.gitKind == "none" || summary.excludeStatus == "not-applicable" {
             return t("project_scope.bar.badge.non_git")
         }
-        if needsSyncAction {
+        if needsAttention {
             return t("project_scope.bar.badge.needs_sync")
         }
         return t("project_scope.bar.badge.isolated")
@@ -518,7 +712,7 @@ struct HomeProjectContextBar: View {
         if summary.gitKind == "none" || summary.excludeStatus == "not-applicable" {
             return t("project_scope.bar.desc.non_git")
         }
-        if needsSyncAction {
+        if needsAttention {
             return t("project_scope.bar.desc.needs_sync")
         }
         return t("project_scope.bar.desc.isolated")
@@ -526,5 +720,14 @@ struct HomeProjectContextBar: View {
 
     private func t(_ key: String, _ arguments: CVarArg...) -> String {
         L10n.string(key, locale: locale, arguments: arguments)
+    }
+
+    private static func abbreviateHomePath(_ path: String) -> String {
+        let home = NSHomeDirectory()
+        if path == home { return "~" }
+        if path.hasPrefix(home + "/") {
+            return "~" + String(path.dropFirst(home.count))
+        }
+        return path
     }
 }

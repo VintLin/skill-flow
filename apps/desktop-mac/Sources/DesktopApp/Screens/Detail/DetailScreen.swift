@@ -330,8 +330,30 @@ struct DetailScreen: View {
             isEditingTags = false
         }
         .task(id: "\(groupId):\(selectedSkill?.id ?? "group")") {
-            guard !showingGroupOverview, let selectedSkill else { return }
-            await container.inspectSkillSecurity(sourceId: groupId, leafId: selectedSkill.id)
+            if showingGroupOverview {
+                let leafIds = detail?.skills.map(\.id) ?? []
+                guard !leafIds.isEmpty else { return }
+                await container.inspectGroupSecurity(sourceId: groupId, leafIds: leafIds)
+            } else if let selectedSkill {
+                await container.inspectSkillSecurity(sourceId: groupId, leafId: selectedSkill.id)
+            }
+        }
+        .confirmationDialog(
+            t("detail.document.unsaved.title"),
+            isPresented: Binding(
+                get: { screenState.isUnsavedLeaveConfirmPresented },
+                set: { if !$0 { container.cancelUnsavedLeave() } }
+            ),
+            titleVisibility: .visible
+        ) {
+            Button(t("detail.document.unsaved.discard"), role: .destructive) {
+                container.confirmDiscardAndLeave()
+            }
+            Button(t("settings.action.cancel"), role: .cancel) {
+                container.cancelUnsavedLeave()
+            }
+        } message: {
+            Text(t("detail.document.unsaved.message"))
         }
     }
 
@@ -378,13 +400,24 @@ struct DetailScreen: View {
                             .font(.system(size: 11, weight: .semibold))
                             .foregroundStyle(AppTheme.statusWarning(for: theme))
                         ForEach(report.findings) { finding in
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("\(finding.file):\(finding.line) · \(finding.kind)")
-                                    .font(.system(size: 11, design: .monospaced))
-                                    .foregroundStyle(AppTheme.statusWarning(for: theme))
+                            VStack(alignment: .leading, spacing: 3) {
+                                HStack(spacing: 6) {
+                                    Text(SecurityFindingKindLocalizer.localizedLabel(for: finding.kind, locale: locale))
+                                        .font(.system(size: 10, weight: .semibold))
+                                        .foregroundStyle(AppTheme.statusWarning(for: theme))
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 2)
+                                        .background(AppTheme.statusWarning(for: theme).opacity(theme == .dark ? 0.20 : 0.14))
+                                        .clipShape(Capsule())
+                                    Text("\(finding.file):\(finding.line)")
+                                        .font(.system(size: 10, design: .monospaced))
+                                        .foregroundStyle(AppTheme.textMuted(for: theme))
+                                        .lineLimit(1)
+                                        .truncationMode(.middle)
+                                }
                                 Text(finding.snippet)
-                                    .font(.system(size: 11))
-                                    .foregroundStyle(AppTheme.textMuted(for: theme))
+                                    .font(.system(size: 11, design: .monospaced))
+                                    .foregroundStyle(AppTheme.textPrimary(for: theme))
                                     .lineLimit(2)
                             }
                         }
@@ -452,6 +485,9 @@ struct DetailScreen: View {
     ) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             detailTagRail(groupId: groupId)
+            if let detail, !detail.skills.isEmpty {
+                detailGroupSecuritySummaryRow(groupId: groupId, detail: detail)
+            }
             detailNoteSection(sourceId: groupId)
             detailAgentRail(
                 groupId: groupId,
@@ -464,6 +500,71 @@ struct DetailScreen: View {
                 detailGroupDocuments(detail, groupId: groupId)
             } else {
                 detailGroupDocumentsLoadingPlaceholder()
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func detailGroupSecuritySummaryRow(groupId: String, detail: DetailViewModel) -> some View {
+        let states = detail.skills.map { (skill: $0, state: container.securityScanState(for: $0.id)) }
+        let isScanning = states.contains {
+            if case .loading = $0.state { return true }
+            return false
+        }
+        let loadedReports = states.compactMap { item -> (DetailViewModel.DetailSkill, SecurityScanReportViewData)? in
+            if case .loaded(let report) = item.state {
+                return (item.skill, report)
+            }
+            return nil
+        }
+        let flaggedSkill = loadedReports.first { $0.1.warningCount > 0 || $0.1.isReviewRequired }?.0
+        let totalWarnings = loadedReports.reduce(0) { $0 + $1.1.warningCount }
+
+        if isScanning || !loadedReports.isEmpty {
+            HStack(spacing: 8) {
+                Image(systemName: totalWarnings > 0 ? "exclamationmark.shield.fill" : "checkmark.shield.fill")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(
+                        isScanning
+                            ? AppTheme.textMuted(for: theme)
+                            : (totalWarnings > 0 ? AppTheme.statusWarning(for: theme) : AppTheme.statusSuccess(for: theme))
+                    )
+                if isScanning && loadedReports.isEmpty {
+                    ProgressView()
+                        .controlSize(.mini)
+                    Text(t("security.scan.group.scanning"))
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(AppTheme.textMuted(for: theme))
+                } else if totalWarnings > 0 {
+                    Text(t("security.scan.group.warnings", totalWarnings))
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(AppTheme.statusWarning(for: theme))
+                } else {
+                    Text(t("security.scan.group.clean"))
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(AppTheme.textMuted(for: theme))
+                }
+                Spacer(minLength: 0)
+                if let flaggedSkill {
+                    Button(t("security.scan.group.inspect_skill")) {
+                        screenState.detailShowsGroupOverviewByGroup[groupId] = false
+                        screenState.detailSkillIdByGroup[groupId] = flaggedSkill.id
+                    }
+                    .buttonStyle(.plain)
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(AppTheme.brand(for: accent, in: theme))
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .background(AppTheme.documentBlock(for: theme))
+            .clipShape(RoundedRectangle(cornerRadius: 8))
+            .overlay {
+                RoundedRectangle(cornerRadius: 8)
+                    .stroke(
+                        totalWarnings > 0 ? AppTheme.statusWarning(for: theme).opacity(0.35) : AppTheme.cardBorder(for: theme),
+                        lineWidth: 0.5
+                    )
             }
         }
     }
@@ -574,7 +675,7 @@ struct DetailScreen: View {
     private func detailNoteSection(sourceId: String, leafId: String? = nil) -> some View {
         let key = leafId.map { "skill:\(sourceId)\u{0}\($0)" } ?? "source:\(sourceId)"
         return VStack(alignment: .leading, spacing: 8) {
-            Text(t("detail.note.title"))
+            Text(t(leafId == nil ? "detail.note.group_title" : "detail.note.skill_title"))
                 .font(.system(size: 10, weight: .semibold))
                 .foregroundStyle(AppTheme.textMuted(for: theme))
                 .textCase(.uppercase)
