@@ -4,6 +4,22 @@ All notable changes to `skill-flow` will be documented in this file.
 
 ## Unreleased
 
+## v1.7.0 - 2026-12-07
+
+### Added
+
+- Added Skill Router context-compression projection mode with unified deterministic token budget estimation (`char-estimate-v1`), supporting Claude Code and Codex with safe fallback to direct projection for unsupported or shared-directory targets, plus CLI `router` commands and Settings controls.
+- Added local zero-network static security scanning (`inspect-skill-security`) with risk badges and high-risk import confirmation across CLI, Bridge, and macOS Desktop Detail/Import surfaces.
+- Added project-scope Git isolation via `.git/info/exclude` / `.gitignore` and Git worktree shared-metadata resolution, along with per-project Claude Code `skillOverrides` (`project-scope-status`, `sync-project-scope`, `set-project-skill-override`).
+- Added check-only upstream update detection (`check-updates`) with added/removed skill diffs, `Changed here` local-edit protection, automatic `~/.skillflow/backups/` archives before destructive updates, and background auto-update preferences.
+- Added inline `SKILL.md` editing for managed local skills (`save-skill-document`), a New Local Skill wizard (`create-local-skill`), and private per-group/per-skill notes stored in `desktop.json`.
+- Added By-Agent management drawer (`agent-effective-view`) with unified token totals, scope-aware enable/disable all, A→B configuration copy (`copy-agent-configuration`, defaulting to Merge with optional Replace), Home Card/List Matrix layout toggle, and multi-select bulk operations (`bulk-source-operation`).
+- Added external unmanaged skill discovery (`scan-external-candidates`) with Home TakeOver banner (migrate to managed source via `migrate-external-skill`, external read-only adoption, observe, or hash-bound ignore), `~/.agents/skills` shared-root inheritance notices, and per-agent built-in Symlink/Copy strategy overrides with `TARGET_DRIFT_CONFLICT` protection.
+
+### Changed
+
+- Optimized apply reconciliation, state writes, and macOS Desktop UI hot paths while hardening updater termination handoff, relaunch retries, and historical bug property suites.
+
 ## v1.6.31 - 2026-12-04
 
 ### Changed
