@@ -211,6 +211,7 @@ final class DetailDocumentStoreTests: XCTestCase {
             """
         )
         let loadStarted = expectation(description: "load started")
+        let loadCancelled = expectation(description: "load cancelled")
         let releaseLoad = LockedFlagBox(false)
         let observedCancellation = LockedFlagBox(false)
         let store = DetailDocumentStore(fileReader: { path in
@@ -219,6 +220,7 @@ final class DetailDocumentStoreTests: XCTestCase {
             while !releaseLoad.read() {
                 if withUnsafeCurrentTask(body: { task in task?.isCancelled ?? false }) {
                     observedCancellation.write(true)
+                    loadCancelled.fulfill()
                     throw CancellationError()
                 }
                 Thread.sleep(forTimeInterval: 0.01)
@@ -237,11 +239,11 @@ final class DetailDocumentStoreTests: XCTestCase {
         let requestTask = Task {
             try await store.document(for: descriptor)
         }
+        defer { releaseLoad.write(true) }
 
-        await fulfillment(of: [loadStarted], timeout: 1.0)
+        await fulfillment(of: [loadStarted], timeout: 2.0)
         requestTask.cancel()
-        try? await Task.sleep(for: .milliseconds(50))
-        releaseLoad.write(true)
+        await fulfillment(of: [loadCancelled], timeout: 2.0)
 
         await XCTAssertThrowsErrorAsync(try await requestTask.value)
         XCTAssertTrue(observedCancellation.read())

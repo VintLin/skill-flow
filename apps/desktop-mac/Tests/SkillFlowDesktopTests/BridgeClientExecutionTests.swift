@@ -117,7 +117,7 @@ final class BridgeClientExecutionTests: XCTestCase {
     }
 
     func testSingleSourceUpdateUsesOneSourceBudget() async throws {
-        let fixture = try SlowBridgeFixture.install(delayMilliseconds: 100)
+        let fixture = try SlowBridgeFixture.install(delayMilliseconds: 5_000)
         self.fixture = fixture
 
         let bridge = await MainActor.run {
@@ -142,7 +142,7 @@ final class BridgeClientExecutionTests: XCTestCase {
         let bridge = await MainActor.run {
             BridgeClient(
                 updateSourceTimeoutMilliseconds: 50,
-                updateCommandMaximumTimeoutMilliseconds: 500
+                updateCommandMaximumTimeoutMilliseconds: 1_500
             )
         }
 
@@ -153,7 +153,7 @@ final class BridgeClientExecutionTests: XCTestCase {
     }
 
     func testSelectedUpdateBudgetDoesNotExceedMaximum() async throws {
-        let fixture = try SlowBridgeFixture.install(delayMilliseconds: 150)
+        let fixture = try SlowBridgeFixture.install(delayMilliseconds: 5_000)
         self.fixture = fixture
 
         let bridge = await MainActor.run {

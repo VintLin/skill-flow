@@ -225,9 +225,19 @@ final class HistoricalBugPropertyTests: XCTestCase {
             }
         )
 
+        func waitUntil(
+            timeoutNanoseconds: UInt64 = 2_000_000_000,
+            condition: () -> Bool
+        ) async {
+            let deadline = DispatchTime.now().uptimeNanoseconds + timeoutNanoseconds
+            while !condition() && DispatchTime.now().uptimeNanoseconds < deadline {
+                try? await Task.sleep(nanoseconds: 10_000_000)
+            }
+        }
+
         // Step 1: Cmd-Q while durable op running -> recovery fails -> .recoveryFailed
         _ = coordinator.requestTermination { terminatedReply = $0 }
-        try? await Task.sleep(nanoseconds: 50_000_000)
+        await waitUntil { coordinator.phase == .recoveryFailed }
         XCTAssertEqual(coordinator.phase, .recoveryFailed)
         XCTAssertEqual(durableRecoveryCalls, 1)
 
@@ -246,7 +256,7 @@ final class HistoricalBugPropertyTests: XCTestCase {
         let beforeCalls = durableRecoveryCalls
         terminatedReply = nil
         _ = coordinator.requestTermination { terminatedReply = $0 }
-        try? await Task.sleep(nanoseconds: 80_000_000)
+        await waitUntil { terminatedReply != nil && coordinator.phase == .idle }
 
         XCTAssertGreaterThan(durableRecoveryCalls, beforeCalls, "Durable recovery MUST run on second Cmd-Q during retry")
         XCTAssertEqual(terminatedReply, true)
