@@ -176,6 +176,7 @@ enum GroupCardDisplayMode: Equatable {
     case menuCompact
     case importSearch
     case importRecommendation
+    case localDiscovery
 
     struct PresentationProfile: Equatable {
         let scale: GroupCardScale
@@ -277,7 +278,25 @@ enum GroupCardDisplayMode: Equatable {
                 reservesMinimumHeight: true,
                 showsLoadingStatPlaceholders: true
             )
+        case .localDiscovery:
+            return PresentationProfile(
+                scale: .home,
+                showsSubtitle: true,
+                showsMetaLine: true,
+                showsSectionTitles: true,
+                supportsCollapsedSkills: false,
+                usesPlainPrimaryActionIcon: false,
+                busyMessageStyle: .downloading,
+                showsHeaderDivider: true,
+                showsSummaryDivider: true,
+                reservesMinimumHeight: true,
+                showsLoadingStatPlaceholders: false
+            )
         }
+    }
+
+    var isLocalDiscovery: Bool {
+        self == .localDiscovery
     }
 
     var scale: GroupCardScale {
@@ -345,6 +364,24 @@ struct SharedGroupCard: View {
         case localFile
     }
 
+    struct LocalDiscoveryFooterConfig: Equatable {
+        struct VersionChoice: Equatable, Identifiable {
+            let id: String
+            let title: String
+        }
+
+        let statusText: String?
+        let isConflict: Bool
+        let versionChoices: [VersionChoice]
+        let selectedChoiceId: String?
+        let showsLinkAction: Bool
+        let showsIgnoreAction: Bool
+
+        var hasContent: Bool {
+            statusText != nil || versionChoices.count > 1 || showsLinkAction || showsIgnoreAction
+        }
+    }
+
     private typealias RowItem = (
         id: String,
         label: String,
@@ -388,6 +425,11 @@ struct SharedGroupCard: View {
     let onSelectGroupTag: ((GroupTagDisplayItem) -> Void)?
     let recommendationBadgeItems: [ImportViewModel.RecommendationBadgeItem]
     let recommendationDescription: String?
+    let headerMetaHelpText: String?
+    let localDiscoveryFooter: LocalDiscoveryFooterConfig?
+    let onSelectLocalChoice: ((String) -> Void)?
+    let onLocalLinkAction: (() -> Void)?
+    let onLocalIgnoreAction: (() -> Void)?
     private let handlerPresenceMask: UInt8
 
     @State private var isActionMenuOpen = false
@@ -441,7 +483,12 @@ struct SharedGroupCard: View {
         onDeleteGroupTag: ((String) -> Void)? = nil,
         onSelectGroupTag: ((GroupTagDisplayItem) -> Void)? = nil,
         recommendationBadgeItems: [ImportViewModel.RecommendationBadgeItem] = [],
-        recommendationDescription: String? = nil
+        recommendationDescription: String? = nil,
+        headerMetaHelpText: String? = nil,
+        localDiscoveryFooter: LocalDiscoveryFooterConfig? = nil,
+        onSelectLocalChoice: ((String) -> Void)? = nil,
+        onLocalLinkAction: (() -> Void)? = nil,
+        onLocalIgnoreAction: (() -> Void)? = nil
     ) {
         self.card = card
         self.theme = theme
@@ -476,6 +523,11 @@ struct SharedGroupCard: View {
         self.onSelectGroupTag = onSelectGroupTag
         self.recommendationBadgeItems = recommendationBadgeItems
         self.recommendationDescription = recommendationDescription
+        self.headerMetaHelpText = headerMetaHelpText
+        self.localDiscoveryFooter = localDiscoveryFooter
+        self.onSelectLocalChoice = onSelectLocalChoice
+        self.onLocalLinkAction = onLocalLinkAction
+        self.onLocalIgnoreAction = onLocalIgnoreAction
         var mask: UInt8 = 0
         if onOpen != nil { mask |= 1 << 0 }
         if onRename != nil { mask |= 1 << 1 }
@@ -537,17 +589,22 @@ struct SharedGroupCard: View {
             ForEach(Self.contentSectionOrder(showsSummary: showsSummary, displayMode: displayMode, skillsCollapsed: skillsCollapsed), id: \.self) { section in
                 switch section {
                 case .agents:
-                    cardRow(
-                        section: .agents,
-                        title: t("common.section.agents"),
-                        selection: card.targetSelection,
-                        items: card.targets.map { ($0.id, $0.label, $0.shortLabel, $0.isEnabled, nil, nil) },
-                        compact: true,
-                        loading: card.targetsLoading,
-                        onToggleAll: onToggleAllTargets,
-                        action: onToggleTarget
-                    )
-                    .padding(.horizontal, -scale.cardInset)
+                    if !displayMode.isLocalDiscovery || !card.targets.isEmpty {
+                        cardRow(
+                            section: .agents,
+                            title: displayMode.isLocalDiscovery
+                                ? t("import.local.discovery.source_agents")
+                                : t("common.section.agents"),
+                            selection: card.targetSelection,
+                            items: card.targets.map { ($0.id, $0.label, $0.shortLabel, $0.isEnabled, nil, nil) },
+                            compact: true,
+                            loading: card.targetsLoading,
+                            isReadOnly: displayMode.isLocalDiscovery,
+                            onToggleAll: onToggleAllTargets,
+                            action: onToggleTarget
+                        )
+                        .padding(.horizontal, -scale.cardInset)
+                    }
                 case .skills:
                     skillsSection
                         .padding(.horizontal, -scale.cardInset)
@@ -559,6 +616,10 @@ struct SharedGroupCard: View {
                         summarySection
                     }
                 }
+            }
+            if displayMode.isLocalDiscovery, let footer = localDiscoveryFooter, footer.hasContent {
+                dashedDivider
+                localDiscoveryFooterSection(footer)
             }
         }
         .onChange(of: skillsCollapsed) { _, collapsed in
@@ -791,12 +852,32 @@ struct SharedGroupCard: View {
     @ViewBuilder
     private var headerStatsRow: some View {
         if let headerMetaLine = card.headerMetaLine, !headerMetaLine.isEmpty {
-            Text(headerMetaLine)
-                .font(.system(size: scale.metaSize, weight: .regular))
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .frame(height: scale.metaSize + 4, alignment: .leading)
-                .foregroundStyle(AppTheme.textMuted(for: theme))
-                .lineLimit(1)
+            if displayMode.isLocalDiscovery, let localPath = card.groupPath ?? card.stats.localPath {
+                Button {
+                    openPath(localPath)
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "folder")
+                            .font(.system(size: 10, weight: .medium))
+                        Text(headerMetaLine)
+                            .font(.system(size: max(10, scale.metaSize - 1), design: .monospaced))
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .frame(height: scale.metaSize + 4, alignment: .leading)
+                    .foregroundStyle(AppTheme.textMuted(for: theme))
+                }
+                .buttonStyle(.plain)
+                .help(headerMetaHelpText ?? localPath)
+            } else {
+                Text(headerMetaLine)
+                    .font(.system(size: scale.metaSize, weight: .regular))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .frame(height: scale.metaSize + 4, alignment: .leading)
+                    .foregroundStyle(AppTheme.textMuted(for: theme))
+                    .lineLimit(1)
+            }
         } else {
             HStack(spacing: 10) {
                 if let downloadCount = card.stats.downloadCount {
@@ -1000,20 +1081,39 @@ struct SharedGroupCard: View {
                     .clipShape(RoundedRectangle(cornerRadius: scale.cornerRadius - 2))
                     .contentShape(Rectangle())
             } else {
-                HStack(spacing: 6) {
-                    actionIcon(actionButtonIcon, size: 11)
-                        .foregroundStyle(filledForeground)
+                let usesStatusBadgeStyle = keepsStatusColorWhenDisabled && isDisabled && !isBusy
+                let pillForeground: Color = usesStatusBadgeStyle
+                    ? (statusColor ?? AppTheme.statusSuccess(for: theme))
+                    : filledForeground
+                let pillBackground: Color = usesStatusBadgeStyle
+                    ? (statusColor ?? AppTheme.statusSuccess(for: theme)).opacity(theme == .dark ? 0.22 : 0.14)
+                    : filledBackground
+
+                HStack(spacing: 5) {
+                    if isBusy {
+                        importActionContent(foreground: pillForeground)
+                    } else if usesStatusBadgeStyle {
+                        actionIcon(actionButtonIcon, size: 11)
+                            .foregroundStyle(pillForeground)
+                    } else if !displayMode.isLocalDiscovery {
+                        actionIcon(actionButtonIcon, size: 11)
+                            .foregroundStyle(pillForeground)
+                    }
 
                     Text(buttonTitle)
-                        .font(.system(size: 10, weight: .bold))
-                        .foregroundStyle(filledForeground)
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(pillForeground)
+                        .lineLimit(1)
                 }
                 .padding(.horizontal, 10)
-                .frame(height: 24)
-                .background(filledBackground)
+                .frame(height: 26)
+                .background(pillBackground)
                 .overlay(
                     Capsule()
-                        .stroke(AppTheme.border(for: theme), lineWidth: isDisabled ? 1 : 0)
+                        .stroke(
+                            AppTheme.border(for: theme),
+                            lineWidth: (isDisabled && !usesStatusBadgeStyle) ? 1 : 0
+                        )
                 )
                 .clipShape(Capsule())
             }
@@ -1178,6 +1278,84 @@ struct SharedGroupCard: View {
         }
     }
 
+    @ViewBuilder
+    private func localDiscoveryFooterSection(_ footer: LocalDiscoveryFooterConfig) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if footer.statusText != nil || footer.versionChoices.count > 1 {
+                VStack(alignment: .leading, spacing: 6) {
+                    if let statusText = footer.statusText, !statusText.isEmpty {
+                        Text(statusText)
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(
+                                footer.isConflict
+                                    ? AppTheme.statusWarning(for: theme)
+                                    : AppTheme.textMuted(for: theme)
+                            )
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+
+                    if footer.versionChoices.count > 1 {
+                        Picker("", selection: Binding(
+                            get: { footer.selectedChoiceId ?? footer.versionChoices.first?.id ?? "local" },
+                            set: { onSelectLocalChoice?($0) }
+                        )) {
+                            ForEach(footer.versionChoices) { choice in
+                                Text(choice.title).tag(choice.id)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+                        .environment(\.colorScheme, theme == .dark ? .dark : .light)
+                    }
+                }
+            }
+
+            if footer.showsLinkAction || footer.showsIgnoreAction {
+                HStack(spacing: 8) {
+                    if footer.showsLinkAction {
+                        Button {
+                            onLocalLinkAction?()
+                        } label: {
+                            Text(t("import.local.discovery.action.link"))
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(AppTheme.textPrimary(for: theme))
+                                .padding(.horizontal, 9)
+                                .frame(height: 24)
+                                .background(AppTheme.documentBlock(for: theme))
+                                .clipShape(RoundedRectangle(cornerRadius: 6))
+                                .overlay {
+                                    RoundedRectangle(cornerRadius: 6)
+                                        .stroke(AppTheme.cardBorder(for: theme), lineWidth: 0.5)
+                                }
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(isBusy)
+                        .help(t("import.local.discovery.link_help"))
+                    }
+
+                    Spacer(minLength: 0)
+
+                    if footer.showsIgnoreAction {
+                        Button {
+                            onLocalIgnoreAction?()
+                        } label: {
+                            Text(t("home.external_takeover.ignore"))
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(AppTheme.textMuted(for: theme))
+                                .padding(.horizontal, 6)
+                                .frame(height: 24)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(isBusy)
+                        .help(t("import.local.discovery.ignore_help"))
+                    }
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
     private func cardRow(
         section: BodySection,
         title: String,
@@ -1185,6 +1363,7 @@ struct SharedGroupCard: View {
         items: [RowItem],
         compact: Bool,
         loading: Bool,
+        isReadOnly: Bool = false,
         onToggleAll: @escaping () -> Void,
         action: @escaping (String, Bool, Bool) -> Void
     ) -> some View {
@@ -1209,6 +1388,7 @@ struct SharedGroupCard: View {
                     items: items,
                     compact: compact,
                     loading: loading,
+                    isReadOnly: isReadOnly,
                     isOverflowing: isOverflowing,
                     onToggleAll: onToggleAll,
                     action: action
@@ -1220,6 +1400,7 @@ struct SharedGroupCard: View {
                     items: items,
                     compact: compact,
                     loading: loading,
+                    isReadOnly: isReadOnly,
                     onToggleAll: onToggleAll,
                     action: action
                 )
@@ -1234,6 +1415,7 @@ struct SharedGroupCard: View {
         items: [RowItem],
         compact: Bool,
         loading: Bool,
+        isReadOnly: Bool = false,
         isOverflowing: Bool,
         onToggleAll: @escaping () -> Void,
         action: @escaping (String, Bool, Bool) -> Void
@@ -1257,6 +1439,7 @@ struct SharedGroupCard: View {
                         items: items,
                         compact: compact,
                         loading: loading,
+                        isReadOnly: isReadOnly,
                         onToggleAll: onToggleAll,
                         action: action
                     )
@@ -1306,29 +1489,65 @@ struct SharedGroupCard: View {
         items: [RowItem],
         compact: Bool,
         loading: Bool,
+        isReadOnly: Bool = false,
         onToggleAll: @escaping () -> Void,
         action: @escaping (String, Bool, Bool) -> Void
     ) -> some View {
         if !loading && items.count > 8 {
             LazyHStack(spacing: scale.rowSpacing) {
-                triStateSwitch(selection, loading: false, action: onToggleAll)
+                if !isReadOnly {
+                    triStateSwitch(selection, loading: false, action: onToggleAll)
+                }
                 ForEach(items, id: \.id) { item in
-                    sectionItemButton(item: item, compact: compact, action: action)
+                    sectionItemView(item: item, compact: compact, isReadOnly: isReadOnly, action: action)
                 }
             }
         } else {
             HStack(spacing: scale.rowSpacing) {
-                triStateSwitch(selection, loading: false, action: onToggleAll)
+                if !isReadOnly {
+                    triStateSwitch(selection, loading: false, action: onToggleAll)
+                }
                 if loading {
                     ForEach(0..<3, id: \.self) { _ in
                         loadingPill
                     }
                 } else {
                     ForEach(items, id: \.id) { item in
-                        sectionItemButton(item: item, compact: compact, action: action)
+                        sectionItemView(item: item, compact: compact, isReadOnly: isReadOnly, action: action)
                     }
                 }
             }
+        }
+    }
+
+    @ViewBuilder
+    private func sectionItemView(
+        item: RowItem,
+        compact: Bool,
+        isReadOnly: Bool,
+        action: @escaping (String, Bool, Bool) -> Void
+    ) -> some View {
+        if isReadOnly {
+            Group {
+                if compact {
+                    targetToggle(
+                        targetId: item.id,
+                        fallbackText: item.shortLabel,
+                        accessibilityLabel: item.label,
+                        isOn: item.isEnabled
+                    )
+                } else {
+                    skillToggle(
+                        item.label,
+                        sourceTitle: item.sourceTitle,
+                        highlightQuery: item.highlightQuery,
+                        isOn: item.isEnabled
+                    )
+                }
+            }
+            .accessibilityLabel(item.label)
+        } else {
+            sectionItemButton(item: item, compact: compact, action: action)
         }
     }
 
@@ -1374,6 +1593,7 @@ struct SharedGroupCard: View {
         items: [RowItem],
         compact: Bool,
         loading: Bool,
+        isReadOnly: Bool = false,
         onToggleAll: @escaping () -> Void,
         action: @escaping (String, Bool, Bool) -> Void
     ) -> some View {
@@ -1389,6 +1609,7 @@ struct SharedGroupCard: View {
                     items: items,
                     compact: compact,
                     loading: loading,
+                    isReadOnly: isReadOnly,
                     onToggleAll: onToggleAll,
                     action: action
                 )
@@ -1400,6 +1621,7 @@ struct SharedGroupCard: View {
                         items: items,
                         compact: compact,
                         loading: loading,
+                        isReadOnly: isReadOnly,
                         onToggleAll: onToggleAll,
                         action: action
                     )
@@ -1419,18 +1641,21 @@ struct SharedGroupCard: View {
         items: [RowItem],
         compact: Bool,
         loading: Bool,
+        isReadOnly: Bool = false,
         onToggleAll: @escaping () -> Void,
         action: @escaping (String, Bool, Bool) -> Void
     ) -> some View {
         WrappingHStack(horizontalSpacing: scale.rowSpacing, verticalSpacing: scale.rowSpacing) {
-            triStateSwitch(selection, loading: loading, action: onToggleAll)
+            if !isReadOnly {
+                triStateSwitch(selection, loading: loading, action: onToggleAll)
+            }
             if loading {
                 ForEach(0..<3, id: \.self) { _ in
                     loadingPill
                 }
             } else {
                 ForEach(items, id: \.id) { item in
-                    sectionItemButton(item: item, compact: compact, action: action)
+                    sectionItemView(item: item, compact: compact, isReadOnly: isReadOnly, action: action)
                         .frame(maxWidth: overflowPopoverWidth - 32, alignment: .leading)
                 }
             }
@@ -1451,6 +1676,7 @@ struct SharedGroupCard: View {
                     items: card.skills.map { ($0.id, $0.label, $0.label, $0.isEnabled, $0.sourceTitle, $0.highlightQuery) },
                     compact: false,
                     loading: card.skillsLoading,
+                    isReadOnly: displayMode.isLocalDiscovery,
                     onToggleAll: onToggleAllSkills,
                     action: { id, enabled, _ in
                         onToggleSkill(id, enabled)
@@ -2190,6 +2416,8 @@ extension SharedGroupCard: Equatable {
             && lhs.canDeleteGroupTags == rhs.canDeleteGroupTags
             && lhs.recommendationBadgeItems == rhs.recommendationBadgeItems
             && lhs.recommendationDescription == rhs.recommendationDescription
+            && lhs.headerMetaHelpText == rhs.headerMetaHelpText
+            && lhs.localDiscoveryFooter == rhs.localDiscoveryFooter
             && lhs.handlerPresenceMask == rhs.handlerPresenceMask
     }
 }

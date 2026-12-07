@@ -778,3 +778,8 @@
 "import.local.discovery.manage_help" = "Copy into Skill Flow's managed store for unified toggling, multi-agent sync, and automatic backups.";
 "import.local.discovery.link_help" = "Keep the original folder untouched and observe/link it in place—ideal for skills under local development.";
 "import.local.discovery.ignore_help" = "Stop reminding about this item unless its files change.";
+"import.local.discovery.source_agents" = "SOURCE AGENTS";
+"settings.row.deployment_strategy.title" = "Skill Deployment Mode";
+"settings.row.deployment_strategy.description" = "Choose how skills are deployed to built-in agents. OpenClaw always uses copy mode automatically.";
+"settings.option.deployment_strategy.symlink" = "Symlink";
+"settings.option.deployment_strategy.copy" = "Copy";

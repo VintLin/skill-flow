@@ -776,3 +776,8 @@
 "import.local.discovery.manage_help" = "复制到 Skill Flow 托管目录，支持统一开关、多 Agent 同步与自动备份。";
 "import.local.discovery.link_help" = "保持原目录不动，仅纳入列表查看与分发，适合本地开发中的 Skill。";
 "import.local.discovery.ignore_help" = "不再提醒此项，除非其目录内容发生变化。";
+"import.local.discovery.source_agents" = "来源 AGENT";
+"settings.row.deployment_strategy.title" = "Skill 部署方式";
+"settings.row.deployment_strategy.description" = "控制 Skill 同步到各内置 Agent 时的落地方式；OpenClaw 仅支持复制模式，已自动保持。";
+"settings.option.deployment_strategy.symlink" = "软链接";
+"settings.option.deployment_strategy.copy" = "复制";

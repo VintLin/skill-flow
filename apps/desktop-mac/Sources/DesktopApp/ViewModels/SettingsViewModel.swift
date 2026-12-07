@@ -254,6 +254,31 @@ final class SettingsViewModel {
         syncSharedSettings()
     }
 
+    var globalDeploymentStrategy: String {
+        get {
+            let mutableBuiltInIds = AgentDisplayCatalog.defaultTargetOrder.filter { isStrategyMutable(for: $0) }
+            guard !mutableBuiltInIds.isEmpty else { return "symlink" }
+            return mutableBuiltInIds.allSatisfy { strategy(for: $0) == "copy" } ? "copy" : "symlink"
+        }
+        set {
+            setGlobalDeploymentStrategy(newValue)
+        }
+    }
+
+    func setGlobalDeploymentStrategy(_ strategy: String) {
+        guard strategy == "symlink" || strategy == "copy" else { return }
+        let mutableBuiltInIds = AgentDisplayCatalog.defaultTargetOrder.filter { isStrategyMutable(for: $0) }
+        for targetId in mutableBuiltInIds {
+            if strategy == "symlink" {
+                state.settings.targetStrategyOverrides.removeValue(forKey: targetId)
+            } else {
+                state.settings.targetStrategyOverrides[targetId] = "copy"
+            }
+        }
+        store.save(state.settings)
+        syncSharedSettings()
+    }
+
     func customAgentDraft(editingId: String? = nil) -> CustomAgentDraft {
         guard let editingId, let customAgent = state.settings.customAgents.first(where: { $0.id == editingId }) else {
             return CustomAgentDraft()

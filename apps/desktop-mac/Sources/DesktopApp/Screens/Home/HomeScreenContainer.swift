@@ -300,6 +300,10 @@ final class HomeScreenContainer {
         await mainViewModel.selectProjectScope(scope)
     }
 
+    func enabledGroupCount(forProjectId projectId: String) -> Int {
+        mainViewModel.enabledGroupCount(forProjectId: projectId)
+    }
+
     func refreshProjectScopes() async {
         await mainViewModel.refreshProjectScopes()
     }

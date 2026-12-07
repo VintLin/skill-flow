@@ -2214,6 +2214,10 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
         projectScopeChangeToken &+= 1
     }
 
+    func enabledGroupCount(forProjectId projectId: String) -> Int {
+        groupConfiguration.enabledGroupCount(for: .project(projectId), sourceIds: sourceIds)
+    }
+
     func selectProjectScope(_ scope: ProjectScopeSelection) async {
         let normalizedScope: ProjectScopeSelection
         switch scope {

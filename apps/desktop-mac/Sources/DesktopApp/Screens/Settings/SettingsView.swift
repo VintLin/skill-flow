@@ -470,6 +470,20 @@ struct SettingsView: View {
                 settingsSection(
                     title: t("settings.section.general"),
                     rows: {
+                        settingsRow(
+                            title: t("settings.row.deployment_strategy.title"),
+                            description: t("settings.row.deployment_strategy.description")
+                        ) {
+                            Picker(t("settings.row.deployment_strategy.title"), selection: $viewModel.globalDeploymentStrategy) {
+                                Text(t("settings.option.deployment_strategy.symlink")).tag("symlink")
+                                Text(t("settings.option.deployment_strategy.copy")).tag("copy")
+                            }
+                            .labelsHidden()
+                            .pickerStyle(.segmented)
+                            .frame(width: controlColumnWidth, alignment: .trailing)
+                            .environment(\.colorScheme, colorScheme)
+                        }
+
                         settingsRow(title: t("settings.row.launch_at_login.title"), description: t("settings.row.launch_at_login.description")) {
                             Toggle("", isOn: $viewModel.autoLaunch)
                                 .labelsHidden()
@@ -830,12 +844,6 @@ struct SettingsView: View {
                     .foregroundStyle(AppTheme.textMuted(for: theme))
                     .lineLimit(1)
                     .truncationMode(.middle)
-                if row.isBuiltIn, row.copyWhy != nil {
-                    Text(t("settings.agent.copy_why.openclaw"))
-                        .font(.system(size: 10, weight: .regular))
-                        .foregroundStyle(AppTheme.textMuted(for: theme))
-                        .lineLimit(2)
-                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .opacity(contentOpacity)
@@ -854,22 +862,6 @@ struct SettingsView: View {
                 }
                 .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(AppTheme.brand(for: currentAccent, in: theme))
-            }
-
-            if row.isBuiltIn {
-                Picker(t("settings.agent.strategy.title"), selection: Binding(
-                    get: { row.strategy },
-                    set: { viewModel.setStrategy(targetId: row.targetId, strategy: $0) }
-                )) {
-                    Text(t("settings.agent.strategy.symlink")).tag("symlink")
-                    Text(t("settings.agent.strategy.copy")).tag("copy")
-                }
-                .labelsHidden()
-                .pickerStyle(.segmented)
-                .frame(width: 112)
-                .disabled(!row.isStrategyMutable)
-                .environment(\.colorScheme, colorScheme)
-                .help(row.copyWhy != nil ? t("settings.agent.copy_why.openclaw") : t("settings.agent.strategy.title"))
             }
 
             Toggle("", isOn: Binding(

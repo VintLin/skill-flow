@@ -216,6 +216,29 @@ final class GroupConfiguration {
         return entry.desired
     }
 
+    func enabledGroupCount(for scope: ProjectScopeSelection, sourceIds: [String]) -> Int {
+        var count = 0
+        for sourceId in sourceIds {
+            let key = Key(sourceId: sourceId, scope: scope)
+            let configuration: Configuration?
+            if let entry = entries[key] {
+                configuration = entry.desired
+            } else if let persisted = persistedConfigurations[key] {
+                configuration = persisted
+            } else if scope == .global, let snapshot = snapshotsBySourceId[sourceId] {
+                configuration = baseline(for: snapshot)
+            } else {
+                configuration = nil
+            }
+            if let configuration,
+               !configuration.enabledTargets.isEmpty,
+               !configuration.selectedLeafIds.isEmpty {
+                count += 1
+            }
+        }
+        return count
+    }
+
     func state(for sourceId: String, scope: ProjectScopeSelection) -> State? {
         guard let entry = entry(for: sourceId, scope: scope) else { return nil }
         return State(

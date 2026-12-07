@@ -424,4 +424,30 @@ final class SettingsViewModelTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: preferencesPath.path))
     }
 
+    @MainActor
+    func testGlobalDeploymentStrategyTogglesMutableBuiltInAgentsAndPreservesOpenClaw() {
+        let defaults = UserDefaults(suiteName: suiteName)!
+        let state = DesktopAppState()
+        let viewModel = SettingsViewModel(state: state, store: DesktopSettingsStore(userDefaults: defaults))
+
+        XCTAssertEqual(viewModel.globalDeploymentStrategy, "symlink")
+        XCTAssertEqual(viewModel.strategy(for: "claude-code"), "symlink")
+        XCTAssertEqual(viewModel.strategy(for: "openclaw"), "copy")
+
+        viewModel.globalDeploymentStrategy = "copy"
+
+        XCTAssertEqual(viewModel.globalDeploymentStrategy, "copy")
+        XCTAssertEqual(viewModel.strategy(for: "claude-code"), "copy")
+        XCTAssertEqual(viewModel.strategy(for: "codex"), "copy")
+        XCTAssertEqual(viewModel.strategy(for: "openclaw"), "copy")
+        XCTAssertNil(state.settings.targetStrategyOverrides["openclaw"])
+
+        viewModel.globalDeploymentStrategy = "symlink"
+
+        XCTAssertEqual(viewModel.globalDeploymentStrategy, "symlink")
+        XCTAssertEqual(viewModel.strategy(for: "claude-code"), "symlink")
+        XCTAssertEqual(viewModel.strategy(for: "codex"), "symlink")
+        XCTAssertEqual(viewModel.strategy(for: "openclaw"), "copy")
+    }
+
 }

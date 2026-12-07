@@ -2336,7 +2336,7 @@ struct MainView: View {
 
     private func homeSidebarProjectSection(groupCards: [GroupCardModel]) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 4) {
+            HStack(spacing: 2) {
                 Text(t("home.sidebar.projects"))
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(AppTheme.textMuted(for: theme))
@@ -2359,6 +2359,7 @@ struct MainView: View {
 
                 homeProjectScopeRefreshButton
             }
+            .padding(.trailing, 2)
 
             homeProjectScopeList(groupCards: groupCards)
         }
@@ -2391,7 +2392,7 @@ struct MainView: View {
                     projectId: item.projectId,
                     projectPath: item.projectPath,
                     pathStatus: item.pathStatus,
-                    count: nil,
+                    count: homeContainer.enabledGroupCount(forProjectId: item.projectId),
                     isSelected: viewModel.selectedProjectScope == .project(item.projectId),
                     action: {
                         Task {
@@ -2471,11 +2472,14 @@ struct MainView: View {
                 Spacer(minLength: 0)
 
                 Text("\(count)")
-                    .font(.system(size: 10, weight: .medium))
+                    .font(.system(size: 11, weight: .regular, design: .monospaced))
                     .foregroundStyle(AppTheme.textMuted(for: theme))
                     .lineLimit(1)
+                    .padding(.trailing, 6)
+                    .frame(minWidth: 24, minHeight: 20, alignment: .trailing)
             }
-            .padding(.horizontal, 10)
+            .padding(.leading, 10)
+            .padding(.trailing, 2)
             .padding(.vertical, 6)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(
@@ -2524,139 +2528,28 @@ struct MainView: View {
         onForget: (() -> Void)? = nil
     ) -> some View {
         let isUnavailable = projectId != nil && pathStatus != nil && pathStatus != "usable"
-        return HStack(alignment: .center, spacing: 6) {
-            Button {
-                guard !isUnavailable else { return }
-                action()
-            } label: {
-                HStack(alignment: .center, spacing: 8) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(title)
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(
-                                isUnavailable
-                                    ? AppTheme.textMuted(for: theme)
-                                    : AppTheme.textPrimary(for: theme)
-                            )
-                            .lineLimit(1)
-                            .truncationMode(.tail)
+        let hasDriftWarning = projectId.flatMap { id -> Bool? in
+            guard !isUnavailable,
+                  let summary = viewModel.projectScopeStatusByProjectId[id] else { return nil }
+            return summary.excludeStatus == "drifted"
+        } ?? false
 
-                        if let projectPath {
-                            Text(projectPath)
-                                .font(.system(size: 10, weight: .regular))
-                                .foregroundStyle(AppTheme.textMuted(for: theme))
-                                .lineLimit(1)
-                                .truncationMode(.middle)
-                        }
-                        if isUnavailable {
-                            Text(t("project_scope.unavailable"))
-                                .font(.system(size: 10, weight: .medium))
-                                .foregroundStyle(AppTheme.textMuted(for: theme))
-                                .lineLimit(1)
-                        }
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-
-                    if let count {
-                        Text("\(count)")
-                            .font(.system(size: 10, weight: .regular))
-                            .foregroundStyle(AppTheme.textMuted(for: theme))
-                            .lineLimit(1)
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .disabled(isUnavailable)
-            .frame(maxWidth: .infinity, alignment: .leading)
-
-            if let projectId,
-               !isUnavailable,
-               let summary = viewModel.projectScopeStatusByProjectId[projectId],
-               summary.excludeStatus == "drifted" {
-                Circle()
-                    .fill(AppTheme.statusWarning(for: theme))
-                    .frame(width: 6, height: 6)
-                    .help(t("project_scope.bar.badge.needs_sync"))
-            }
-
-            if projectId != nil {
-                Menu {
-                    if let onEdit {
-                        Button {
-                            onEdit()
-                        } label: {
-                            Label(t("project_scope.menu.edit"), systemImage: "pencil")
-                        }
-                    }
-                    if let projectPath {
-                        Button {
-                            openPath(projectPath)
-                        } label: {
-                            Label(t("project_scope.menu.reveal"), systemImage: "arrow.up.forward.square")
-                        }
-                        .disabled(isUnavailable)
-                    }
-                    if let onForget {
-                        Divider()
-                        Button(role: .destructive) {
-                            onForget()
-                        } label: {
-                            Label(t("project_scope.forget"), systemImage: "trash")
-                        }
-                    }
-                } label: {
-                    Image(systemName: "ellipsis")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(AppTheme.textMuted(for: theme))
-                        .frame(width: 22, height: 22)
-                        .contentShape(Rectangle())
-                }
-                .menuStyle(.borderlessButton)
-                .menuIndicator(.hidden)
-                .frame(width: 22, height: 22)
-                .help(t("project_scope.menu.more"))
-                .accessibilityLabel(t("project_scope.menu.more"))
-            }
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 8)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .opacity(isUnavailable ? 0.62 : 1.0)
-        .desktopMotionChip(
-            kind: .pill,
+        return HomeProjectScopeRowView(
+            title: title,
+            projectId: projectId,
+            projectPath: projectPath,
+            isUnavailable: isUnavailable,
+            hasDriftWarning: hasDriftWarning,
+            count: count,
+            isSelected: isSelected,
             theme: theme,
             accent: accent,
-            isEnabled: !isUnavailable,
-            isSelected: isSelected && !isUnavailable
+            locale: locale,
+            action: action,
+            onEdit: onEdit,
+            onReveal: projectPath.map { path in { openPath(path) } },
+            onForget: onForget
         )
-        .background(
-            Self.projectScopePillBackground(
-                isSelected: isSelected && !isUnavailable,
-                accent: accent,
-                theme: theme
-            )
-        )
-        .clipShape(RoundedRectangle(cornerRadius: 7))
-        .overlay {
-            RoundedRectangle(cornerRadius: 7)
-                .stroke(
-                    isSelected && !isUnavailable ? AppTheme.brand(for: accent, in: theme).opacity(0.35) : Color.clear,
-                    lineWidth: 0.5
-                )
-        }
-        .contextMenu {
-            if let onEdit {
-                Button(t("project_scope.menu.edit"), action: onEdit)
-            }
-            if let projectPath, !isUnavailable {
-                Button(t("project_scope.menu.reveal")) { openPath(projectPath) }
-            }
-            if projectId != nil, let onForget {
-                Button(t("project_scope.forget"), role: .destructive, action: onForget)
-            }
-        }
     }
 
     private func homeFilterPill(
@@ -2862,7 +2755,7 @@ extension MainView {
     nonisolated static let homeGridHorizontalPadding: CGFloat = 32
     static let homeProjectPillHeight: CGFloat = 28
     static let homeFilterPillHeight: CGFloat = 28
-    static let homeProjectScopeRefreshButtonSize: CGFloat = homeProjectPillHeight
+    static let homeProjectScopeRefreshButtonSize: CGFloat = 24
     static let homeProjectPillCornerRadius: CGFloat = 8
     static let homeFilterPillCornerRadius: CGFloat = 8
     static let homeLeadingFixedButtonsAreCentered = true
@@ -3144,6 +3037,189 @@ private struct MainToastBannerView: View {
     }
 }
 
+private struct HomeProjectScopeRowView: View {
+    let title: String
+    let projectId: String?
+    let projectPath: String?
+    let isUnavailable: Bool
+    let hasDriftWarning: Bool
+    let count: Int?
+    let isSelected: Bool
+    let theme: DesktopThemeMode
+    let accent: DesktopAccentColor
+    let locale: Locale
+    let action: () -> Void
+    let onEdit: (() -> Void)?
+    let onReveal: (() -> Void)?
+    let onForget: (() -> Void)?
+
+    @State private var isHovered = false
+
+    private func t(_ key: String) -> String {
+        L10n.string(key, locale: locale)
+    }
+
+    private var showsHoverMenu: Bool {
+        projectId != nil && (isUnavailable || isHovered)
+    }
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 6) {
+            Button {
+                guard !isUnavailable else { return }
+                action()
+            } label: {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(
+                            isUnavailable
+                                ? AppTheme.textMuted(for: theme)
+                                : AppTheme.textPrimary(for: theme)
+                        )
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+
+                    if let projectPath {
+                        Text(projectPath)
+                            .font(.system(size: 10, weight: .regular))
+                            .foregroundStyle(AppTheme.textMuted(for: theme))
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+                    if isUnavailable {
+                        Text(t("project_scope.unavailable"))
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(AppTheme.textMuted(for: theme))
+                            .lineLimit(1)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(isUnavailable)
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            if hasDriftWarning {
+                Circle()
+                    .fill(AppTheme.statusWarning(for: theme))
+                    .frame(width: 6, height: 6)
+                    .help(t("project_scope.bar.badge.needs_sync"))
+            }
+
+            trailingSlot
+        }
+        .padding(.leading, 10)
+        .padding(.trailing, 2)
+        .padding(.vertical, 8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .opacity(isUnavailable ? 0.62 : 1.0)
+        .desktopMotionChip(
+            kind: .pill,
+            theme: theme,
+            accent: accent,
+            isEnabled: !isUnavailable,
+            isSelected: isSelected && !isUnavailable
+        )
+        .background(
+            MainView.projectScopePillBackground(
+                isSelected: isSelected && !isUnavailable,
+                accent: accent,
+                theme: theme
+            )
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 7))
+        .overlay {
+            RoundedRectangle(cornerRadius: 7)
+                .stroke(
+                    isSelected && !isUnavailable ? AppTheme.brand(for: accent, in: theme).opacity(0.35) : Color.clear,
+                    lineWidth: 0.5
+                )
+        }
+        .onHover { hovering in
+            withAnimation(.easeInOut(duration: 0.12)) {
+                isHovered = hovering
+            }
+        }
+        .contextMenu {
+            if let onEdit {
+                Button(t("project_scope.menu.edit"), action: onEdit)
+            }
+            if let onReveal, !isUnavailable {
+                Button(t("project_scope.menu.reveal"), action: onReveal)
+            }
+            if projectId != nil, let onForget {
+                Button(t("project_scope.forget"), role: .destructive, action: onForget)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var trailingSlot: some View {
+        ZStack(alignment: .trailing) {
+            if let count {
+                Text("\(count)")
+                    .font(.system(size: 11, weight: .regular, design: .monospaced))
+                    .foregroundStyle(AppTheme.textMuted(for: theme))
+                    .lineLimit(1)
+                    .padding(.trailing, 6)
+                    .frame(minWidth: 24, minHeight: 24, alignment: .trailing)
+                    .opacity(showsHoverMenu ? 0 : 1)
+                    .allowsHitTesting(false)
+            }
+
+            if projectId != nil {
+                Menu {
+                    if let onEdit {
+                        Button {
+                            onEdit()
+                        } label: {
+                            Label(t("project_scope.menu.edit"), systemImage: "pencil")
+                        }
+                    }
+                    if let onReveal {
+                        Button {
+                            onReveal()
+                        } label: {
+                            Label(t("project_scope.menu.reveal"), systemImage: "arrow.up.forward.square")
+                        }
+                        .disabled(isUnavailable)
+                    }
+                    if let onForget {
+                        Divider()
+                        Button(role: .destructive) {
+                            onForget()
+                        } label: {
+                            Label(t("project_scope.forget"), systemImage: "trash")
+                        }
+                    }
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(
+                            isHovered
+                                ? AppTheme.textPrimary(for: theme)
+                                : AppTheme.textMuted(for: theme)
+                        )
+                        .frame(width: 24, height: 24)
+                        .contentShape(Rectangle())
+                }
+                .menuStyle(.button)
+                .buttonStyle(.plain)
+                .menuIndicator(.hidden)
+                .tint(AppTheme.textMuted(for: theme))
+                .frame(width: 24, height: 24)
+                .opacity(showsHoverMenu ? 1 : 0)
+                .allowsHitTesting(showsHoverMenu)
+                .help(t("project_scope.menu.more"))
+                .accessibilityLabel(t("project_scope.menu.more"))
+            }
+        }
+        .frame(minWidth: 24, minHeight: 24, alignment: .trailing)
+    }
+}
+
 private struct HomeProjectScopeRefreshButtonView: View {
     let viewModel: MainViewModel
     let theme: DesktopThemeMode
@@ -3171,7 +3247,7 @@ private struct HomeProjectScopeRefreshButtonView: View {
                     Color.clear.frame(width: 12, height: 12)
                 }
             }
-            .foregroundStyle(AppTheme.textPrimary(for: theme))
+            .foregroundStyle(AppTheme.textMuted(for: theme))
             .rotationEffect(.degrees(rotation))
             .frame(width: MainView.homeProjectScopeRefreshButtonSize, height: MainView.homeProjectScopeRefreshButtonSize)
             .contentShape(Rectangle())
@@ -3183,11 +3259,11 @@ private struct HomeProjectScopeRefreshButtonView: View {
         .background(
             isRefreshing
                 ? AppTheme.brand(for: accent, in: theme).opacity(theme == .dark ? 0.24 : 0.18)
-                : AppTheme.scopePillBackground(isSelected: false, for: theme)
+                : Color.clear
         )
-        .clipShape(RoundedRectangle(cornerRadius: MainView.homeProjectPillCornerRadius))
+        .clipShape(RoundedRectangle(cornerRadius: 6))
         .overlay {
-            RoundedRectangle(cornerRadius: MainView.homeProjectPillCornerRadius)
+            RoundedRectangle(cornerRadius: 6)
                 .stroke(
                     isRefreshing ? AppTheme.brand(for: accent, in: theme).opacity(0.35) : Color.clear,
                     lineWidth: 0.5

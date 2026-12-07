@@ -107,6 +107,24 @@ final class GroupCardScaleTests: XCTestCase {
                 showsLoadingStatPlaceholders: true
             )
         )
+        XCTAssertEqual(
+            GroupCardDisplayMode.localDiscovery.presentationProfile,
+            GroupCardDisplayMode.PresentationProfile(
+                scale: .home,
+                showsSubtitle: true,
+                showsMetaLine: true,
+                showsSectionTitles: true,
+                supportsCollapsedSkills: false,
+                usesPlainPrimaryActionIcon: false,
+                busyMessageStyle: .downloading,
+                showsHeaderDivider: true,
+                showsSummaryDivider: true,
+                reservesMinimumHeight: true,
+                showsLoadingStatPlaceholders: false
+            )
+        )
+        XCTAssertTrue(GroupCardDisplayMode.localDiscovery.isLocalDiscovery)
+        XCTAssertFalse(GroupCardDisplayMode.homeComfortable.isLocalDiscovery)
     }
 
     func testGroupCardTagMetricsStayAtCompactTwoThirdsSize() {

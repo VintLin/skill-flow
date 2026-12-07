@@ -343,6 +343,43 @@ final class GroupConfigurationTests: XCTestCase {
         )
     }
 
+    func testEnabledGroupCountReflectsPersistedAndLiveProjectConfigurations() {
+        let facade = RecordingGroupConfigurationCommand()
+        let configuration = GroupConfiguration(commandFacade: facade)
+        configuration.applySnapshots([
+            GroupConfiguration.SourceSnapshot(
+                sourceId: "source-a",
+                ownership: "managed",
+                leafs: [GroupConfiguration.Leaf(id: "leaf-a", linkName: "a")],
+                selectedLeafIds: ["leaf-a"],
+                enabledTargets: ["claude-code"],
+                targetLeafIdsByTarget: ["claude-code": ["leaf-a"]]
+            ),
+            GroupConfiguration.SourceSnapshot(
+                sourceId: "source-b",
+                ownership: "managed",
+                leafs: [GroupConfiguration.Leaf(id: "leaf-b", linkName: "b")],
+                selectedLeafIds: ["leaf-b"],
+                enabledTargets: ["codex"],
+                targetLeafIdsByTarget: ["codex": ["leaf-b"]]
+            ),
+        ])
+        configuration.applyPersistedConfigurations(
+            global: [:],
+            projects: [
+                "proj-1": [
+                    "source-a": GroupConfiguration.Configuration(selectedLeafIds: ["leaf-a"], enabledTargets: ["claude-code"]),
+                    "source-b": GroupConfiguration.Configuration(selectedLeafIds: ["leaf-b"], enabledTargets: []),
+                ],
+                "proj-2": [:],
+            ]
+        )
+
+        XCTAssertEqual(configuration.enabledGroupCount(for: .project("proj-1"), sourceIds: ["source-a", "source-b"]), 1)
+        XCTAssertEqual(configuration.enabledGroupCount(for: .project("proj-2"), sourceIds: ["source-a", "source-b"]), 0)
+        XCTAssertEqual(configuration.enabledGroupCount(for: .global, sourceIds: ["source-a", "source-b"]), 2)
+    }
+
     private func waitUntil(
         timeout: Duration = .seconds(1),
         condition: @escaping @MainActor () async -> Bool
