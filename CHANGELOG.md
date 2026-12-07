@@ -4,6 +4,16 @@ All notable changes to `skill-flow` will be documented in this file.
 
 ## Unreleased
 
+## v1.7.1 - 2026-12-07
+
+### Fixed
+
+- Fixed single-agent enable/disable toggles failing with a false conflict state on installed skill groups (such as groups with only hidden or partial agent bindings) by validating `.setTarget` edits and stale-selection checks against workspace available agents instead of per-source enabled `bindings.targets` keys, and always permitting disabling already-enabled agents.
+- Fixed `SourceManagement` workspace parsing order so `availableTargets` and source `enabledTargets` are merged into `detectedTargets` before snapshots are applied to `GroupConfiguration`.
+- Fixed Import page edits on already-installed groups silently dropping hidden enabled agents during single-target or toggle-all edits, and resolved preview skill identifiers via `importLeafId` in `saveImportConfiguration` so toggling skills or agents no longer enters a false conflict state.
+- Fixed `GroupConfiguration` save response parsing to honor backend-acknowledged `draft.selectedLeafIds` and `draft.enabledTargets` when `summary` uses the nested `WorkflowSummary` shape.
+- Deflaked timing-sensitive macOS desktop CI tests for bridge execution, termination coordination, and detail document store.
+
 ## v1.7.0 - 2026-12-07
 
 ### Added
