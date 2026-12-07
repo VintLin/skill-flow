@@ -1604,7 +1604,7 @@ struct MainView: View {
                     .padding(.horizontal, 16)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
             } else {
-                ScrollView {
+                ScrollView(.vertical, showsIndicators: false) {
                     VStack(spacing: 12) {
                         if let projectId = selectedProjectId {
                             HStack {
@@ -1690,6 +1690,7 @@ struct MainView: View {
                     .padding(.top, 16)
                     .padding(.bottom, 24)
                 }
+                .scrollIndicators(.never)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -2039,6 +2040,7 @@ struct MainView: View {
             .padding(.top, 16)
             .padding(.bottom, 18)
         }
+        .scrollIndicators(.never)
     }
 
     private func homeSidebarColumn(

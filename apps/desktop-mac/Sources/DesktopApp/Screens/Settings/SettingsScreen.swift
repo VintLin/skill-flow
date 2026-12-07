@@ -10,7 +10,7 @@ struct SettingsScreen: View {
     let onEditCustomAgent: (String) -> Void
 
     var body: some View {
-        ScrollView {
+        ScrollView(.vertical, showsIndicators: false) {
             SettingsView(
                 viewModel: viewModel,
                 theme: theme,
@@ -23,6 +23,7 @@ struct SettingsScreen: View {
             .padding(16)
             .frame(maxWidth: .infinity, alignment: .top)
         }
+        .scrollIndicators(.never)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
     }
 }

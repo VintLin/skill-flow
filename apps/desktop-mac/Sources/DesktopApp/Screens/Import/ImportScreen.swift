@@ -50,7 +50,7 @@ struct ImportScreen: View {
                     .padding(16)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
                 } else {
-                    ScrollView {
+                    ScrollView(.vertical, showsIndicators: false) {
                         VStack(alignment: .leading, spacing: 16) {
                             if isLocalScanMode {
                                 localDiscoveryHeaderBar(
@@ -79,6 +79,7 @@ struct ImportScreen: View {
                         }
                         .padding(16)
                     }
+                    .scrollIndicators(.never)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)

@@ -14,7 +14,7 @@ struct UsageScreen: View {
     @State private var customTo = Date()
 
     var body: some View {
-        ScrollView {
+        ScrollView(.vertical, showsIndicators: false) {
             VStack(alignment: .leading, spacing: 14) {
                 content
             }
@@ -23,6 +23,7 @@ struct UsageScreen: View {
             .frame(maxWidth: 1180, alignment: .topLeading)
             .frame(maxWidth: .infinity, alignment: .top)
         }
+        .scrollIndicators(.never)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(AppTheme.pageBackground(for: theme))
         .task {

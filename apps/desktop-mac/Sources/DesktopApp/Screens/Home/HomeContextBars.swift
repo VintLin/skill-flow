@@ -213,6 +213,7 @@ struct HomeAgentContextBar: View {
                         }
                     }
                 }
+                .scrollIndicators(.never)
                 .frame(maxHeight: 116)
             }
         }
