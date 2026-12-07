@@ -802,3 +802,6 @@
 "group_card.badge.error.title" = "同步异常 · %d 项";
 "group_card.badge.error.hint" = "部分目标未能正常同步，打开详情处理。";
 "group_card.badge.inspect_action" = "查看详情";
+"detail.note.placeholder" = "记录仅本机可见的备注…";
+"security.scan.scanning_short" = "扫描中…";
+"security.scan.clean_detail" = "静态检查已完成，未在该 Skill 中发现脚本执行、网络外联或敏感凭证读取等风险模式。";

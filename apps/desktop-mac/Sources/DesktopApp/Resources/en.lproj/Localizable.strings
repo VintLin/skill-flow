@@ -804,3 +804,6 @@
 "group_card.badge.error.title" = "Sync Errors · %d";
 "group_card.badge.error.hint" = "Some targets failed to sync. Open details to resolve.";
 "group_card.badge.inspect_action" = "View Details";
+"detail.note.placeholder" = "Add a private local note…";
+"security.scan.scanning_short" = "Scanning…";
+"security.scan.clean_detail" = "Static scan passed with no script execution, network exfiltration, or credential access patterns detected in this skill.";

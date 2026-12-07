@@ -802,3 +802,6 @@
 "group_card.badge.error.title" = "同期エラー · %d 件";
 "group_card.badge.error.hint" = "一部の同期に失敗しました。詳細から確認してください。";
 "group_card.badge.inspect_action" = "詳細を見る";
+"detail.note.placeholder" = "ローカルメモを入力…";
+"security.scan.scanning_short" = "スキャン中…";
+"security.scan.clean_detail" = "静的スキャンが完了しました。この Skill 内にスクリプト実行・外部通信・認証情報アクセスなどのリスクは検出されませんでした。";
