@@ -386,24 +386,43 @@ struct CopyAgentConfigDialog: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(t(isExportMode ? "home.agent_bar.copy_dialog.title" : "home.agent_bar.copy_dialog.import_title"))
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(AppTheme.textPrimary(for: theme))
+            HStack(alignment: .center, spacing: 8) {
+                AgentTileIconView(
+                    agentId: mode.anchorAgentId,
+                    label: labelForAgent(mode.anchorAgentId),
+                    size: 24,
+                    iconPadding: 4,
+                    cornerRadius: 6,
+                    isSelected: true,
+                    theme: theme,
+                    accent: accent
+                )
                 Text(
                     isExportMode
-                        ? t("home.agent_bar.copy_dialog.subtitle", labelForAgent(mode.anchorAgentId))
-                        : t("home.agent_bar.copy_dialog.import_subtitle", labelForAgent(mode.anchorAgentId))
+                        ? t("home.agent_bar.copy_dialog.title_compact", labelForAgent(mode.anchorAgentId))
+                        : t("home.agent_bar.copy_dialog.import_title_compact", labelForAgent(mode.anchorAgentId))
                 )
-                .font(.system(size: 12, weight: .regular))
-                .foregroundStyle(AppTheme.textMuted(for: theme))
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(AppTheme.textPrimary(for: theme))
+                .lineLimit(1)
+                .truncationMode(.tail)
+                Spacer(minLength: 0)
             }
 
             VStack(alignment: .leading, spacing: 8) {
-                HStack(alignment: .center) {
+                HStack(alignment: .center, spacing: 6) {
                     Text(t(isExportMode ? "home.agent_bar.copy_dialog.target_label" : "home.agent_bar.copy_dialog.source_label"))
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(AppTheme.textMuted(for: theme))
+                    if isExportMode && !orderedSelectedOtherIds.isEmpty {
+                        Text(t("home.agent_bar.copy_dialog.selected_count", orderedSelectedOtherIds.count))
+                            .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                            .foregroundStyle(AppTheme.brand(for: accent, in: theme))
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 1)
+                            .background(AppTheme.brand(for: accent, in: theme).opacity(theme == .dark ? 0.22 : 0.12))
+                            .clipShape(Capsule())
+                    }
                     Spacer(minLength: 0)
                     if isExportMode && candidateAgentIds.count > 1 {
                         Button(t(allTargetsSelected ? "home.agent_bar.copy_dialog.clear_all" : "home.agent_bar.copy_dialog.select_all")) {
@@ -434,95 +453,73 @@ struct CopyAgentConfigDialog: View {
                                 selectedOtherAgentIds = [agentId]
                             }
                         } label: {
-                            AgentTileIconView(
-                                agentId: agentId,
-                                label: label,
-                                size: 36,
-                                iconPadding: 7,
-                                cornerRadius: 9,
-                                isSelected: isSelected,
-                                theme: theme,
-                                accent: accent
-                            )
-                            .overlay(alignment: .topTrailing) {
-                                if isSelected {
-                                    Circle()
-                                        .fill(AppTheme.brand(for: accent, in: theme))
-                                        .frame(width: 12, height: 12)
-                                        .overlay {
-                                            Image(systemName: "checkmark")
-                                                .font(.system(size: 7, weight: .bold))
-                                                .foregroundStyle(AppTheme.pageBackground(for: theme))
-                                        }
-                                        .offset(x: 3, y: -3)
+                            VStack(spacing: 4) {
+                                AgentTileIconView(
+                                    agentId: agentId,
+                                    label: label,
+                                    size: 36,
+                                    iconPadding: 7,
+                                    cornerRadius: 9,
+                                    isSelected: isSelected,
+                                    theme: theme,
+                                    accent: accent
+                                )
+                                .overlay(alignment: .topTrailing) {
+                                    if isSelected {
+                                        Circle()
+                                            .fill(AppTheme.brand(for: accent, in: theme))
+                                            .frame(width: 12, height: 12)
+                                            .overlay {
+                                                Image(systemName: "checkmark")
+                                                    .font(.system(size: 7, weight: .bold))
+                                                    .foregroundStyle(AppTheme.pageBackground(for: theme))
+                                            }
+                                            .offset(x: 3, y: -3)
+                                    }
                                 }
+                                Text(label)
+                                    .font(.system(size: 10, weight: isSelected ? .semibold : .regular))
+                                    .foregroundStyle(
+                                        isSelected
+                                            ? AppTheme.textPrimary(for: theme)
+                                            : AppTheme.textMuted(for: theme)
+                                    )
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
                             }
+                            .frame(width: 56)
+                            .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                         .help(label)
                         .accessibilityLabel(label)
                     }
                 }
-
-                if !orderedSelectedOtherIds.isEmpty {
-                    let selectedNames = orderedSelectedOtherIds.map(labelForAgent).joined(separator: "、")
-                    Text(t("home.agent_bar.copy_dialog.selected_summary", selectedNames))
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(AppTheme.textMuted(for: theme))
-                        .lineLimit(2)
-                }
             }
 
-            if let preview {
-                HStack(spacing: 8) {
-                    Image(systemName: "arrow.right.circle.fill")
-                        .font(.system(size: 13))
-                        .foregroundStyle(AppTheme.brand(for: accent, in: theme))
-                    Text(previewText(for: preview))
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(AppTheme.textPrimary(for: theme))
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                .padding(10)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(AppTheme.pageBackground(for: theme))
-                .clipShape(RoundedRectangle(cornerRadius: 8))
-                .overlay {
-                    RoundedRectangle(cornerRadius: 8)
-                        .stroke(AppTheme.cardBorder(for: theme), lineWidth: 0.5)
-                }
-            }
+            impactPreviewStrip
 
-            Button {
-                disableExtraTargetGroups.toggle()
-            } label: {
-                HStack(alignment: .top, spacing: 8) {
-                    Image(systemName: disableExtraTargetGroups ? "checkmark.square.fill" : "square")
-                        .font(.system(size: 14, weight: .medium))
-                        .foregroundStyle(
-                            disableExtraTargetGroups
-                                ? AppTheme.brand(for: accent, in: theme)
-                                : AppTheme.textMuted(for: theme)
-                        )
-                        .padding(.top, 1)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(replaceCheckboxLabel)
-                            .font(.system(size: 12, weight: .medium))
-                            .foregroundStyle(AppTheme.textPrimary(for: theme))
-                        Text(
-                            disableExtraTargetGroups
-                                ? t("home.agent_bar.copy_dialog.policy.replace_hint")
-                                : t("home.agent_bar.copy_dialog.policy.merge_hint")
-                        )
-                        .font(.system(size: 11, weight: .regular))
-                        .foregroundStyle(AppTheme.textMuted(for: theme))
-                        .fixedSize(horizontal: false, vertical: true)
-                    }
+            HStack(alignment: .center, spacing: 12) {
+                Text(t("home.agent_bar.copy_dialog.mode_label"))
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(AppTheme.textPrimary(for: theme))
+
+                Spacer(minLength: 0)
+
+                Picker("", selection: $disableExtraTargetGroups) {
+                    Text(t("home.agent_bar.copy_dialog.mode.merge")).tag(false)
+                    Text(t("home.agent_bar.copy_dialog.mode.replace")).tag(true)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .contentShape(Rectangle())
+                .labelsHidden()
+                .pickerStyle(.segmented)
+                .frame(width: 172)
+                .environment(\.colorScheme, theme == .dark ? .dark : .light)
+                .help(
+                    disableExtraTargetGroups
+                        ? t("home.agent_bar.copy_dialog.policy.replace_hint")
+                        : t("home.agent_bar.copy_dialog.policy.merge_hint")
+                )
             }
-            .buttonStyle(.plain)
 
             HStack(spacing: 8) {
                 Spacer(minLength: 0)
@@ -568,38 +565,74 @@ struct CopyAgentConfigDialog: View {
         }
     }
 
+    @ViewBuilder
+    private var impactPreviewStrip: some View {
+        HStack(spacing: 14) {
+            if let preview {
+                if preview.addedGroupCount == 0 && preview.disabledGroupCount == 0 {
+                    HStack(spacing: 6) {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.system(size: 12))
+                            .foregroundStyle(AppTheme.statusSuccess(for: theme))
+                        Text(t("home.agent_bar.copy_dialog.already_synced_short"))
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(AppTheme.textMuted(for: theme))
+                    }
+                } else {
+                    if preview.addedGroupCount > 0 {
+                        previewMetric(
+                            value: "+\(preview.addedGroupCount)",
+                            label: t("home.agent_bar.copy_dialog.metric.add"),
+                            color: AppTheme.brand(for: accent, in: theme)
+                        )
+                    }
+                    if preview.disabledGroupCount > 0 {
+                        previewMetric(
+                            value: "-\(preview.disabledGroupCount)",
+                            label: t("home.agent_bar.copy_dialog.metric.disable"),
+                            color: AppTheme.statusWarning(for: theme)
+                        )
+                    } else if preview.keptGroupCount > 0 {
+                        previewMetric(
+                            value: "\(preview.keptGroupCount)",
+                            label: t("home.agent_bar.copy_dialog.metric.keep"),
+                            color: AppTheme.textMuted(for: theme)
+                        )
+                    }
+                }
+            } else {
+                Text(t("home.agent_bar.copy_dialog.pick_hint"))
+                    .font(.system(size: 11, weight: .regular))
+                    .foregroundStyle(AppTheme.textMuted(for: theme))
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 10)
+        .frame(height: 36)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(AppTheme.pageBackground(for: theme))
+        .clipShape(RoundedRectangle(cornerRadius: 8))
+        .overlay {
+            RoundedRectangle(cornerRadius: 8)
+                .stroke(AppTheme.cardBorder(for: theme), lineWidth: 0.5)
+        }
+    }
+
+    private func previewMetric(value: String, label: String, color: Color) -> some View {
+        HStack(spacing: 4) {
+            Text(value)
+                .font(.system(size: 12, weight: .bold, design: .monospaced))
+                .foregroundStyle(color)
+            Text(label)
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(AppTheme.textMuted(for: theme))
+        }
+    }
+
     private var isConfirmDisabled: Bool {
         orderedSelectedOtherIds.isEmpty
             || isBusy
             || (preview?.addedGroupCount == 0 && preview?.disabledGroupCount == 0)
-    }
-
-    private var replaceCheckboxLabel: String {
-        if targetAgentIds.count == 1, let targetId = targetAgentIds.first {
-            return t("home.agent_bar.copy_dialog.replace_checkbox", labelForAgent(targetId))
-        }
-        return t("home.agent_bar.copy_dialog.replace_checkbox_multi")
-    }
-
-    private func previewText(for preview: MainViewModel.AgentCopyPreview) -> String {
-        let targetNames = targetAgentIds.map(labelForAgent).joined(separator: "、")
-        if preview.addedGroupCount == 0 && preview.disabledGroupCount == 0 {
-            return t("home.agent_bar.copy_dialog.preview.already_synced")
-        }
-        if preview.disabledGroupCount > 0 {
-            return t(
-                "home.agent_bar.copy_dialog.preview.replace",
-                targetNames,
-                preview.addedGroupCount,
-                preview.disabledGroupCount
-            )
-        }
-        return t(
-            "home.agent_bar.copy_dialog.preview.merge",
-            targetNames,
-            preview.addedGroupCount,
-            preview.keptGroupCount
-        )
     }
 
     private func t(_ key: String, _ arguments: CVarArg...) -> String {

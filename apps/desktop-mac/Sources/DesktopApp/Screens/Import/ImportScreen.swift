@@ -106,87 +106,64 @@ struct ImportScreen: View {
         let actionableCards = cards.filter {
             !$0.isInstalledLocally && !$0.requiresLocalVariantSelection && $0.securityScan?.requiresReview != true
         }
-        return HStack {
-            Spacer(minLength: 0)
-            HStack(alignment: .center, spacing: 10) {
-                VStack(alignment: .leading, spacing: 3) {
-                    HStack(spacing: 6) {
-                        Text(t("import.local.discovery.title"))
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(AppTheme.textPrimary(for: theme))
-                        if !cards.isEmpty {
-                            Text("\(cards.count)")
-                                .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                                .foregroundStyle(AppTheme.brand(for: accent, in: theme))
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 1)
-                                .background(AppTheme.brand(for: accent, in: theme).opacity(theme == .dark ? 0.22 : 0.12))
-                                .clipShape(Capsule())
+        let isCompactHeader = gridFrameWidth < 460
+        let titleBlock = VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 6) {
+                Text(t("import.local.discovery.title"))
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(AppTheme.textPrimary(for: theme))
+                    .lineLimit(1)
+                if !cards.isEmpty {
+                    Text("\(cards.count)")
+                        .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(AppTheme.brand(for: accent, in: theme))
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 1)
+                        .background(AppTheme.brand(for: accent, in: theme).opacity(theme == .dark ? 0.22 : 0.12))
+                        .clipShape(Capsule())
+                }
+            }
+            Text(t("import.local.discovery.subtitle"))
+                .font(.system(size: 11, weight: .regular))
+                .foregroundStyle(AppTheme.textMuted(for: theme))
+                .lineLimit(1)
+                .truncationMode(.tail)
+        }
+        let actionsBlock = HStack(spacing: 8) {
+            if actionableCards.count > 1 {
+                Button {
+                    Task {
+                        for card in actionableCards {
+                            await container.handleImportAction(for: card)
                         }
                     }
-                    Text(t("import.local.discovery.subtitle"))
-                        .font(.system(size: 11, weight: .regular))
-                        .foregroundStyle(AppTheme.textMuted(for: theme))
-                }
-
-                Spacer(minLength: 8)
-
-                if actionableCards.count > 1 {
-                    Button {
-                        Task {
-                            for card in actionableCards {
-                                await container.handleImportAction(for: card)
-                            }
-                        }
-                    } label: {
-                        Text(t("import.local.discovery.manage_all", actionableCards.count))
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(AppTheme.pageBackground(for: theme))
-                            .padding(.horizontal, 10)
-                            .frame(height: 28)
-                            .background(AppTheme.brand(for: accent, in: theme))
-                            .clipShape(RoundedRectangle(cornerRadius: 7))
-                    }
-                    .buttonStyle(.plain)
-                    .help(t("import.local.discovery.manage_help"))
-                }
-
-                if let onChooseLocalDirectory {
-                    Button(action: onChooseLocalDirectory) {
-                        HStack(spacing: 6) {
-                            actionIcon(.importLocal, size: 12)
-                                .foregroundStyle(AppTheme.textPrimary(for: theme))
-                            Text(t("import.local.choose_folder"))
-                                .font(.system(size: 11, weight: .semibold))
-                                .foregroundStyle(AppTheme.textPrimary(for: theme))
-                        }
+                } label: {
+                    Text(t("import.local.discovery.manage_all", actionableCards.count))
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(AppTheme.pageBackground(for: theme))
+                        .lineLimit(1)
                         .padding(.horizontal, 10)
                         .frame(height: 28)
-                        .background(AppTheme.toolbarButtonBackground(for: theme))
+                        .background(AppTheme.brand(for: accent, in: theme))
                         .clipShape(RoundedRectangle(cornerRadius: 7))
-                        .overlay {
-                            RoundedRectangle(cornerRadius: 7)
-                                .stroke(AppTheme.cardBorder(for: theme), lineWidth: 0.5)
-                        }
-                    }
-                    .buttonStyle(.plain)
-                    .help(t("import.local.button.help"))
                 }
+                .buttonStyle(.plain)
+                .fixedSize(horizontal: true, vertical: false)
+                .help(t("import.local.discovery.manage_help"))
+            }
 
-                Button {
-                    Task { await container.rescanLocalDiscovery() }
-                } label: {
-                    Group {
-                        if isScanning {
-                            ProgressView()
-                                .controlSize(.mini)
-                        } else {
-                            Image(systemName: "arrow.clockwise")
-                                .font(.system(size: 11, weight: .semibold))
-                                .foregroundStyle(AppTheme.textMuted(for: theme))
-                        }
+            if let onChooseLocalDirectory {
+                Button(action: onChooseLocalDirectory) {
+                    HStack(spacing: 5) {
+                        actionIcon(.importLocal, size: 12)
+                            .foregroundStyle(AppTheme.textPrimary(for: theme))
+                        Text(t("import.local.choose_folder"))
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(AppTheme.textPrimary(for: theme))
+                            .lineLimit(1)
                     }
-                    .frame(width: 28, height: 28)
+                    .padding(.horizontal, 10)
+                    .frame(height: 28)
                     .background(AppTheme.toolbarButtonBackground(for: theme))
                     .clipShape(RoundedRectangle(cornerRadius: 7))
                     .overlay {
@@ -195,8 +172,51 @@ struct ImportScreen: View {
                     }
                 }
                 .buttonStyle(.plain)
-                .disabled(isScanning)
-                .help(t("import.local.rescan_help"))
+                .fixedSize(horizontal: true, vertical: false)
+                .help(t("import.local.button.help"))
+            }
+
+            Button {
+                Task { await container.rescanLocalDiscovery() }
+            } label: {
+                Group {
+                    if isScanning {
+                        ProgressView()
+                            .controlSize(.mini)
+                    } else {
+                        Image(systemName: "arrow.clockwise")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(AppTheme.textMuted(for: theme))
+                    }
+                }
+                .frame(width: 28, height: 28)
+                .background(AppTheme.toolbarButtonBackground(for: theme))
+                .clipShape(RoundedRectangle(cornerRadius: 7))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 7)
+                        .stroke(AppTheme.cardBorder(for: theme), lineWidth: 0.5)
+                }
+            }
+            .buttonStyle(.plain)
+            .disabled(isScanning)
+            .help(t("import.local.rescan_help"))
+        }
+
+        return HStack {
+            Spacer(minLength: 0)
+            Group {
+                if isCompactHeader {
+                    VStack(alignment: .leading, spacing: 8) {
+                        titleBlock
+                        actionsBlock
+                    }
+                } else {
+                    HStack(alignment: .center, spacing: 10) {
+                        titleBlock
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        actionsBlock
+                    }
+                }
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 10)

@@ -2911,7 +2911,7 @@ extension MainView {
         let sidebarWidth = isSidebarVisible
             ? (width <= 760 ? homeSidebarNarrowWidth : homeSidebarRegularWidth)
             : 0
-        return max(304, width - sidebarWidth - homeGridHorizontalPadding)
+        return max(0, width - sidebarWidth - homeGridHorizontalPadding)
     }
 
     nonisolated static func homeGridColumnCount(
@@ -2930,13 +2930,18 @@ extension MainView {
         forWindowWidth width: CGFloat,
         isSidebarVisible: Bool
     ) -> CGFloat {
+        let availableWidth = homeGridAvailableWidth(
+            forWindowWidth: width,
+            isSidebarVisible: isSidebarVisible
+        )
         let columnCount = homeGridColumnCount(
             forWindowWidth: width,
             isSidebarVisible: isSidebarVisible
         )
         let columns = CGFloat(columnCount)
         let spacing = CGFloat(max(columnCount - 1, 0)) * 14
-        return 304 * columns + spacing
+        let gridWidth = 304 * columns + spacing
+        return availableWidth > 0 ? min(availableWidth, gridWidth) : gridWidth
     }
 
 }
@@ -3350,16 +3355,9 @@ private struct LayoutMetrics {
     }
 
     var gridColumnCount: Int {
-        if width > 1120 {
-            return 4
-        }
-        if width > 860 {
-            return 3
-        }
-        if width > 620 {
-            return 2
-        }
-        return 1
+        let availableWidth = max(0, width - 32)
+        let columns = Int((availableWidth + 14) / (304 + 14))
+        return min(4, max(1, columns))
     }
 
     var detailStacks: Bool {
@@ -3371,10 +3369,11 @@ private struct LayoutMetrics {
     }
 
     var gridFrameWidth: CGFloat {
+        let availableWidth = max(0, width - 32)
         let columns = CGFloat(gridColumnCount)
         let spacing = CGFloat(max(gridColumnCount - 1, 0)) * 14
-        let available = max(304, width - 32 - spacing)
-        return min(1260, max(304 * columns + spacing, available))
+        let gridWidth = 304 * columns + spacing
+        return availableWidth > 0 ? min(availableWidth, gridWidth) : gridWidth
     }
 
     var homeSidebarWidth: CGFloat {
