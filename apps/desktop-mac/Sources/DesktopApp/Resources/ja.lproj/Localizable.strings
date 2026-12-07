@@ -616,7 +616,6 @@
 "detail.skill.created" = "ローカル Skill を作成しました";
 "detail.skill.create_failed" = "Skill の作成に失敗しました：%@";
 "detail.note.title" = "プライベートメモ";
-"detail.note.private" = "このデスクトップワークスペースに保存";
 "detail.note.save" = "メモを保存";
 "settings.section.skill_source_updates" = "グループ自動更新";
 "settings.row.skill_updates.mode.title" = "更新方式";

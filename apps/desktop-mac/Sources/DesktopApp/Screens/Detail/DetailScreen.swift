@@ -591,7 +591,6 @@ struct DetailScreen: View {
         return DetailResizableNoteSection(
             noteKey: key,
             title: t(leafId == nil ? "detail.note.group_title" : "detail.note.skill_title"),
-            privateHint: t("detail.note.private"),
             placeholder: t("detail.note.placeholder"),
             saveTitle: t("detail.note.save"),
             savedTitle: t("configuration.status.saved"),
@@ -893,12 +892,24 @@ struct DetailScreen: View {
             skillId: skill.id
         )
 
+        let skillNote = container.privateNote(sourceId: groupId, leafId: skill.id)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+
         return HStack(spacing: 10) {
             VStack(alignment: .leading, spacing: 4) {
-                Text(skill.title)
-                    .font(.system(size: detailSidebarTitleSize, weight: isSelected ? .semibold : .regular))
-                    .foregroundStyle(isSelected ? AppTheme.brand(for: accent, in: theme) : AppTheme.textPrimary(for: theme))
-                    .lineLimit(1)
+                HStack(spacing: 5) {
+                    Text(skill.title)
+                        .font(.system(size: detailSidebarTitleSize, weight: isSelected ? .semibold : .regular))
+                        .foregroundStyle(isSelected ? AppTheme.brand(for: accent, in: theme) : AppTheme.textPrimary(for: theme))
+                        .lineLimit(1)
+
+                    if !skillNote.isEmpty {
+                        Image(systemName: "note.text")
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(AppTheme.textMuted(for: theme).opacity(0.85))
+                            .help(skillNote)
+                    }
+                }
 
                 detailInfoRow(version: skill.version, documentContent: skill.documentContent, fontSize: detailSidebarMetaSize)
             }
@@ -1961,7 +1972,6 @@ enum DetailLoadingLayout {
 private struct DetailResizableNoteSection: View {
     let noteKey: String
     let title: String
-    let privateHint: String
     let placeholder: String
     let saveTitle: String
     let savedTitle: String
@@ -1991,14 +2001,6 @@ private struct DetailResizableNoteSection: View {
                     .font(.system(size: 10, weight: .semibold))
                     .foregroundStyle(AppTheme.textMuted(for: theme))
                     .textCase(.uppercase)
-
-                Text("·")
-                    .font(.system(size: 10, weight: .regular))
-                    .foregroundStyle(AppTheme.textMuted(for: theme).opacity(0.6))
-
-                Text(privateHint)
-                    .font(.system(size: 10, weight: .regular))
-                    .foregroundStyle(AppTheme.textMuted(for: theme).opacity(0.75))
 
                 Spacer(minLength: 8)
 

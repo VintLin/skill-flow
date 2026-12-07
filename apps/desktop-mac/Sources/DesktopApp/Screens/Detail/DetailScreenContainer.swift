@@ -47,6 +47,7 @@ final class DetailScreenContainer {
     private let retryConfigurationAction: (String) -> Void
     private let securityScanProvider: (String, String, Bool) async -> SecurityScanViewState
     private let saveSkillDocumentAction: (String, String, String, String, String) async throws -> BridgeResponse
+    private let onPrivateNoteChanged: () -> Void
     private let workspaceMemoryStore = DesktopWorkspaceMemoryStore.makeShared()
     private var cachedDetailSourceId: String?
     private var cachedDetailRevision: String?
@@ -86,6 +87,7 @@ final class DetailScreenContainer {
         retryConfiguration: @escaping (String) -> Void = { _ in },
         securityScanProvider: @escaping (String, String, Bool) async -> SecurityScanViewState = { _, _, _ in .unavailable },
         saveSkillDocument: @escaping (String, String, String, String, String) async throws -> BridgeResponse = { _, _, _, _, _ in throw BridgeClientError.invalidResponse },
+        onPrivateNoteChanged: @escaping () -> Void = {},
         onRenameGroup: ((String, String, String) -> Void)? = nil
     ) {
         self.state = state
@@ -105,6 +107,7 @@ final class DetailScreenContainer {
         self.retryConfigurationAction = retryConfiguration
         self.securityScanProvider = securityScanProvider
         self.saveSkillDocumentAction = saveSkillDocument
+        self.onPrivateNoteChanged = onPrivateNoteChanged
         self.onRenameGroup = onRenameGroup
     }
 
@@ -125,6 +128,7 @@ final class DetailScreenContainer {
         retryConfiguration: @escaping (String) -> Void = { _ in },
         securityScanProvider: @escaping (String, String, Bool) async -> SecurityScanViewState = { _, _, _ in .unavailable },
         saveSkillDocument: @escaping (String, String, String, String, String) async throws -> BridgeResponse = { _, _, _, _, _ in throw BridgeClientError.invalidResponse },
+        onPrivateNoteChanged: @escaping () -> Void = {},
         onRenameGroup: ((String, String, String) -> Void)? = nil
     ) {
         self.init(
@@ -145,6 +149,7 @@ final class DetailScreenContainer {
             retryConfiguration: retryConfiguration,
             securityScanProvider: securityScanProvider,
             saveSkillDocument: saveSkillDocument,
+            onPrivateNoteChanged: onPrivateNoteChanged,
             onRenameGroup: onRenameGroup
         )
     }
@@ -221,6 +226,7 @@ final class DetailScreenContainer {
         let saved = workspaceMemoryStore.savePrivateNote(text, for: key)
         if saved {
             screenState.privateNoteRevision &+= 1
+            onPrivateNoteChanged()
         } else {
             toastPresenter(.error, L10n.string("toast.save.failed", locale: .current, arguments: [""]))
         }

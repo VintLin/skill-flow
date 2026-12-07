@@ -787,6 +787,29 @@ final class DetailScreenContainerTests: XCTestCase {
         XCTAssertEqual(setTargetCall?.enabled, true)
         XCTAssertEqual(setTargetCall?.sourceId, "alpha")
     }
+
+    func testSavePrivateNoteIncrementsRevisionAndNotifiesChangeCallback() {
+        let state = DesktopAppState()
+        var changeCount = 0
+        let container = DetailScreenContainer(
+            state: state,
+            detailSnapshot: { _ in nil },
+            onPrivateNoteChanged: {
+                changeCount += 1
+            }
+        )
+        let sourceId = "test-private-note-\(UUID().uuidString)"
+        let initialRevision = container.screenState.privateNoteRevision
+
+        XCTAssertTrue(container.savePrivateNote("Used for daily writing", sourceId: sourceId))
+        XCTAssertEqual(container.privateNote(sourceId: sourceId), "Used for daily writing")
+        XCTAssertGreaterThan(container.screenState.privateNoteRevision, initialRevision)
+        XCTAssertEqual(changeCount, 1)
+
+        XCTAssertTrue(container.savePrivateNote("", sourceId: sourceId))
+        XCTAssertEqual(container.privateNote(sourceId: sourceId), "")
+        XCTAssertEqual(changeCount, 2)
+    }
 }
 
 private extension DetailViewModel.Snapshot {

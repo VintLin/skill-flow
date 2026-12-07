@@ -405,7 +405,8 @@ struct SharedGroupCard: View {
         shortLabel: String,
         isEnabled: Bool,
         sourceTitle: String?,
-        highlightQuery: String?
+        highlightQuery: String?,
+        privateNote: String?
     )
 
     @Environment(\.locale) private var locale
@@ -621,7 +622,7 @@ struct SharedGroupCard: View {
                                 ? t("import.local.discovery.source_agents")
                                 : t("common.section.agents"),
                             selection: card.targetSelection,
-                            items: card.targets.map { ($0.id, $0.label, $0.shortLabel, $0.isEnabled, nil, nil) },
+                            items: card.targets.map { ($0.id, $0.label, $0.shortLabel, $0.isEnabled, nil, nil, nil) },
                             compact: true,
                             loading: card.targetsLoading,
                             isReadOnly: displayMode.isLocalDiscovery,
@@ -1237,8 +1238,16 @@ struct SharedGroupCard: View {
         )
     }
 
+    private var groupNoteText: String? {
+        guard displayMode == .homeComfortable || displayMode == .homeCompact else {
+            return nil
+        }
+        let trimmed = card.privateNote?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
     private var showsSummary: Bool {
-        summaryKind != nil
+        summaryKind != nil || groupNoteText != nil
     }
 
     private var hasRecommendationSummary: Bool {
@@ -1247,7 +1256,7 @@ struct SharedGroupCard: View {
     }
 
     private var summarySection: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 8) {
             switch summaryKind {
             case .editableTags:
                 EditableGroupTagSection(
@@ -1281,8 +1290,38 @@ struct SharedGroupCard: View {
             case .none:
                 EmptyView()
             }
+
+            if let note = groupNoteText {
+                groupNotePreview(note)
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func groupNotePreview(_ note: String) -> some View {
+        let condensed = note.replacingOccurrences(
+            of: #"\s*\n+\s*"#,
+            with: " · ",
+            options: .regularExpression
+        )
+        return HStack(alignment: .top, spacing: 6) {
+            Image(systemName: "note.text")
+                .font(.system(size: 10, weight: .medium))
+                .foregroundStyle(AppTheme.textMuted(for: theme).opacity(0.8))
+                .padding(.top, 2)
+            Text(condensed)
+                .font(.system(size: max(11, scale.metaSize - 0.5), weight: .regular))
+                .foregroundStyle(AppTheme.textMuted(for: theme))
+                .lineLimit(displayMode == .homeCompact ? 1 : 2)
+                .multilineTextAlignment(.leading)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 6)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(AppTheme.documentBlock(for: theme).opacity(0.65))
+        .clipShape(RoundedRectangle(cornerRadius: 7))
+        .help(note)
     }
 
     private var readOnlyTagRow: some View {
@@ -1631,11 +1670,13 @@ struct SharedGroupCard: View {
                         item.label,
                         sourceTitle: item.sourceTitle,
                         highlightQuery: item.highlightQuery,
+                        privateNote: item.privateNote,
                         isOn: item.isEnabled
                     )
                 }
             }
             .accessibilityLabel(item.label)
+            .help(item.privateNote ?? "")
         } else {
             sectionItemButton(item: item, compact: compact, action: action)
         }
@@ -1661,6 +1702,7 @@ struct SharedGroupCard: View {
                     item.label,
                     sourceTitle: item.sourceTitle,
                     highlightQuery: item.highlightQuery,
+                    privateNote: item.privateNote,
                     isOn: item.isEnabled
                 )
             }
@@ -1675,6 +1717,7 @@ struct SharedGroupCard: View {
         )
         .disabled(isBusy)
         .accessibilityLabel(item.label)
+        .help(item.privateNote ?? "")
     }
 
     private func overflowPopover(
@@ -1763,7 +1806,7 @@ struct SharedGroupCard: View {
                     section: .skills,
                     title: t("group_card.section.skills"),
                     selection: card.skillSelection,
-                    items: card.skills.map { ($0.id, $0.label, $0.label, $0.isEnabled, $0.sourceTitle, $0.highlightQuery) },
+                    items: card.skills.map { ($0.id, $0.label, $0.label, $0.isEnabled, $0.sourceTitle, $0.highlightQuery, $0.privateNote) },
                     compact: false,
                     loading: card.skillsLoading,
                     isReadOnly: displayMode.isLocalDiscovery,
@@ -1802,11 +1845,23 @@ struct SharedGroupCard: View {
         displayMode.showsLoadingStatPlaceholders && (card.skillsLoading || card.targetsLoading)
     }
 
-    private func skillToggle(_ text: String, sourceTitle: String?, highlightQuery: String?, isOn: Bool) -> some View {
-        HStack(spacing: 5) {
+    private func skillToggle(
+        _ text: String,
+        sourceTitle: String?,
+        highlightQuery: String?,
+        privateNote: String?,
+        isOn: Bool
+    ) -> some View {
+        let trimmedNote = privateNote?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return HStack(spacing: 5) {
             highlightedSkillText(text, highlightQuery: highlightQuery)
                 .font(.system(size: scale.chipFontSize, weight: .regular))
                 .lineLimit(1)
+            if !trimmedNote.isEmpty {
+                Image(systemName: "note.text")
+                    .font(.system(size: 9.5, weight: .medium))
+                    .foregroundStyle(AppTheme.textMuted(for: theme).opacity(0.85))
+            }
             if let sourceTitle {
                 Text(sourceTitle)
                     .font(.system(size: max(9, scale.chipFontSize - 2), weight: .regular))

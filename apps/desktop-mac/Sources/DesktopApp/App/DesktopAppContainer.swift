@@ -138,6 +138,9 @@ final class DesktopAppContainer {
                     content: content
                 )
             },
+            onPrivateNoteChanged: { [weak mainViewModel] in
+                mainViewModel?.reloadPrivateNotes()
+            },
             onRenameGroup: { [weak mainViewModel] sourceId, title, originalDisplayName in
                 mainViewModel?.pendingDetailRename = PendingDetailRename(
                     sourceId: sourceId,

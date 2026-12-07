@@ -508,6 +508,7 @@ struct GroupCardSkill: Identifiable, Equatable {
     let isEnabled: Bool
     let sourceTitle: String?
     let highlightQuery: String?
+    let privateNote: String?
 
     init(
         id: String,
@@ -515,7 +516,8 @@ struct GroupCardSkill: Identifiable, Equatable {
         description: String,
         isEnabled: Bool,
         sourceTitle: String? = nil,
-        highlightQuery: String? = nil
+        highlightQuery: String? = nil,
+        privateNote: String? = nil
     ) {
         self.id = id
         self.label = label
@@ -523,6 +525,7 @@ struct GroupCardSkill: Identifiable, Equatable {
         self.isEnabled = isEnabled
         self.sourceTitle = sourceTitle
         self.highlightQuery = highlightQuery
+        self.privateNote = privateNote
     }
 }
 
@@ -563,6 +566,7 @@ struct GroupCardModel: Identifiable, Equatable {
     let skills: [GroupCardSkill]
     let targets: [GroupCardTarget]
     let saveState: SaveState
+    let privateNote: String?
 
     init(
         id: String,
@@ -586,7 +590,8 @@ struct GroupCardModel: Identifiable, Equatable {
         targetsLoading: Bool,
         skills: [GroupCardSkill],
         targets: [GroupCardTarget],
-        saveState: SaveState
+        saveState: SaveState,
+        privateNote: String? = nil
     ) {
         self.id = id
         self.title = title
@@ -610,6 +615,7 @@ struct GroupCardModel: Identifiable, Equatable {
         self.skills = skills
         self.targets = targets
         self.saveState = saveState
+        self.privateNote = privateNote
     }
 
     var hasCustomDisplayName: Bool {

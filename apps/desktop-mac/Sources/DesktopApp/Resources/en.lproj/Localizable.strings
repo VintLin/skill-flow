@@ -618,7 +618,6 @@
 "detail.skill.created" = "Local skill created";
 "detail.skill.create_failed" = "Skill creation failed: %@";
 "detail.note.title" = "Private note";
-"detail.note.private" = "Stored in this desktop workspace";
 "detail.note.save" = "Save note";
 "settings.section.skill_source_updates" = "Group auto-updates";
 "settings.row.skill_updates.mode.title" = "Update mode";

@@ -616,7 +616,6 @@
 "detail.skill.created" = "本地 Skill 已创建";
 "detail.skill.create_failed" = "创建 Skill 失败：%@";
 "detail.note.title" = "私有备注";
-"detail.note.private" = "保存在此桌面工作区";
 "detail.note.save" = "保存备注";
 "settings.section.skill_source_updates" = "分组自动更新";
 "settings.row.skill_updates.mode.title" = "更新方式";

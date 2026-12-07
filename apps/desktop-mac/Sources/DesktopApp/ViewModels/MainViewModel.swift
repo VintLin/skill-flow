@@ -666,6 +666,10 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
         return sortedSourceRows(rows)
     }
 
+    func reloadPrivateNotes() {
+        privateNotesByKey = workspaceMemoryStore.privateNotes
+    }
+
     func privateNote(forSourceId sourceId: String) -> String? {
         privateNotesByKey["source:\(sourceId)"]?.text
     }
@@ -862,7 +866,8 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
                                 sourceId == summary.sourceId ? nil : sourceTitlesById[sourceId]
                             }
                             : nil,
-                        highlightQuery: matchesQuery ? normalizedQuery : nil
+                        highlightQuery: matchesQuery ? normalizedQuery : nil,
+                        privateNote: privateNote(forSkillId: leaf.id, sourceId: summary.sourceId)
                     )
                 }),
                 targets: isExternal ? [] : visibleTargetTemplates.map { target in
@@ -873,7 +878,8 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
                         isEnabled: enabledTargets.contains(target.id)
                     )
                 },
-                saveState: SaveState(groupConfigurationPhase: configState.phase, detail: configState.detail)
+                saveState: SaveState(groupConfigurationPhase: configState.phase, detail: configState.detail),
+                privateNote: privateNote(forSourceId: row.id)
             )
         }
     }
