@@ -317,6 +317,8 @@ export type RecentProject = {
   tools?: string[];
   pathStatus?: ProjectPathStatus;
   lastSeenAt?: string;
+  isManual?: boolean;
+  customTitle?: string;
 };
 
 export const USAGE_AGENTS = [

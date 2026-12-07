@@ -727,6 +727,21 @@ final class BridgeClient: @unchecked Sendable {
         }
     }
 
+    func upsertProject(projectId: String? = nil, projectPath: String, title: String? = nil) async throws -> BridgeResponse {
+        try await mutationCoordinator.runMutation {
+            var payload: [String: AnyCodable] = [
+                "projectPath": AnyCodable(projectPath),
+            ]
+            if let projectId, !projectId.isEmpty {
+                payload["projectId"] = AnyCodable(projectId)
+            }
+            if let title, !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                payload["title"] = AnyCodable(title.trimmingCharacters(in: .whitespacesAndNewlines))
+            }
+            return try await self.send(command: .upsertProject, payload: payload)
+        }
+    }
+
     func forgetProject(projectId: String) async throws -> BridgeResponse {
         try await mutationCoordinator.runMutation {
             try await self.send(

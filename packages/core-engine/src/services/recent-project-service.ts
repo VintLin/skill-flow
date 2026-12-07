@@ -1,4 +1,5 @@
 import fs from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import type { ProjectPathStatus, RecentProject } from "@skill-flow/domain";
 import {
@@ -168,6 +169,60 @@ function isPathProjectId(projectId: string): boolean {
     || projectId.includes("\\");
 }
 
+function isEphemeralWorktreePath(projectPath: string | undefined): boolean {
+  if (!projectPath) return false;
+  const normalized = projectPath.replaceAll("\\", "/");
+  return normalized.includes("/.t3/worktrees/")
+    || normalized.includes("/.codex/worktrees/")
+    || normalized.includes("/.claude/worktrees/");
+}
+
+export function isDisallowedProjectPath(
+  projectPath: string | undefined,
+  homeDir = os.homedir(),
+): boolean {
+  const key = normalizeProjectPathKey(projectPath);
+  if (!key) return true;
+  if (key === "/" || /^[a-z]:\/$/.test(key)) {
+    return true;
+  }
+  const homeKey = normalizeProjectPathKey(homeDir);
+  if (homeKey && key === homeKey) {
+    return true;
+  }
+  return false;
+}
+
+export async function resolveMainWorktreePath(projectPath: string): Promise<string> {
+  const resolved = await fs.realpath(projectPath).catch(() => path.resolve(projectPath));
+  try {
+    const dotGitPath = path.join(resolved, ".git");
+    const stat = await fs.lstat(dotGitPath);
+    if (!stat.isFile()) {
+      return resolved;
+    }
+    const content = await fs.readFile(dotGitPath, "utf8");
+    const match = content.match(/^gitdir:\s*(.+)$/im);
+    if (!match?.[1]) {
+      return resolved;
+    }
+    const gitDir = path.resolve(resolved, match[1].trim());
+    const worktreesDir = path.dirname(gitDir);
+    if (path.basename(worktreesDir) !== "worktrees") {
+      return resolved;
+    }
+    const commonGitDir = path.dirname(worktreesDir);
+    if (path.basename(commonGitDir) !== ".git") {
+      return resolved;
+    }
+    const mainRoot = path.dirname(commonGitDir);
+    const mainStat = await fs.stat(mainRoot);
+    return mainStat.isDirectory() ? await fs.realpath(mainRoot).catch(() => mainRoot) : resolved;
+  } catch {
+    return resolved;
+  }
+}
+
 function mergeProjectObservationGroup(observations: ProjectObservation[]): RecentProject {
   const sorted = [...observations].sort((left, right) => {
     const timeDiff = new Date(left.observedAt).getTime() - new Date(right.observedAt).getTime();
@@ -190,12 +245,21 @@ function mergeProjectObservationGroup(observations: ProjectObservation[]): Recen
   for (let i = 1; i < sorted.length; i++) {
     const observation = sorted[i]!;
     const isNewer = new Date(observation.observedAt).getTime() > new Date(lastActivityAt).getTime();
+    const currentIsEphemeral = isEphemeralWorktreePath(projectPath);
+    const incomingIsEphemeral = isEphemeralWorktreePath(observation.projectPath);
     if (isNewer) {
-      title = observation.title;
       lastActivityAt = observation.observedAt;
+      if (!incomingIsEphemeral || currentIsEphemeral || !projectPath) {
+        title = observation.title;
+      }
     }
-    if (observation.projectPath && (!projectPath || isNewer)) {
-      projectPath = observation.projectPath;
+    if (observation.projectPath) {
+      if (!projectPath || (currentIsEphemeral && !incomingIsEphemeral) || (isNewer && !incomingIsEphemeral)) {
+        projectPath = observation.projectPath;
+        if (!incomingIsEphemeral) {
+          title = observation.title;
+        }
+      }
     }
     if (isPathProjectId(projectId) && !isPathProjectId(observation.projectId)) {
       projectId = observation.projectId;
@@ -212,7 +276,10 @@ function mergeProjectObservationGroup(observations: ProjectObservation[]): Recen
   };
 }
 
-export async function resolveUsableProjectPath(projectPath: string | undefined): Promise<string | null> {
+export async function resolveUsableProjectPath(
+  projectPath: string | undefined,
+  homeDir = os.homedir(),
+): Promise<string | null> {
   const trimmedPath = projectPath?.trim();
   if (!trimmedPath) {
     return null;
@@ -220,14 +287,24 @@ export async function resolveUsableProjectPath(projectPath: string | undefined):
 
   try {
     const resolvedPath = await fs.realpath(trimmedPath);
+    if (isDisallowedProjectPath(resolvedPath, homeDir)) {
+      return null;
+    }
     const stat = await fs.stat(resolvedPath);
-    return stat.isDirectory() ? resolvedPath : null;
+    if (!stat.isDirectory()) {
+      return null;
+    }
+    await fs.access(resolvedPath, fs.constants.W_OK);
+    return resolvedPath;
   } catch {
     return null;
   }
 }
 
-export async function probeProjectPathStatus(projectPath: string | undefined): Promise<ProjectPathStatus> {
+export async function probeProjectPathStatus(
+  projectPath: string | undefined,
+  homeDir = os.homedir(),
+): Promise<ProjectPathStatus> {
   const trimmedPath = projectPath?.trim();
   if (!trimmedPath) {
     return "unknown";
@@ -235,8 +312,15 @@ export async function probeProjectPathStatus(projectPath: string | undefined): P
 
   try {
     const resolvedPath = await fs.realpath(trimmedPath);
+    if (isDisallowedProjectPath(resolvedPath, homeDir)) {
+      return "unreadable";
+    }
     const stat = await fs.stat(resolvedPath);
-    return stat.isDirectory() ? "usable" : "missing";
+    if (!stat.isDirectory()) {
+      return "missing";
+    }
+    await fs.access(resolvedPath, fs.constants.W_OK);
+    return "usable";
   } catch (error) {
     const code = typeof error === "object" && error !== null && "code" in error
       ? error.code
@@ -269,11 +353,41 @@ export class RecentProjectService {
       };
     }
 
+    const normalizedObservations = await this.normalizeDiscoveredObservations(scan.observations);
     return {
-      projects: aggregateRecentProjects(scan.observations),
+      projects: aggregateRecentProjects(normalizedObservations),
       status: scan.status,
       sources: scan.sources,
     };
+  }
+
+  private async normalizeDiscoveredObservations(
+    observations: ProjectObservation[],
+  ): Promise<ProjectObservation[]> {
+    const resolvedHome = this.homeDir ?? os.homedir();
+    const results = await Promise.all(
+      observations.map(async (observation) => {
+        if (!observation.projectPath) {
+          return observation;
+        }
+        if (isDisallowedProjectPath(observation.projectPath, resolvedHome)) {
+          return null;
+        }
+        const canonicalPath = await resolveMainWorktreePath(observation.projectPath);
+        if (isDisallowedProjectPath(canonicalPath, resolvedHome)) {
+          return null;
+        }
+        if (canonicalPath !== observation.projectPath) {
+          return {
+            ...observation,
+            projectPath: canonicalPath,
+            title: path.basename(canonicalPath) || observation.title,
+          } satisfies ProjectObservation;
+        }
+        return observation;
+      }),
+    );
+    return results.filter((item): item is ProjectObservation => item !== null);
   }
 
   async listRecentProjects(fallbackProjects: RecentProject[] = []): Promise<RecentProject[]> {
@@ -304,14 +418,24 @@ export class RecentProjectService {
             return observation;
           }
 
-          const resolvedProjectPath = await resolveUsableProjectPath(observation.projectPath);
+          const resolvedProjectPath = await resolveUsableProjectPath(
+            observation.projectPath,
+            this.homeDir ?? os.homedir(),
+          );
           if (!resolvedProjectPath) {
+            return null;
+          }
+          const canonicalPath = await resolveMainWorktreePath(resolvedProjectPath);
+          if (isDisallowedProjectPath(canonicalPath, this.homeDir ?? os.homedir())) {
             return null;
           }
 
           return {
             ...observation,
-            projectPath: resolvedProjectPath,
+            projectPath: canonicalPath,
+            title: canonicalPath !== resolvedProjectPath
+              ? (path.basename(canonicalPath) || observation.title)
+              : observation.title,
           } satisfies ProjectObservation;
         }),
       )

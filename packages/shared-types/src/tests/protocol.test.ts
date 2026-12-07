@@ -53,6 +53,7 @@ describe("bridge protocol", () => {
       "check-updates",
       "update",
       "uninstall",
+      "upsert-project",
       "forget-project",
       "select-project-scope",
       "project-scope-status",

@@ -418,6 +418,17 @@ const bridgeCommandHandlers = {
     const sourceIds = parseRequiredStringArray(payload.sourceIds, "uninstall.sourceIds");
     return runBridgeResult(request, () => app.uninstall(sourceIds), { includeSuccessWarnings: false });
   },
+  "upsert-project": async (app, request) => {
+    const payload = expectObjectPayload(request.payload, "upsert-project");
+    const projectPath = expectString(payload.projectPath, "projectPath", "upsert-project");
+    const projectId = expectOptionalString(payload.projectId, "projectId", "upsert-project");
+    const title = expectOptionalString(payload.title, "title", "upsert-project");
+    return runBridgeMutationWithWorkspace(app, request, () => app.upsertProject({
+      projectPath,
+      ...(projectId !== undefined ? { projectId } : {}),
+      ...(title !== undefined ? { title } : {}),
+    }));
+  },
   "forget-project": async (app, request) => {
     const payload = expectObjectPayload(request.payload, "forget-project");
     const projectId = expectString(payload.projectId, "projectId", "forget-project");

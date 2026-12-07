@@ -409,6 +409,8 @@ struct MainView: View {
     @State private var isGroupEditorPresented = false
     @State private var isUpdateDetailPresented = false
     @State private var agentCopyDialogMode: AgentCopyDialogMode?
+    @State private var projectEditorDraft: ProjectEditorDraft?
+    @State private var isSavingProjectEditor = false
     @State private var groupEditorTab: GroupEditorTab = .create
     @State private var groupEditorName = ""
     @State private var groupEditorSelectedSkills = Set<CollectionSkillRef>()
@@ -601,10 +603,10 @@ struct MainView: View {
                             mode: copyMode,
                             candidateAgentIds: candidateIds,
                             labelForAgent: { viewModel.importTargetLabel(for: $0) },
-                            previewProvider: { sourceId, targetId, replaceTarget in
+                            previewProvider: { sourceId, targetIds, replaceTarget in
                                 viewModel.agentCopyPreview(
                                     fromAgentId: sourceId,
-                                    toAgentId: targetId,
+                                    toAgentIds: targetIds,
                                     replaceTarget: replaceTarget
                                 )
                             },
@@ -615,11 +617,11 @@ struct MainView: View {
                             onCancel: {
                                 agentCopyDialogMode = nil
                             },
-                            onConfirm: { fromId, toId, conflictPolicy in
+                            onConfirm: { fromId, toIds, conflictPolicy in
                                 Task {
                                     let ok = await viewModel.copyAgentConfiguration(
                                         fromAgentId: fromId,
-                                        toAgentId: toId,
+                                        toAgentIds: toIds,
                                         conflictPolicy: conflictPolicy
                                     )
                                     if ok {
@@ -633,6 +635,52 @@ struct MainView: View {
                     }
                     .transition(.opacity)
                     .zIndex(62)
+                }
+
+                if projectEditorDraft != nil {
+                    ZStack {
+                        Color.black.opacity(theme == .dark ? 0.35 : 0.18)
+                            .ignoresSafeArea()
+                            .contentShape(Rectangle())
+                            .onTapGesture {
+                                if !isSavingProjectEditor {
+                                    projectEditorDraft = nil
+                                }
+                            }
+
+                        ProjectEditorDialog(
+                            draft: Binding(
+                                get: { projectEditorDraft ?? ProjectEditorDraft(projectId: nil, title: "", projectPath: "") },
+                                set: { projectEditorDraft = $0 }
+                            ),
+                            isBusy: isSavingProjectEditor,
+                            theme: theme,
+                            accent: accent,
+                            locale: locale,
+                            onCancel: {
+                                projectEditorDraft = nil
+                            },
+                            onSave: {
+                                guard let draft = projectEditorDraft else { return }
+                                isSavingProjectEditor = true
+                                Task {
+                                    let ok = await viewModel.upsertProject(
+                                        projectId: draft.projectId,
+                                        projectPath: draft.projectPath,
+                                        title: draft.title
+                                    )
+                                    isSavingProjectEditor = false
+                                    if ok {
+                                        projectEditorDraft = nil
+                                    }
+                                }
+                            }
+                        )
+                        .frame(maxWidth: 440)
+                        .shadow(color: AppTheme.softShadow(for: theme), radius: 18, y: 8)
+                    }
+                    .transition(.opacity)
+                    .zIndex(63)
                 }
 
                 MainToastOverlayView(viewModel: viewModel, theme: theme)
@@ -2288,13 +2336,27 @@ struct MainView: View {
 
     private func homeSidebarProjectSection(groupCards: [GroupCardModel]) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
+            HStack(spacing: 4) {
                 Text(t("home.sidebar.projects"))
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(AppTheme.textMuted(for: theme))
                     .lineLimit(1)
                     .textCase(.uppercase)
                 Spacer(minLength: 0)
+                Button {
+                    projectEditorDraft = ProjectEditorDraft(projectId: nil, title: "", projectPath: "")
+                } label: {
+                    Image(systemName: "plus")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(AppTheme.textMuted(for: theme))
+                        .frame(width: 24, height: 24)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .desktopMotionButton(kind: .icon, theme: theme, accent: accent, isEnabled: true)
+                .help(t("project_scope.editor.add_title"))
+                .accessibilityLabel(t("project_scope.editor.add_title"))
+
                 homeProjectScopeRefreshButton
             }
 
@@ -2336,6 +2398,13 @@ struct MainView: View {
                             await homeContainer.selectProjectScope(.project(item.projectId))
                         }
                     },
+                    onEdit: {
+                        projectEditorDraft = ProjectEditorDraft(
+                            projectId: item.projectId,
+                            title: item.title,
+                            projectPath: item.projectPath ?? ""
+                        )
+                    },
                     onForget: {
                         projectToForget = item.projectId
                     }
@@ -2361,11 +2430,14 @@ struct MainView: View {
                             projectPath: item.projectPath,
                             pathStatus: item.pathStatus,
                             count: nil,
-                            isSelected: viewModel.selectedProjectScope == .project(item.projectId),
-                            action: {
-                                Task {
-                                    await homeContainer.selectProjectScope(.project(item.projectId))
-                                }
+                            isSelected: false,
+                            action: {},
+                            onEdit: {
+                                projectEditorDraft = ProjectEditorDraft(
+                                    projectId: item.projectId,
+                                    title: item.title,
+                                    projectPath: item.projectPath ?? ""
+                                )
                             },
                             onForget: {
                                 projectToForget = item.projectId
@@ -2448,17 +2520,24 @@ struct MainView: View {
         count: Int?,
         isSelected: Bool,
         action: @escaping () -> Void,
+        onEdit: (() -> Void)? = nil,
         onForget: (() -> Void)? = nil
     ) -> some View {
-        HStack(alignment: .center, spacing: 8) {
+        let isUnavailable = projectId != nil && pathStatus != nil && pathStatus != "usable"
+        return HStack(alignment: .center, spacing: 6) {
             Button {
+                guard !isUnavailable else { return }
                 action()
             } label: {
                 HStack(alignment: .center, spacing: 8) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(title)
                             .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(AppTheme.textPrimary(for: theme))
+                            .foregroundStyle(
+                                isUnavailable
+                                    ? AppTheme.textMuted(for: theme)
+                                    : AppTheme.textPrimary(for: theme)
+                            )
                             .lineLimit(1)
                             .truncationMode(.tail)
 
@@ -2469,10 +2548,10 @@ struct MainView: View {
                                 .lineLimit(1)
                                 .truncationMode(.middle)
                         }
-                        if let pathStatus, pathStatus != "usable" {
+                        if isUnavailable {
                             Text(t("project_scope.unavailable"))
                                 .font(.system(size: 10, weight: .medium))
-                                .foregroundStyle(.orange)
+                                .foregroundStyle(AppTheme.textMuted(for: theme))
                                 .lineLimit(1)
                         }
                     }
@@ -2489,46 +2568,72 @@ struct MainView: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .disabled(isUnavailable)
             .frame(maxWidth: .infinity, alignment: .leading)
 
             if let projectId,
+               !isUnavailable,
                let summary = viewModel.projectScopeStatusByProjectId[projectId],
-               summary.issueCount > 0 || summary.excludeStatus == "drifted" {
+               summary.excludeStatus == "drifted" {
                 Circle()
                     .fill(AppTheme.statusWarning(for: theme))
                     .frame(width: 6, height: 6)
                     .help(t("project_scope.bar.badge.needs_sync"))
             }
 
-            if let projectPath {
-                Button {
-                    openPath(projectPath)
+            if projectId != nil {
+                Menu {
+                    if let onEdit {
+                        Button {
+                            onEdit()
+                        } label: {
+                            Label(t("project_scope.menu.edit"), systemImage: "pencil")
+                        }
+                    }
+                    if let projectPath {
+                        Button {
+                            openPath(projectPath)
+                        } label: {
+                            Label(t("project_scope.menu.reveal"), systemImage: "arrow.up.forward.square")
+                        }
+                        .disabled(isUnavailable)
+                    }
+                    if let onForget {
+                        Divider()
+                        Button(role: .destructive) {
+                            onForget()
+                        } label: {
+                            Label(t("project_scope.forget"), systemImage: "trash")
+                        }
+                    }
                 } label: {
-                    Image(systemName: "arrow.up.forward.square")
-                        .font(.system(size: 12, weight: .semibold))
+                    Image(systemName: "ellipsis")
+                        .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(AppTheme.textMuted(for: theme))
                         .frame(width: 22, height: 22)
                         .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
-                .desktopMotionButton(kind: .icon, theme: theme, accent: accent, isEnabled: true)
-                .help(projectPath)
-                .accessibilityLabel(projectPath)
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .frame(width: 22, height: 22)
+                .help(t("project_scope.menu.more"))
+                .accessibilityLabel(t("project_scope.menu.more"))
             }
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 8)
         .frame(maxWidth: .infinity, alignment: .leading)
+        .opacity(isUnavailable ? 0.62 : 1.0)
         .desktopMotionChip(
             kind: .pill,
             theme: theme,
             accent: accent,
-            isEnabled: true,
-            isSelected: isSelected
+            isEnabled: !isUnavailable,
+            isSelected: isSelected && !isUnavailable
         )
         .background(
             Self.projectScopePillBackground(
-                isSelected: isSelected,
+                isSelected: isSelected && !isUnavailable,
                 accent: accent,
                 theme: theme
             )
@@ -2537,11 +2642,17 @@ struct MainView: View {
         .overlay {
             RoundedRectangle(cornerRadius: 7)
                 .stroke(
-                    isSelected ? AppTheme.brand(for: accent, in: theme).opacity(0.35) : Color.clear,
+                    isSelected && !isUnavailable ? AppTheme.brand(for: accent, in: theme).opacity(0.35) : Color.clear,
                     lineWidth: 0.5
                 )
         }
         .contextMenu {
+            if let onEdit {
+                Button(t("project_scope.menu.edit"), action: onEdit)
+            }
+            if let projectPath, !isUnavailable {
+                Button(t("project_scope.menu.reveal")) { openPath(projectPath) }
+            }
             if projectId != nil, let onForget {
                 Button(t("project_scope.forget"), role: .destructive, action: onForget)
             }

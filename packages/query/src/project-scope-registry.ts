@@ -1,3 +1,4 @@
+import path from "node:path";
 import type {
   DraftBinding,
   PreferencesFile,
@@ -7,7 +8,9 @@ import type {
   RecentProject,
 } from "@skill-flow/domain/types";
 import {
+  isDisallowedProjectPath,
   probeProjectPathStatus,
+  resolveMainWorktreePath,
   type ProjectDiscoveryResult,
 } from "@skill-flow/core-engine/services/recent-project-service";
 
@@ -144,17 +147,24 @@ export class ProjectScopeRegistry {
       }
 
       if (observed) {
-        const projectPath = observed.projectPath ?? existing?.projectPath;
+        const preferredPath = existing?.isManual && existing.projectPath
+          ? existing.projectPath
+          : (observed.projectPath ?? existing?.projectPath);
         const tools = observed.tools ?? existing?.tools;
-        const pathStatus = observed.projectPath
-          ? await this.probeProjectPath(observed.projectPath)
+        const pathStatus = preferredPath
+          ? await this.probeProjectPath(preferredPath)
           : existing?.pathStatus ?? "unknown" as const;
+        const resolvedTitle = existing?.customTitle?.trim()
+          ? existing.customTitle.trim()
+          : observed.title;
         const mergedProject = {
           projectId: observed.projectId,
-          title: observed.title,
+          title: resolvedTitle,
           lastActivityAt: observed.lastActivityAt,
-          ...(projectPath ? { projectPath } : {}),
+          ...(preferredPath ? { projectPath: preferredPath } : {}),
           ...(tools ? { tools: [...new Set([...(existing?.tools ?? []), ...(observed.tools ?? [])])] } : {}),
+          ...(existing?.isManual ? { isManual: true } : {}),
+          ...(existing?.customTitle ? { customTitle: existing.customTitle } : {}),
         } satisfies RecentProject;
         projects.push({
           ...mergedProject,
@@ -169,7 +179,9 @@ export class ProjectScopeRegistry {
         : "unknown" as const;
       projects.push({
         ...base,
-        pathStatus: pathStatus === "usable" ? "stale" : pathStatus,
+        pathStatus: base.isManual
+          ? pathStatus
+          : (pathStatus === "usable" ? "stale" : pathStatus),
       });
     }
 
@@ -253,6 +265,62 @@ export class ProjectScopeRegistry {
     };
   }
 
+  async upsertProject(
+    preferences: PreferencesFile,
+    input: {
+      projectId?: string;
+      projectPath: string;
+      title?: string;
+      now?: string;
+    },
+  ): Promise<{ preferences: PreferencesFile; project: RecentProject }> {
+    const rawPath = input.projectPath.trim();
+    if (!rawPath) {
+      throw new Error("Project path cannot be empty.");
+    }
+    const resolvedPath = await resolveMainWorktreePath(rawPath);
+    if (isDisallowedProjectPath(resolvedPath)) {
+      throw new Error("System root and home directory cannot be registered as a project.");
+    }
+    const pathStatus = await this.probeProjectPath(resolvedPath);
+    if (pathStatus !== "usable") {
+      throw new Error(`Project directory is not accessible or writable: ${resolvedPath}`);
+    }
+
+    const now = input.now ?? new Date().toISOString();
+    const resolvedTitle = input.title?.trim() || path.basename(resolvedPath) || resolvedPath;
+    const requestedId = input.projectId?.trim();
+    const existingById = requestedId
+      ? preferences.recentProjects.find((project) => project.projectId === requestedId)
+      : undefined;
+    const existingByPath = preferences.recentProjects.find(
+      (project) => project.projectPath === resolvedPath,
+    );
+    const target = existingById ?? existingByPath;
+    const nextProject: RecentProject = {
+      projectId: target?.projectId ?? resolvedPath,
+      title: resolvedTitle,
+      customTitle: resolvedTitle,
+      lastActivityAt: target?.lastActivityAt ?? now,
+      projectPath: resolvedPath,
+      ...(target?.tools ? { tools: target.tools } : {}),
+      pathStatus: "usable",
+      lastSeenAt: now,
+      isManual: true,
+    };
+
+    const remaining = preferences.recentProjects.filter(
+      (project) => project.projectId !== nextProject.projectId && project.projectPath !== resolvedPath,
+    );
+    return {
+      preferences: {
+        ...preferences,
+        recentProjects: [nextProject, ...remaining],
+      },
+      project: nextProject,
+    };
+  }
+
   forgetProject(preferences: PreferencesFile, projectId: string): PreferencesFile {
     const { [projectId]: _removedDrafts, ...remainingProjectDrafts } = preferences.projectSourceDrafts;
     const { [projectId]: _removedPolicy, ...remainingProjectPolicies } = preferences.projectScopePolicies ?? {};
@@ -319,6 +387,14 @@ export class ProjectScopeRegistry {
     preferences: PreferencesFile,
     now: Date,
   ): boolean {
+    if (project.isManual) {
+      return true;
+    }
+    if (project.projectPath && isDisallowedProjectPath(project.projectPath) &&
+      Object.keys(preferences.projectSourceDrafts[project.projectId] ?? {}).length === 0 &&
+      !(preferences.selectedProjectScope.kind === "project" && preferences.selectedProjectScope.projectId === project.projectId)) {
+      return false;
+    }
     if (!project.pathStatus || project.pathStatus === "usable") {
       return true;
     }

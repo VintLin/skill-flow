@@ -5630,6 +5630,38 @@ export class SkillFlowApp {
     return result;
   }
 
+  async upsertProject(input: {
+    projectId?: string;
+    projectPath: string;
+    title?: string;
+  }): Promise<Result<{
+    project: RecentProject;
+    recentProjects: RecentProject[];
+    selectedProjectScope: ProjectScope;
+  }>> {
+    return this.runSerializedMutation(async () => {
+      const state = await this.stateStore.readState();
+      try {
+        const upserted = await this.projectScopeRegistry.upsertProject(state.preferences, input);
+        const nextState = {
+          ...state,
+          preferences: upserted.preferences,
+        };
+        await this.stateStore.writeState(nextState);
+        return ok({
+          project: upserted.project,
+          recentProjects: upserted.preferences.recentProjects,
+          selectedProjectScope: upserted.preferences.selectedProjectScope,
+        });
+      } catch (error) {
+        return fail({
+          code: "PROJECT_UPSERT_FAILED",
+          message: error instanceof Error ? error.message : String(error),
+        });
+      }
+    });
+  }
+
   async forgetProject(projectId: string): Promise<Result<{
     recentProjects: RecentProject[];
     selectedProjectScope: ProjectScope;

@@ -1571,36 +1571,75 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
         }
     }
 
-    func copyAgentConfiguration(
-        fromAgentId: String,
-        toAgentId: String,
-        conflictPolicy: String
-    ) async -> Bool {
-        guard !isCopyingAgentConfiguration, fromAgentId != toAgentId else { return false }
-        isCopyingAgentConfiguration = true
-        defer { isCopyingAgentConfiguration = false }
+    func upsertProject(projectId: String? = nil, projectPath: String, title: String) async -> Bool {
+        let trimmedPath = projectPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedPath.isEmpty else { return false }
         do {
-            let scope = currentProjectScope()
-            let response = try await bridgeClient.copyAgentConfiguration(
-                fromAgentId: fromAgentId,
-                toAgentId: toAgentId,
-                scope: scope,
-                sourceIds: nil,
-                conflictPolicy: conflictPolicy
+            let response = try await projectCommanding.upsertProject(
+                projectId: projectId,
+                projectPath: trimmedPath,
+                title: trimmedTitle.isEmpty ? nil : trimmedTitle
             )
             guard response.ok else {
                 showBridgeCommandFailure(response)
                 return false
             }
+            await synchronizeAfterMutation(response)
+            showToast(
+                style: .success,
+                text: localizedText(
+                    projectId == nil ? "project_scope.editor.add_success" : "project_scope.editor.edit_success",
+                    trimmedTitle.isEmpty ? URL(fileURLWithPath: trimmedPath).lastPathComponent : trimmedTitle
+                )
+            )
+            return true
+        } catch {
+            showOperationFailureToast(
+                fallbackKey: "project_scope.editor.save_failed",
+                fallbackArgument: firstErrorLine(from: error),
+                error: error
+            )
+            return false
+        }
+    }
+
+    func copyAgentConfiguration(
+        fromAgentId: String,
+        toAgentIds: [String],
+        conflictPolicy: String
+    ) async -> Bool {
+        let validTargets = Array(NSOrderedSet(array: toAgentIds.filter { $0 != fromAgentId })) as? [String] ?? []
+        guard !isCopyingAgentConfiguration, !validTargets.isEmpty else { return false }
+        isCopyingAgentConfiguration = true
+        defer { isCopyingAgentConfiguration = false }
+        do {
+            let scope = currentProjectScope()
+            for toAgentId in validTargets {
+                let response = try await bridgeClient.copyAgentConfiguration(
+                    fromAgentId: fromAgentId,
+                    toAgentId: toAgentId,
+                    scope: scope,
+                    sourceIds: nil,
+                    conflictPolicy: conflictPolicy
+                )
+                guard response.ok else {
+                    showBridgeCommandFailure(response)
+                    return false
+                }
+            }
             await synchronizeState(refreshDoctor: false)
             await loadAgentEffectiveSummary(agentId: fromAgentId)
-            await loadAgentEffectiveSummary(agentId: toAgentId)
+            for toAgentId in validTargets {
+                await loadAgentEffectiveSummary(agentId: toAgentId)
+            }
+            let targetSummary = validTargets.map { importTargetLabel(for: $0) }.joined(separator: "、")
             showToast(
                 style: .success,
                 text: localizedText(
                     "home.agent_bar.copy_success",
                     importTargetLabel(for: fromAgentId),
-                    importTargetLabel(for: toAgentId)
+                    targetSummary
                 )
             )
             return true
@@ -1616,9 +1655,13 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
 
     func agentCopyPreview(
         fromAgentId: String,
-        toAgentId: String,
+        toAgentIds: [String],
         replaceTarget: Bool
     ) -> AgentCopyPreview {
+        let validTargets = toAgentIds.filter { $0 != fromAgentId }
+        guard !validTargets.isEmpty else {
+            return AgentCopyPreview(sourceGroupCount: 0, addedGroupCount: 0, keptGroupCount: 0, disabledGroupCount: 0)
+        }
         let sourceEnabledIds = Set(
             groupCards
                 .filter { card in
@@ -1626,21 +1669,28 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
                 }
                 .map(\.id)
         )
-        let targetEnabledIds = Set(
-            groupCards
-                .filter { card in
-                    card.targets.first(where: { $0.id == toAgentId })?.isEnabled == true
-                }
-                .map(\.id)
-        )
-        let added = sourceEnabledIds.subtracting(targetEnabledIds).count
-        let overlap = sourceEnabledIds.intersection(targetEnabledIds).count
-        let extraInTarget = targetEnabledIds.subtracting(sourceEnabledIds).count
+        var totalAdded = 0
+        var totalKept = 0
+        var totalDisabled = 0
+        for toAgentId in validTargets {
+            let targetEnabledIds = Set(
+                groupCards
+                    .filter { card in
+                        card.targets.first(where: { $0.id == toAgentId })?.isEnabled == true
+                    }
+                    .map(\.id)
+            )
+            totalAdded += sourceEnabledIds.subtracting(targetEnabledIds).count
+            totalKept += replaceTarget
+                ? sourceEnabledIds.intersection(targetEnabledIds).count
+                : targetEnabledIds.count
+            totalDisabled += replaceTarget ? targetEnabledIds.subtracting(sourceEnabledIds).count : 0
+        }
         return AgentCopyPreview(
             sourceGroupCount: sourceEnabledIds.count,
-            addedGroupCount: added,
-            keptGroupCount: replaceTarget ? overlap : targetEnabledIds.count,
-            disabledGroupCount: replaceTarget ? extraInTarget : 0
+            addedGroupCount: totalAdded,
+            keptGroupCount: totalKept,
+            disabledGroupCount: totalDisabled
         )
     }
 

@@ -34,6 +34,7 @@ export const BRIDGE_COMMAND_NAMES = [
   "check-updates",
   "update",
   "uninstall",
+  "upsert-project",
   "forget-project",
   "select-project-scope",
   "project-scope-status",

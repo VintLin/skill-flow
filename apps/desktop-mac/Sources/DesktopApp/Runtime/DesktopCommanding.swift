@@ -30,6 +30,7 @@ protocol DesktopSkillDocumentCommanding: Sendable {
 }
 
 protocol DesktopProjectCommanding: Sendable {
+    func upsertProject(projectId: String?, projectPath: String, title: String?) async throws -> BridgeResponse
     func forgetProject(projectId: String) async throws -> BridgeResponse
     func selectProjectScope(_ scope: ProjectScopeSelection) async throws -> BridgeResponse
     func projectScopeStatus(projectId: String) async throws -> BridgeResponse
@@ -100,6 +101,7 @@ extension DesktopSkillDocumentCommanding {
 }
 
 extension DesktopProjectCommanding {
+    func upsertProject(projectId: String?, projectPath: String, title: String?) async throws -> BridgeResponse { throw BridgeClientError.invalidResponse }
     func forgetProject(projectId: String) async throws -> BridgeResponse { throw BridgeClientError.invalidResponse }
     func selectProjectScope(_ scope: ProjectScopeSelection) async throws -> BridgeResponse { throw BridgeClientError.invalidResponse }
     func projectScopeStatus(projectId: String) async throws -> BridgeResponse { throw BridgeClientError.invalidResponse }
