@@ -2550,10 +2550,11 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
             guard let payload = rawValue as? [String: Any] else {
                 continue
             }
-            let mergedPayload = DetailPayloadOverlay.merge(
-                detailEnrichmentPayloadBySourceId[sourceId] ?? [:],
-                with: cachedGroupCardEnrichmentPayload(payload)
-            )
+            let incomingCachedPayload = cachedGroupCardEnrichmentPayload(payload)
+            let existingPayload = detailEnrichmentPayloadBySourceId[sourceId] ?? [:]
+            let mergedPayload = refreshedDetailEnrichmentSourceIds.contains(sourceId)
+                ? DetailPayloadOverlay.merge(incomingCachedPayload, with: existingPayload)
+                : DetailPayloadOverlay.merge(existingPayload, with: incomingCachedPayload)
             if !mergedPayload.isEmpty {
                 detailEnrichmentPayloadBySourceId[sourceId] = mergedPayload
                 updateParsedSourceSnapshotCache(for: sourceId, payload: mergedPayload)

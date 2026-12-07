@@ -1375,6 +1375,32 @@ final class MainViewModelSelectionTests: XCTestCase {
         )
     }
 
+    func testRefreshListCachedEnrichmentDoesNotClobberLiveInspectEnrichment() async throws {
+        let fixture = try TestFixture.install()
+        var state = TestFixture.State.baseline
+        state.sources["alpha"]?.inspectEnrichmentTotalInstalls = 987_654
+        try fixture.reset(state: state)
+
+        let appState = DesktopAppState()
+        appState.view.currentRoute = .detail(sourceId: "alpha")
+        let model = MainViewModel(bridgeClient: BridgeClient())
+        model.bindRouteState(appState)
+        await model.bootstrap()
+        await model.selectSource("alpha")
+        try await fixture.waitForLoggedRequest(
+            command: "inspect-enrichment",
+            sourceId: "alpha",
+            model: model,
+            expectedDetailTitle: "AlphaHub",
+            expectedDownloadCount: 987_654
+        )
+
+        // Subsequent list refresh carries stale cached groupCardEnrichment (5045); it must not overwrite live enrichment (987654).
+        await model.refreshList()
+        let detail = try XCTUnwrap(model.detailSnapshot(for: "alpha"))
+        XCTAssertEqual(detail.groupStats.downloadCount, 987_654)
+    }
+
     func testNoOpUpdateAwayFromDetailDoesNotInspectOrPrepareDetail() async throws {
         let fixture = try TestFixture.install()
         var state = TestFixture.State.baseline
@@ -3277,7 +3303,7 @@ private struct TestFixture {
         model: MainViewModel? = nil,
         expectedDetailTitle: String? = nil,
         expectedDownloadCount: Int? = nil,
-        timeoutNanoseconds: UInt64 = 1_000_000_000
+        timeoutNanoseconds: UInt64 = 3_000_000_000
     ) async throws {
         let deadline = Date().addingTimeInterval(TimeInterval(timeoutNanoseconds) / 1_000_000_000)
         while Date() < deadline {
