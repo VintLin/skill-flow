@@ -2757,7 +2757,7 @@ export class SkillFlowApp {
           manifest,
           lockFile,
         );
-      let localScanGroups = this.buildLocalScanGroups(scanned, manifest);
+      let localScanGroups = this.buildLocalScanGroups(scanned, manifest, lockFile);
       if (includeSecurityScan) {
         localScanGroups = await this.attachLocalSecurityScans(localScanGroups);
       }
@@ -2899,6 +2899,7 @@ export class SkillFlowApp {
   private buildLocalScanGroups(
     scanned: LocalSkillScanResult[],
     manifest: ManifestFile,
+    lockFile?: LockFile,
   ): LocalScanGroup[] {
     const groupsByKey = new Map<string, LocalSkillScanResult[]>();
     for (const skill of scanned) {
@@ -2909,19 +2910,20 @@ export class SkillFlowApp {
     }
 
     return [...groupsByKey.values()].map((skills) =>
-      this.buildLocalScanGroup(skills, manifest),
+      this.buildLocalScanGroup(skills, manifest, lockFile),
     );
   }
 
   private buildLocalScanGroup(
     skills: LocalSkillScanResult[],
     manifest: ManifestFile,
+    lockFile?: LockFile,
   ): LocalScanGroup {
     const first = skills[0]!;
     const alreadyManagedByPath = new Map(
       skills.map((skill) => [
         skill.path,
-        this.isLocalScanAlreadyManaged(skill, manifest),
+        this.isLocalScanAlreadyManaged(skill, manifest, lockFile),
       ]),
     );
     const alreadyManaged = skills.every(
@@ -3018,11 +3020,30 @@ export class SkillFlowApp {
   private isLocalScanAlreadyManaged(
     skill: LocalSkillScanResult,
     manifest: ManifestFile,
+    lockFile?: LockFile,
   ): boolean {
     const resolvedSkillPath = path.resolve(skill.path);
-    return manifest.sources.some(
-      (source) => source.kind === "local" && path.resolve(source.locator) === resolvedSkillPath,
-    );
+    if (
+      manifest.sources.some(
+        (source) => source.kind === "local" && path.resolve(source.locator) === resolvedSkillPath,
+      )
+    ) {
+      return true;
+    }
+    if (!lockFile || !skill.contentHash) {
+      return false;
+    }
+    for (const source of Object.values(lockFile.sources)) {
+      if (source.contentHash === skill.contentHash) {
+        return true;
+      }
+    }
+    for (const leaf of Object.values(lockFile.leafInventory ?? {})) {
+      if (leaf.contentHash === skill.contentHash) {
+        return true;
+      }
+    }
+    return false;
   }
 
   private localScanSourceKind(skill: LocalSkillScanResult): "target-agent" | "manual" {

@@ -484,7 +484,19 @@ struct ImportScreen: View {
             saveState: container.configurationSaveState(for: card)
         )
 
+        let isManageDisabled = card.isInstalledLocally
+            || (card.requiresLocalVariantSelection && container.selectedLocalChoice(for: card) == nil)
+        let actionTitle = card.isInstalledLocally
+            ? t("import.local.discovery.managed_badge")
+            : t("import.local.discovery.action.manage")
+
         let footerConfig = SharedGroupCard.LocalDiscoveryFooterConfig(
+            isManaged: card.isInstalledLocally,
+            manageTitle: actionTitle,
+            manageHelpText: card.isInstalledLocally
+                ? t("import.local.discovery.managed_badge")
+                : t("import.local.discovery.manage_help"),
+            isManageDisabled: isManageDisabled,
             statusText: showsVersionChoice ? t(Self.localValidationStatusTextKey(for: card.localValidationStatus)) : nil,
             isConflict: card.localValidationStatus == "version-conflict",
             versionChoices: showsVersionChoice
@@ -499,12 +511,6 @@ struct ImportScreen: View {
             showsLinkAction: !card.isInstalledLocally && !matchedCandidates.isEmpty,
             showsIgnoreAction: !card.isInstalledLocally && !matchedCandidates.isEmpty
         )
-
-        let isManageDisabled = card.isInstalledLocally
-            || (card.requiresLocalVariantSelection && container.selectedLocalChoice(for: card) == nil)
-        let actionTitle = card.isInstalledLocally
-            ? t("import.local.discovery.managed_badge")
-            : t("import.local.discovery.action.manage")
 
         return SharedGroupCard(
             card: cardModel,
@@ -536,7 +542,7 @@ struct ImportScreen: View {
                 container.retryConfiguration(for: card)
             },
             headerMetaHelpText: pathHelpText,
-            localDiscoveryFooter: footerConfig.hasContent ? footerConfig : nil,
+            localDiscoveryFooter: footerConfig,
             onSelectLocalChoice: { choiceId in
                 container.setLocalChoice(choiceId, for: card)
             },

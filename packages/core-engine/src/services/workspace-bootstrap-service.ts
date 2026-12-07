@@ -84,6 +84,7 @@ export class WorkspaceBootstrapService {
     const managedTargetPaths = new Set(
       activeProjections(lockFile).map((deployment) => path.resolve(deployment.targetPath)),
     );
+    const managedContentHashes = collectManagedContentHashes(lockFile);
     const grouped = new Map<
       string,
       {
@@ -136,6 +137,10 @@ export class WorkspaceBootstrapService {
             continue;
           }
 
+          if (isRelocatedExternalBackup(root, entry.name, managedTargetPaths)) {
+            continue;
+          }
+
           const resolvedPath = await fs.realpath(skillDir).catch(() => path.resolve(skillDir));
           if (this.isUnderSkillFlowStore(resolvedPath)) {
             continue;
@@ -148,7 +153,10 @@ export class WorkspaceBootstrapService {
             continue;
           }
 
-          const contentHash = await hashDirectory(resolvedPath);
+          const contentHash = await hashDirectory(resolvedPath, { symlinkPolicy: "preserve-safe" });
+          if (managedContentHashes.has(contentHash)) {
+            continue;
+          }
           const groupKey = `${resolvedPath}\n${contentHash}`;
           const current = grouped.get(groupKey);
           if (current) {
@@ -314,6 +322,33 @@ function sourceLocks(lockFile: LockFile): Array<{ sourceId: string; localPath: s
 
 function activeProjections(lockFile: LockFile): ProjectionRecord[] {
   return lockFile.projections.filter((projection) => projection.status === "active");
+}
+
+function collectManagedContentHashes(lockFile: LockFile): Set<string> {
+  const hashes = new Set<string>();
+  for (const source of Object.values(lockFile.sources)) {
+    if (source.contentHash) {
+      hashes.add(source.contentHash);
+    }
+  }
+  for (const leaf of Object.values(lockFile.leafInventory ?? {})) {
+    if (leaf.contentHash) {
+      hashes.add(leaf.contentHash);
+    }
+  }
+  return hashes;
+}
+
+function isRelocatedExternalBackup(
+  root: string,
+  entryName: string,
+  managedTargetPaths: ReadonlySet<string>,
+): boolean {
+  const match = /^(.+)-external(?:-\d+)?$/.exec(entryName);
+  if (!match?.[1]) {
+    return false;
+  }
+  return managedTargetPaths.has(path.resolve(path.join(root, match[1])));
 }
 
 function classifyRootKind(

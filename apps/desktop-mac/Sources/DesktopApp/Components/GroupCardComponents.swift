@@ -370,16 +370,16 @@ struct SharedGroupCard: View {
             let title: String
         }
 
+        let isManaged: Bool
+        let manageTitle: String
+        let manageHelpText: String?
+        let isManageDisabled: Bool
         let statusText: String?
         let isConflict: Bool
         let versionChoices: [VersionChoice]
         let selectedChoiceId: String?
         let showsLinkAction: Bool
         let showsIgnoreAction: Bool
-
-        var hasContent: Bool {
-            statusText != nil || versionChoices.count > 1 || showsLinkAction || showsIgnoreAction
-        }
     }
 
     private typealias RowItem = (
@@ -568,7 +568,8 @@ struct SharedGroupCard: View {
     }
 
     private var busyContentOpacity: Double {
-        isBusy ? 0.34 : 1.0
+        guard isBusy else { return 1.0 }
+        return displayMode.isLocalDiscovery ? 1.0 : 0.34
     }
 
     private var shouldShowPinnedIcon: Bool {
@@ -617,9 +618,12 @@ struct SharedGroupCard: View {
                     }
                 }
             }
-            if displayMode.isLocalDiscovery, let footer = localDiscoveryFooter, footer.hasContent {
-                dashedDivider
-                localDiscoveryFooterSection(footer)
+            if displayMode.isLocalDiscovery {
+                Spacer(minLength: 0)
+                if let footer = localDiscoveryFooter {
+                    dashedDivider
+                    localDiscoveryFooterSection(footer)
+                }
             }
         }
         .onChange(of: skillsCollapsed) { _, collapsed in
@@ -628,9 +632,13 @@ struct SharedGroupCard: View {
             }
         }
         .opacity(busyContentOpacity)
-        .modifier(ConditionalBlurModifier(isBlurred: isBusy, radius: 0.8))
+        .modifier(ConditionalBlurModifier(isBlurred: isBusy && !displayMode.isLocalDiscovery, radius: 0.8))
         .padding(scale.cardInset)
-        .frame(minHeight: minimumHeight, alignment: .topLeading)
+        .frame(
+            minHeight: minimumHeight,
+            maxHeight: displayMode.isLocalDiscovery ? .infinity : nil,
+            alignment: .topLeading
+        )
         .background(AppTheme.groupCardFill(for: theme))
         .clipShape(RoundedRectangle(cornerRadius: scale.cornerRadius))
         .overlay {
@@ -755,6 +763,8 @@ struct SharedGroupCard: View {
     private var headerAction: some View {
         if configurationNeedsRetry, let onRetryConfiguration {
             retryConfigurationButton(action: onRetryConfiguration)
+        } else if displayMode.isLocalDiscovery {
+            EmptyView()
         } else if showsPrimaryActionButton {
             importButton
         } else {
@@ -827,6 +837,13 @@ struct SharedGroupCard: View {
                         .foregroundStyle(AppTheme.textMuted(for: theme))
                         .lineLimit(2)
                         .fixedSize(horizontal: false, vertical: true)
+                        .frame(
+                            minHeight: displayMode.isLocalDiscovery ? 30 : nil,
+                            alignment: .topLeading
+                        )
+                } else if displayMode.isLocalDiscovery {
+                    Color.clear
+                        .frame(height: 30)
                 }
             }
         }
@@ -1310,8 +1327,46 @@ struct SharedGroupCard: View {
                 }
             }
 
-            if footer.showsLinkAction || footer.showsIgnoreAction {
-                HStack(spacing: 8) {
+            HStack(spacing: 6) {
+                if footer.isManaged {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(AppTheme.statusSuccess(for: theme))
+                    Text(footer.manageTitle)
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(AppTheme.statusSuccess(for: theme))
+                    Spacer(minLength: 0)
+                } else if isBusy {
+                    ProgressView()
+                        .controlSize(.small)
+                    Text(t("common.status.applying"))
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(AppTheme.textMuted(for: theme))
+                    Spacer(minLength: 0)
+                } else {
+                    Button {
+                        onActionButton?()
+                    } label: {
+                        Text(footer.manageTitle)
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(
+                                footer.isManageDisabled
+                                    ? AppTheme.textMuted(for: theme)
+                                    : AppTheme.pageBackground(for: theme)
+                            )
+                            .padding(.horizontal, 11)
+                            .frame(height: 28)
+                            .background(
+                                footer.isManageDisabled
+                                    ? AppTheme.documentBlock(for: theme)
+                                    : AppTheme.brand(for: accent, in: theme)
+                            )
+                            .clipShape(RoundedRectangle(cornerRadius: 7))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(footer.isManageDisabled)
+                    .help(footer.manageHelpText ?? footer.manageTitle)
+
                     if footer.showsLinkAction {
                         Button {
                             onLocalLinkAction?()
@@ -1319,17 +1374,16 @@ struct SharedGroupCard: View {
                             Text(t("import.local.discovery.action.link"))
                                 .font(.system(size: 11, weight: .medium))
                                 .foregroundStyle(AppTheme.textPrimary(for: theme))
-                                .padding(.horizontal, 9)
-                                .frame(height: 24)
+                                .padding(.horizontal, 10)
+                                .frame(height: 28)
                                 .background(AppTheme.documentBlock(for: theme))
-                                .clipShape(RoundedRectangle(cornerRadius: 6))
+                                .clipShape(RoundedRectangle(cornerRadius: 7))
                                 .overlay {
-                                    RoundedRectangle(cornerRadius: 6)
+                                    RoundedRectangle(cornerRadius: 7)
                                         .stroke(AppTheme.cardBorder(for: theme), lineWidth: 0.5)
                                 }
                         }
                         .buttonStyle(.plain)
-                        .disabled(isBusy)
                         .help(t("import.local.discovery.link_help"))
                     }
 
@@ -1343,15 +1397,15 @@ struct SharedGroupCard: View {
                                 .font(.system(size: 11, weight: .medium))
                                 .foregroundStyle(AppTheme.textMuted(for: theme))
                                 .padding(.horizontal, 6)
-                                .frame(height: 24)
+                                .frame(height: 28)
                                 .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
-                        .disabled(isBusy)
                         .help(t("import.local.discovery.ignore_help"))
                     }
                 }
             }
+            .frame(height: 28)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }

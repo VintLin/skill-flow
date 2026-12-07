@@ -1036,6 +1036,58 @@ describe.sequential("import page flow", () => {
     expect(group.importChoices).toHaveLength(0);
   });
 
+  test("scanLocalImportGroups ignores relocated -external backups and identical duplicate copies after takeover", async () => {
+    const codexSkillPath = await createLocalSkill(
+      process.env.SKILL_FLOW_TARGET_CODEX!,
+      "figma",
+      "figma",
+      "Inspect Figma files.",
+    );
+    await createLocalSkill(
+      process.env.SKILL_FLOW_TARGET_CURSOR!,
+      "figma",
+      "figma",
+      "Inspect Figma files.",
+    );
+
+    const app = new SkillFlowApp();
+    const imported = await app.importSource(codexSkillPath, {
+      selectedSkills: [
+        { uiId: "figma", selector: { kind: "repoPath", path: "." } },
+      ],
+      enabledTargets: ["codex"],
+    });
+    expect(imported.ok).toBe(true);
+    if (!imported.ok) return;
+    expect(imported.data).toMatchObject({ status: "ready" });
+
+    // Verify DeploymentPlanner created the relocated backup alongside the managed symlink.
+    const relocatedExists = await fs.stat(
+      path.join(process.env.SKILL_FLOW_TARGET_CODEX!, "figma-external", "SKILL.md"),
+    ).then(() => true).catch(() => false);
+    expect(relocatedExists).toBe(true);
+
+    // Relocated backup `figma-external` in Codex root + identical copy in Cursor root
+    // must NOT resurface as unmanaged skills on rescan.
+    const rescan = await app.scanLocalImportGroups();
+    expect(rescan.ok).toBe(true);
+    if (!rescan.ok) return;
+    expect(rescan.data.localScanGroups).toEqual([]);
+
+    // If the separate Cursor copy is later edited so its content diverges, rescan detects it.
+    await fs.writeFile(
+      path.join(process.env.SKILL_FLOW_TARGET_CURSOR!, "figma", "SKILL.md"),
+      skillDoc("figma", "Inspect Figma files (modified locally)."),
+      "utf8",
+    );
+    const divergentRescan = await app.scanLocalImportGroups();
+    expect(divergentRescan.ok).toBe(true);
+    if (!divergentRescan.ok) return;
+    expect(divergentRescan.data.localScanGroups).toHaveLength(1);
+    const cursorRealPath = await fs.realpath(path.join(process.env.SKILL_FLOW_TARGET_CURSOR!, "figma"));
+    expect(divergentRescan.data.localScanGroups[0].sourcePaths[0].path).toBe(cursorRealPath);
+  });
+
   test("previewImportSource supports quoted local paths with spaces", async () => {
     const parentPath = path.join(sandbox.sandboxRoot, "Path With Spaces");
     await fs.mkdir(parentPath, { recursive: true });
