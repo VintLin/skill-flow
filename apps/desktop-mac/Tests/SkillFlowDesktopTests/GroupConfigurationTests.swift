@@ -380,6 +380,162 @@ final class GroupConfigurationTests: XCTestCase {
         XCTAssertEqual(configuration.enabledGroupCount(for: .global, sourceIds: ["source-a", "source-b"]), 2)
     }
 
+    func testSetTargetUsesWorkspaceAvailableTargetsWhenSnapshotBindingsOnlyContainEnabledTargets() async throws {
+        let command = RecordingGroupConfigurationCommand()
+        let module = GroupConfiguration(commandFacade: command)
+        let snapshot = GroupConfiguration.SourceSnapshot(
+            sourceId: "ego-browser",
+            ownership: "managed",
+            selectionMode: "all",
+            leafs: [.init(id: "ego-browser:.", linkName: "ego-browser")],
+            selectedLeafIds: [],
+            enabledTargets: ["claude-code"],
+            targetLeafIdsByTarget: ["claude-code": ["ego-browser:."]]
+        )
+        module.applySnapshots([snapshot], availableTargets: ["antigravity", "claude-code", "codex", "grok-build"])
+
+        module.edit(
+            sourceId: "ego-browser",
+            scope: .global,
+            intent: .setTarget(identifier: "codex", enabled: true)
+        )
+        await module.waitForSettled(sourceId: "ego-browser", scope: .global)
+        XCTAssertEqual(module.state(for: "ego-browser", scope: .global)?.phase, .saved)
+        XCTAssertEqual(module.configuration(for: "ego-browser", scope: .global)?.enabledTargets, ["claude-code", "codex"])
+
+        module.edit(
+            sourceId: "ego-browser",
+            scope: .global,
+            intent: .setTarget(identifier: "codex", enabled: false)
+        )
+        await module.waitForSettled(sourceId: "ego-browser", scope: .global)
+        XCTAssertEqual(module.state(for: "ego-browser", scope: .global)?.phase, .saved)
+        XCTAssertEqual(module.configuration(for: "ego-browser", scope: .global)?.enabledTargets, ["claude-code"])
+
+        module.edit(
+            sourceId: "ego-browser",
+            scope: .global,
+            intent: .setTarget(identifier: "missing-agent", enabled: true)
+        )
+        XCTAssertEqual(module.state(for: "ego-browser", scope: .global)?.phase, .conflicted)
+    }
+
+    func testSetTargetAllowsDisablingAlreadyEnabledTargetAfterReplaceOrRemoval() async throws {
+        let command = RecordingGroupConfigurationCommand()
+        let module = GroupConfiguration(commandFacade: command)
+        let snapshot = GroupConfiguration.SourceSnapshot(
+            sourceId: "ego-browser",
+            ownership: "managed",
+            selectionMode: "all",
+            leafs: [.init(id: "ego-browser:.", linkName: "ego-browser")],
+            selectedLeafIds: [],
+            enabledTargets: ["claude-code"],
+            targetLeafIdsByTarget: ["claude-code": ["ego-browser:."]]
+        )
+        module.applySnapshots([snapshot], availableTargets: ["codex"])
+
+        module.edit(
+            sourceId: "ego-browser",
+            scope: .global,
+            intent: .replace(.init(selectedLeafIds: ["ego-browser:."], enabledTargets: ["claude-code", "codex", "grok-build"]))
+        )
+        await module.waitForSettled(sourceId: "ego-browser", scope: .global)
+
+        // Disabling a target currently enabled in desired configuration must work even if it is not in availableTargets.
+        module.edit(
+            sourceId: "ego-browser",
+            scope: .global,
+            intent: .setTarget(identifier: "grok-build", enabled: false)
+        )
+        await module.waitForSettled(sourceId: "ego-browser", scope: .global)
+        XCTAssertEqual(module.state(for: "ego-browser", scope: .global)?.phase, .saved)
+        XCTAssertEqual(module.configuration(for: "ego-browser", scope: .global)?.enabledTargets, ["claude-code", "codex"])
+    }
+
+    func testRefreshWithEnabledOnlyBindingsDoesNotConflictInFlightTargetEnable() async throws {
+        let command = RecordingGroupConfigurationCommand()
+        await command.pauseNextApply()
+        let module = GroupConfiguration(commandFacade: command)
+        let snapshot = GroupConfiguration.SourceSnapshot(
+            sourceId: "ego-browser",
+            ownership: "managed",
+            selectionMode: "all",
+            leafs: [.init(id: "ego-browser:.", linkName: "ego-browser")],
+            selectedLeafIds: [],
+            enabledTargets: ["claude-code"],
+            targetLeafIdsByTarget: ["claude-code": ["ego-browser:."]]
+        )
+        module.applySnapshots([snapshot], availableTargets: ["claude-code", "codex"])
+
+        module.edit(
+            sourceId: "ego-browser",
+            scope: .global,
+            intent: .setTarget(identifier: "codex", enabled: true)
+        )
+        await waitUntil { await command.calls().count == 1 }
+
+        module.applySnapshots([snapshot], availableTargets: ["claude-code", "codex"])
+        XCTAssertEqual(module.state(for: "ego-browser", scope: .global)?.phase, .saving)
+
+        await command.releaseApply()
+        await module.waitForSettled(sourceId: "ego-browser", scope: .global)
+        XCTAssertEqual(module.state(for: "ego-browser", scope: .global)?.phase, .saved)
+        XCTAssertEqual(module.configuration(for: "ego-browser", scope: .global)?.enabledTargets, ["claude-code", "codex"])
+    }
+
+    func testFinishSaveHonorsBackendDraftWhenSummaryOmitsFlatConfigurationFields() async throws {
+        let command = RecordingGroupConfigurationCommand()
+        await command.setCustomNextResponse(
+            BridgeResponse(
+                protocolVersion: "1.0",
+                requestId: UUID().uuidString,
+                command: .apply,
+                ok: true,
+                data: AnyCodable([
+                    "draft": [
+                        "selectedLeafIds": ["alpha-a", "alpha-b"],
+                        "enabledTargets": ["codex", "cursor"],
+                        "expectedUpdatedAt": "2026-12-07T13:00:00.000Z",
+                    ],
+                    "summary": [
+                        "source": ["id": "alpha"],
+                        "bindings": [
+                            "selectedLeafIds": ["alpha-a", "alpha-b"],
+                            "targets": [
+                                "codex": ["enabled": true, "leafIds": ["alpha-a", "alpha-b"]],
+                                "cursor": ["enabled": true, "leafIds": ["alpha-a", "alpha-b"]],
+                            ],
+                        ],
+                    ],
+                ]),
+                warnings: [],
+                errors: []
+            )
+        )
+        let module = GroupConfiguration(commandFacade: command)
+        var savedConfiguration: GroupConfiguration.Configuration?
+        module.onSaved = { _, _, configuration in
+            savedConfiguration = configuration
+        }
+        module.applySnapshots([makeSnapshot()], availableTargets: ["codex", "cursor"])
+
+        module.edit(
+            sourceId: "alpha",
+            scope: .global,
+            intent: .setTarget(identifier: "cursor", enabled: true)
+        )
+        await module.waitForSettled(sourceId: "alpha", scope: .global)
+
+        XCTAssertEqual(
+            savedConfiguration,
+            .init(
+                selectedLeafIds: ["alpha-a", "alpha-b"],
+                enabledTargets: ["codex", "cursor"],
+                expectedUpdatedAt: "2026-12-07T13:00:00.000Z"
+            )
+        )
+    }
+
     private func waitUntil(
         timeout: Duration = .seconds(1),
         condition: @escaping @MainActor () async -> Bool
@@ -406,6 +562,7 @@ private actor GroupConfigurationCommandStore {
     var shouldFailNext = false
     var shouldPauseNext = false
     var responseRevisions: [String] = []
+    var customNextResponse: BridgeResponse?
     var release: CheckedContinuation<Void, Never>?
 
     func apply(
@@ -435,6 +592,11 @@ private actor GroupConfigurationCommandStore {
             throw NSError(domain: "GroupConfigurationTests", code: 1)
         }
 
+        if let customNextResponse {
+            self.customNextResponse = nil
+            return customNextResponse
+        }
+
         let nextRevision = responseRevisions.isEmpty ? expectedUpdatedAt : responseRevisions.removeFirst()
         return .configurationSuccess(
             selectedLeafIds: selectedLeafIds,
@@ -445,6 +607,10 @@ private actor GroupConfigurationCommandStore {
 
     func setResponseRevisions(_ revisions: [String]) {
         responseRevisions = revisions
+    }
+
+    func setCustomNextResponse(_ response: BridgeResponse) {
+        customNextResponse = response
     }
 
     func pauseNextApply() {
@@ -498,6 +664,10 @@ private final class RecordingGroupConfigurationCommand: DesktopSourceApplying, @
 
     func setResponseRevisions(_ revisions: [String]) async {
         await store.setResponseRevisions(revisions)
+    }
+
+    func setCustomNextResponse(_ response: BridgeResponse) async {
+        await store.setCustomNextResponse(response)
     }
 }
 

@@ -426,10 +426,10 @@ final class SourceManagement {
 
         delegate?.applyCachedGroupCardEnrichment(data)
         applyPinnedSourceIds(data)
-        applySummaries(parseSummariesPayload(data))
         if let availableTargets = data["availableTargets"] as? [String] {
             detectedTargets.formUnion(availableTargets)
         }
+        applySummaries(parseSummariesPayload(data))
         if let agentDisplayOrder = data["agentDisplayOrder"] as? [String] {
             delegate?.applyAgentDisplayOrder(agentDisplayOrder)
         }
@@ -584,15 +584,14 @@ final class SourceManagement {
         pruneStateMaps(allowedSourceIds: Set(summaries.map(\.sourceId)))
         summariesById = Dictionary(summaries.map { ($0.sourceId, $0) }, uniquingKeysWith: { first, _ in first })
         allSummaries = summaries
+        for summary in summaries {
+            detectedTargets.formUnion(summary.enabledTargets)
+        }
         delegate?.applyGroupConfigurationSummaries(summaries)
         delegate?.updateSourceIds(summaries.map(\.sourceId))
 
         if let first = summaries.first, delegate?.selectedSourceId == nil || !(summaries.map(\.sourceId).contains(delegate?.selectedSourceId ?? "")) {
             delegate?.selectSource(first.sourceId)
-        }
-
-        for summary in summaries {
-            detectedTargets.formUnion(summary.enabledTargets)
         }
     }
 

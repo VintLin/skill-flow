@@ -160,6 +160,228 @@ final class MainViewModelSelectionTests: XCTestCase {
         XCTAssertEqual(model.detailSnapshot(for: "alpha")?.targets.map(\.id), ["cursor"])
     }
 
+    func testSingleTargetToggleWorksWhenBackendBindingsOnlyIncludeEnabledTargets() async throws {
+        let fixture = try TestFixture.install()
+        var fixtureState = TestFixture.State.baseline
+        fixtureState.omitDisabledBindingsTargets = true
+        fixtureState.availableTargets = ["codex", "antigravity", "claude-code", "grok-build"]
+        fixtureState.sources["ego-browser"] = TestFixture.SourceState(
+            kind: "local",
+            displayName: "ego-browser",
+            locator: "/Applications/ego lite.app/Resources/ego-skills/ego-browser",
+            starCount: nil,
+            metadataStatus: "ready",
+            metadataProvider: "local",
+            metadataReasonCode: nil,
+            health: "ACTIVE",
+            updatedAt: "2026-12-07T07:00:52.612Z",
+            leafs: [
+                TestFixture.LeafState(
+                    id: "ego-browser:.",
+                    linkName: "ego-browser",
+                    name: "ego-browser",
+                    description: "Browser automation skill.",
+                    metadataWarnings: []
+                )
+            ],
+            selectedLeafIds: [],
+            enabledTargets: ["claude-code"],
+            targetLeafIdsByTarget: ["claude-code": ["ego-browser:."]],
+            applyFailures: []
+        )
+        fixtureState.sources["ego-browser"]?.selectionMode = "all"
+        try fixture.reset(state: fixtureState)
+
+        let appState = DesktopAppState()
+        appState.settings.agentDisplayPreferences = AgentDisplayCatalog.defaultPreferences().map {
+            AgentDisplayPreference(
+                targetId: $0.targetId,
+                isVisible: ["codex", "antigravity", "grok-build"].contains($0.targetId),
+                sortOrder: $0.sortOrder
+            )
+        }
+
+        let model = MainViewModel(bridgeClient: BridgeClient())
+        model.bindRouteState(appState)
+        await model.bootstrap()
+
+        // 1. Turning ON a single visible target when only hidden claude-code was initially enabled must succeed.
+        await model.setTargetEnabled("codex", enabled: true, sourceId: "ego-browser", expectedCurrentEnabled: false)
+        XCTAssertEqual(model.saveState(for: "ego-browser").phase, .saved)
+        XCTAssertEqual(
+            model.groupCards.first(where: { $0.id == "ego-browser" })?.targets.first(where: { $0.id == "codex" })?.isEnabled,
+            true
+        )
+
+        // 2. Turning OFF that single target must also succeed.
+        await model.setTargetEnabled("codex", enabled: false, sourceId: "ego-browser", expectedCurrentEnabled: true)
+        XCTAssertEqual(model.saveState(for: "ego-browser").phase, .saved)
+        XCTAssertEqual(
+            model.groupCards.first(where: { $0.id == "ego-browser" })?.targets.first(where: { $0.id == "codex" })?.isEnabled,
+            false
+        )
+
+        // 3. Selecting all targets and then turning OFF a single visible target must also succeed.
+        await model.toggleAllTargets(sourceId: "ego-browser")
+        XCTAssertEqual(model.saveState(for: "ego-browser").phase, .saved)
+        await model.setTargetEnabled("antigravity", enabled: false, sourceId: "ego-browser", expectedCurrentEnabled: true)
+        XCTAssertEqual(model.saveState(for: "ego-browser").phase, .saved)
+        XCTAssertEqual(
+            model.groupCards.first(where: { $0.id == "ego-browser" })?.targets.first(where: { $0.id == "antigravity" })?.isEnabled,
+            false
+        )
+        XCTAssertEqual(
+            model.groupCards.first(where: { $0.id == "ego-browser" })?.targets.first(where: { $0.id == "codex" })?.isEnabled,
+            true
+        )
+    }
+
+    func testImportPageInstalledCardPreservesHiddenTargetsAndResolvesPreviewSkillIds() async throws {
+        let fixture = try TestFixture.install()
+        var fixtureState = TestFixture.State.baseline
+        fixtureState.omitDisabledBindingsTargets = true
+        fixtureState.availableTargets = ["codex", "antigravity", "claude-code", "grok-build"]
+        fixtureState.sources["devops-tools"] = TestFixture.SourceState(
+            kind: "github",
+            displayName: "DevOps Tools",
+            locator: "https://github.com/acme/devops-tools",
+            canonicalRepo: "acme/devops-tools",
+            starCount: 42,
+            metadataStatus: "ready",
+            metadataProvider: "github",
+            metadataReasonCode: nil,
+            health: "ACTIVE",
+            updatedAt: "2026-12-07T07:00:52.612Z",
+            leafs: [
+                TestFixture.LeafState(
+                    id: "devops-tools:plugins/devops/skills/disk-hygiene",
+                    linkName: "disk-hygiene",
+                    name: "Disk Hygiene",
+                    description: "Clean up disks.",
+                    metadataWarnings: []
+                ),
+                TestFixture.LeafState(
+                    id: "devops-tools:plugins/devops/skills/session-recovery",
+                    linkName: "session-recovery",
+                    name: "Session Recovery",
+                    description: "Recover sessions.",
+                    metadataWarnings: []
+                ),
+            ],
+            selectedLeafIds: [
+                "devops-tools:plugins/devops/skills/disk-hygiene",
+                "devops-tools:plugins/devops/skills/session-recovery",
+            ],
+            enabledTargets: ["claude-code"],
+            targetLeafIdsByTarget: [
+                "claude-code": [
+                    "devops-tools:plugins/devops/skills/disk-hygiene",
+                    "devops-tools:plugins/devops/skills/session-recovery",
+                ]
+            ],
+            applyFailures: []
+        )
+        try fixture.reset(state: fixtureState)
+
+        let appState = DesktopAppState()
+        appState.settings.agentDisplayPreferences = AgentDisplayCatalog.defaultPreferences().map {
+            AgentDisplayPreference(
+                targetId: $0.targetId,
+                isVisible: ["codex", "antigravity", "grok-build"].contains($0.targetId),
+                sortOrder: $0.sortOrder
+            )
+        }
+
+        let model = MainViewModel(bridgeClient: BridgeClient())
+        model.bindRouteState(appState)
+        await model.bootstrap()
+
+        let container = ImportScreenContainer(
+            state: appState,
+            mainViewModel: model
+        )
+
+        let installedCard = ImportViewModel.Card(
+            id: "acme/devops-tools",
+            title: "DevOps Tools",
+            locator: "https://github.com/acme/devops-tools",
+            canonicalRepo: "acme/devops-tools",
+            isInstalledLocally: true,
+            aliases: [],
+            summary: "",
+            subtitle: "acme/devops-tools",
+            stats: .init(skillCount: 3, downloadCount: nil, starCount: 42, githubURL: nil),
+            skillsLoading: false,
+            targetsLoading: false,
+            skills: [
+                .init(
+                    id: "skill_disk_hygiene",
+                    title: "Disk Hygiene",
+                    summary: "",
+                    selectedByDefault: true,
+                    selection: .init(
+                        uiId: "skill_disk_hygiene",
+                        selector: .repoPath("plugins/devops/skills/disk-hygiene")
+                    )
+                ),
+                .init(
+                    id: "skill_session_recovery",
+                    title: "Session Recovery",
+                    summary: "",
+                    selectedByDefault: true,
+                    selection: .init(
+                        uiId: "skill_session_recovery",
+                        selector: .repoPath("plugins/devops/skills/session-recovery")
+                    )
+                ),
+                .init(
+                    id: "skill_new_upstream_only",
+                    title: "New Upstream Skill",
+                    summary: "",
+                    selectedByDefault: false,
+                    selection: .init(
+                        uiId: "skill_new_upstream_only",
+                        selector: .repoPath("plugins/devops/skills/new-upstream-only")
+                    )
+                ),
+            ],
+            targets: [
+                .init(id: "codex", selectedByDefault: false),
+                .init(id: "antigravity", selectedByDefault: false),
+                .init(id: "grok-build", selectedByDefault: false),
+            ]
+        )
+
+        func waitSettled() async {
+            let deadline = ContinuousClock.now + .seconds(2)
+            while ContinuousClock.now < deadline {
+                let phase = model.saveState(for: "devops-tools").phase
+                if phase != .saving && phase != .pending {
+                    return
+                }
+                try? await Task.sleep(for: .milliseconds(10))
+            }
+        }
+
+        // 1. Enabling a single visible target must preserve hidden claude-code and not conflict on preview skill uiIds.
+        container.setTarget("codex", enabled: true, for: installedCard)
+        await waitSettled()
+        XCTAssertEqual(model.saveState(for: "devops-tools").phase, .saved)
+        XCTAssertEqual(model.draft(for: "devops-tools")?.enabledTargets, ["claude-code", "codex"])
+
+        // 2. Toggling all visible targets on the Import page must also preserve hidden claude-code.
+        container.toggleAllTargets(for: installedCard)
+        await waitSettled()
+        XCTAssertEqual(model.saveState(for: "devops-tools").phase, .saved)
+        XCTAssertEqual(model.draft(for: "devops-tools")?.enabledTargets, ["antigravity", "claude-code", "codex", "grok-build"])
+
+        // 3. Toggling a single skill using its preview uiId must resolve to the installed leafId and save cleanly.
+        container.setSkill("skill_session_recovery", enabled: false, for: installedCard)
+        await waitSettled()
+        XCTAssertEqual(model.saveState(for: "devops-tools").phase, .saved)
+        XCTAssertEqual(model.draft(for: "devops-tools")?.selectedLeafIds, ["devops-tools:plugins/devops/skills/disk-hygiene"])
+    }
+
     func testImportPageTargetIdsFollowSettingsVisibility() async throws {
         let fixture = try TestFixture.install()
         try fixture.reset(state: .baseline)
@@ -2778,6 +3000,7 @@ private struct TestFixture {
         var inspectFailuresRemainingBySourceId: [String: Int] = [:]
         var inspectPayloadModeBySourceId: [String: String] = [:]
         var pendingUpdatesBySourceId: [String: PendingUpdateState] = [:]
+        var omitDisabledBindingsTargets = false
 
         static let baseline = State(
             availableTargets: ["cursor", "claude-code"],
@@ -3247,8 +3470,12 @@ private struct TestFixture {
         const enabledTargets = source.enabledTargets || [];
         const bindingsTargets = {};
         for (const targetId of targetIds) {
+          const isEnabled = enabledTargets.includes(targetId);
+          if (state.omitDisabledBindingsTargets && !isEnabled) {
+            continue;
+          }
           bindingsTargets[targetId] = {
-            enabled: enabledTargets.includes(targetId),
+            enabled: isEnabled,
             leafIds: (source.targetLeafIdsByTarget && source.targetLeafIdsByTarget[targetId]) || []
           };
         }

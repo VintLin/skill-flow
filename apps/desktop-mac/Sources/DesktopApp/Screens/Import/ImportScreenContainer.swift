@@ -382,36 +382,44 @@ final class ImportScreenContainer {
             return
         }
         let current = draft(for: card)
+        let visibleTargetIds = Set(card.targets.map(\.id))
+        let hiddenTargetIds = card.isInstalledLocally
+            ? current.enabledTargetIds.filter { !visibleTargetIds.contains($0) }
+            : []
         let enabledTargetIds = Set(current.enabledTargetIds)
-        let nextTargetIds: [String]
+        let nextVisibleTargetIds: [String]
 
         if enabled {
-            nextTargetIds = card.targets.map(\.id).filter { enabledTargetIds.union([targetId]).contains($0) }
+            nextVisibleTargetIds = card.targets.map(\.id).filter { enabledTargetIds.union([targetId]).contains($0) }
         } else {
-            nextTargetIds = card.targets.map(\.id).filter { enabledTargetIds.subtracting([targetId]).contains($0) }
+            nextVisibleTargetIds = card.targets.map(\.id).filter { enabledTargetIds.subtracting([targetId]).contains($0) }
         }
 
         let nextDraft = ImportDraftState(
             selectedSkills: current.selectedSkills,
-            enabledTargetIds: nextTargetIds
+            enabledTargetIds: hiddenTargetIds + nextVisibleTargetIds
         )
         persistDraft(nextDraft, for: card)
     }
 
     func toggleAllTargets(for card: ImportViewModel.Card) {
         let current = draft(for: card)
+        let visibleTargetIds = Set(card.targets.map(\.id))
+        let hiddenTargetIds = card.isInstalledLocally
+            ? current.enabledTargetIds.filter { !visibleTargetIds.contains($0) }
+            : []
         let lockedTargetIds = Set(card.targets.filter(\.isLocked).map(\.id))
         let editableTargetIds = card.targets.map(\.id).filter { !lockedTargetIds.contains($0) }
         let selectedTargetIds = Set(current.enabledTargetIds)
         let editableSelectedCount = editableTargetIds.filter { selectedTargetIds.contains($0) }.count
         let nextEditableTargetIds = editableSelectedCount == editableTargetIds.count ? [] : editableTargetIds
-        let nextTargetIds = card.targets.map(\.id).filter {
+        let nextVisibleTargetIds = card.targets.map(\.id).filter {
             lockedTargetIds.contains($0) || nextEditableTargetIds.contains($0)
         }
 
         let nextDraft = ImportDraftState(
             selectedSkills: current.selectedSkills,
-            enabledTargetIds: nextTargetIds
+            enabledTargetIds: hiddenTargetIds + nextVisibleTargetIds
         )
         persistDraft(nextDraft, for: card)
     }

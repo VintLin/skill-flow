@@ -332,6 +332,9 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
         )
         self.collectionLogic = CollectionLogic(commandFacade: resolvedCommandFacade)
 
+        groupConfiguration.availableTargetsProvider = { [weak self] in
+            self?.selectableTargetIdsForConfiguration()
+        }
         groupConfiguration.onWarnings = { [weak self] warnings in
             self?.applyWarningsFromApplyResponse(warnings)
         }
@@ -1226,12 +1229,17 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
         if !card.skills.isEmpty {
             let selectedSkillIds = Set(ImportSkillSelectionResolver.selectedSkillIds(for: card.skills, draft: draft))
             for skill in card.skills {
+                let isSelected = selectedSkillIds.contains(skill.id)
+                let resolvedLeafId = importLeafId(for: skill, summary: summary)
+                if resolvedLeafId == nil && !isSelected {
+                    continue
+                }
                 groupConfiguration.edit(
                     sourceId: summary.sourceId,
                     scope: currentProjectScope(),
                     intent: .setSkill(
-                        identifier: skill.id,
-                        enabled: selectedSkillIds.contains(skill.id)
+                        identifier: resolvedLeafId ?? skill.id,
+                        enabled: isSelected
                     )
                 )
             }
@@ -1285,20 +1293,12 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
 
     func setSkillEnabled(_ leafId: String, enabled: Bool, sourceId: String? = nil) async {
         guard isCurrentProjectScopeAvailable else { return }
-        guard let sourceId = resolveSourceId(sourceId), let summary = sourceManagement.summary(for: sourceId), var draft = draft(for: sourceId) else { return }
+        guard let sourceId = resolveSourceId(sourceId), let summary = sourceManagement.summary(for: sourceId), let draft = draft(for: sourceId) else { return }
         guard summary.leafs.contains(where: { $0.id == leafId }) else { return }
 
         let selectedLeafIds = Set(draft.selectedLeafIds)
         guard selectedLeafIds.contains(leafId) != enabled else { return }
 
-        let nextSelectedLeafIds: [String]
-        if enabled {
-            nextSelectedLeafIds = summary.leafs.map(\.id).filter { selectedLeafIds.union([leafId]).contains($0) }
-        } else {
-            nextSelectedLeafIds = summary.leafs.map(\.id).filter { selectedLeafIds.subtracting([leafId]).contains($0) }
-        }
-
-        draft.selectedLeafIds = nextSelectedLeafIds
         groupConfiguration.edit(
             sourceId: sourceId,
             scope: currentProjectScope(),
@@ -1330,17 +1330,11 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
 
     func setTargetEnabled(_ target: String, enabled: Bool, sourceId: String? = nil, expectedCurrentEnabled: Bool? = nil) async {
         guard isCurrentProjectScopeAvailable else { return }
-        guard let groupId = resolveSourceId(sourceId), var draft = draft(for: groupId) else { return }
+        guard let groupId = resolveSourceId(sourceId), let draft = draft(for: groupId) else { return }
 
         let currentlyEnabled = draft.enabledTargets.contains(target)
         if let expectedCurrentEnabled, currentlyEnabled != expectedCurrentEnabled { return }
         guard currentlyEnabled != enabled else { return }
-
-        if enabled {
-            draft.enabledTargets = normalizedTargets(draft.enabledTargets + [target])
-        } else {
-            draft.enabledTargets.removeAll { $0 == target }
-        }
 
         groupConfiguration.edit(
             sourceId: groupId,
@@ -2501,7 +2495,16 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
         }
     }
 
+    private func selectableTargetIdsForConfiguration() -> Set<String> {
+        let customTargetIds = Set((routeState?.settings.customAgents ?? []).map(\.id))
+        if detectedTargets.isEmpty {
+            return Set(AgentDisplayCatalog.defaultTargetOrder).union(customTargetIds)
+        }
+        return detectedTargets.union(customTargetIds)
+    }
+
     func applyGroupConfigurationSummaries(_ summaries: [SourceManagement.WorkflowSummary]) {
+        detectedTargets = sourceManagement.detectedTargetIds()
         groupConfiguration.applySnapshots(summaries.map(GroupConfiguration.SourceSnapshot.init(summary:)))
     }
 

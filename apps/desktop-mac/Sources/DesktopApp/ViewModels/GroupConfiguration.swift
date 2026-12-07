@@ -107,7 +107,9 @@ final class GroupConfiguration {
     private var snapshotsBySourceId: [String: SourceSnapshot] = [:]
     private var entries: [Key: Entry] = [:]
     private var persistedConfigurations: [Key: Configuration] = [:]
+    private var availableTargets: Set<String>?
 
+    var availableTargetsProvider: (() -> Set<String>?)?
     var onWarnings: (([BridgeIssue]) -> Void)?
     var onResponse: ((BridgeResponse) -> Void)?
     var onFailure: ((Error) -> Void)?
@@ -118,7 +120,10 @@ final class GroupConfiguration {
         self.commandFacade = commandFacade
     }
 
-    func applySnapshots(_ snapshots: [SourceSnapshot]) {
+    func applySnapshots(_ snapshots: [SourceSnapshot], availableTargets: Set<String>? = nil) {
+        if let availableTargets {
+            self.availableTargets = availableTargets
+        }
         let nextSnapshots = Dictionary(uniqueKeysWithValues: snapshots.map { ($0.sourceId, $0) })
         snapshotsBySourceId = nextSnapshots
         entries = entries.filter { nextSnapshots[$0.key.sourceId] != nil }
@@ -437,10 +442,16 @@ final class GroupConfiguration {
                 expectedUpdatedAt: entry.desired.expectedUpdatedAt
             )
         case .setTarget(let identifier, let enabled):
-            let availableTargetIds = entry.snapshot.targetLeafIdsByTarget.isEmpty
-                ? Set(entry.desired.enabledTargets).union([identifier])
-                : Set(entry.snapshot.targetLeafIdsByTarget.keys).union(entry.snapshot.enabledTargets)
-            guard availableTargetIds.contains(identifier) else { return nil }
+            if enabled {
+                if let availableTargetIds = resolvedAvailableTargetIds(for: entry),
+                   !availableTargetIds.contains(identifier) {
+                    return nil
+                }
+            } else if !entry.desired.enabledTargets.contains(identifier),
+                      let availableTargetIds = resolvedAvailableTargetIds(for: entry),
+                      !availableTargetIds.contains(identifier) {
+                return nil
+            }
             var targets = Set(entry.desired.enabledTargets)
             if enabled {
                 targets.insert(identifier)
@@ -455,6 +466,19 @@ final class GroupConfiguration {
         }
     }
 
+    private func resolvedAvailableTargetIds(for entry: Entry) -> Set<String>? {
+        if let provided = availableTargetsProvider?() {
+            return provided.union(entry.snapshot.enabledTargets)
+        }
+        if let availableTargets {
+            return availableTargets.union(entry.snapshot.enabledTargets)
+        }
+        if entry.snapshot.targetLeafIdsByTarget.isEmpty {
+            return nil
+        }
+        return Set(entry.snapshot.targetLeafIdsByTarget.keys).union(entry.snapshot.enabledTargets)
+    }
+
     private func resolveLeafId(_ identifier: String, in snapshot: SourceSnapshot) -> String? {
         snapshot.leafs.first { leaf in
             leaf.id == identifier || leaf.linkName == identifier || leaf.id.hasSuffix(":\(identifier)")
@@ -463,11 +487,13 @@ final class GroupConfiguration {
 
     private func hasStaleSkillSelection(_ entry: Entry) -> Bool {
         let availableLeafIds = Set(entry.snapshot.leafs.map(\.id))
-        let availableTargetIds = entry.snapshot.targetLeafIdsByTarget.isEmpty
-            ? Set(entry.desired.enabledTargets)
-            : Set(entry.snapshot.targetLeafIdsByTarget.keys).union(entry.snapshot.enabledTargets)
-        return entry.desired.selectedLeafIds.contains { !availableLeafIds.contains($0) }
-            || entry.desired.enabledTargets.contains { !availableTargetIds.contains($0) }
+        if entry.desired.selectedLeafIds.contains(where: { !availableLeafIds.contains($0) }) {
+            return true
+        }
+        guard let availableTargetIds = resolvedAvailableTargetIds(for: entry) else {
+            return false
+        }
+        return entry.desired.enabledTargets.contains { !availableTargetIds.contains($0) }
     }
 
     private func baseline(for snapshot: SourceSnapshot) -> Configuration {
@@ -499,8 +525,12 @@ final class GroupConfiguration {
         let summary = data["summary"] as? [String: Any] ?? data
         let responseDraft = data["draft"] as? [String: Any]
         return normalize(Configuration(
-            selectedLeafIds: summary["selectedLeafIds"] as? [String] ?? fallback.selectedLeafIds,
-            enabledTargets: summary["enabledTargets"] as? [String] ?? fallback.enabledTargets,
+            selectedLeafIds: summary["selectedLeafIds"] as? [String]
+                ?? responseDraft?["selectedLeafIds"] as? [String]
+                ?? fallback.selectedLeafIds,
+            enabledTargets: summary["enabledTargets"] as? [String]
+                ?? responseDraft?["enabledTargets"] as? [String]
+                ?? fallback.enabledTargets,
             expectedUpdatedAt: summary["expectedUpdatedAt"] as? String
                 ?? responseDraft?["expectedUpdatedAt"] as? String
                 ?? fallback.expectedUpdatedAt
