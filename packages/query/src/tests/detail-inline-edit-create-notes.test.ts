@@ -55,25 +55,4 @@ describe.sequential("detail inline editing and local skill creation", () => {
     expect(traversal.ok).toBe(false);
     if (!traversal.ok) expect(traversal.errors[0]?.code).toBe("DOCUMENT_PATH_INVALID");
   });
-
-  test("creates a managed local skill and retains it when a target deployment fails", async () => {
-    const app = new SkillFlowApp();
-    const created = await app.createLocalSkill({
-      name: "Daily Review",
-      description: "Review the current worktree.",
-      enabledTargets: [],
-    });
-    expect(created.ok).toBe(true);
-    if (!created.ok) return;
-    expect(created.data.sourceId).toBe("daily-review");
-    expect(await fs.readFile(path.join(created.data.sourcePath, "SKILL.md"), "utf8")).toContain("name: daily-review");
-
-    const conflict = await app.createLocalSkill({
-      name: "Daily Review",
-      description: "Another description.",
-      enabledTargets: [],
-    });
-    expect(conflict.ok).toBe(false);
-    if (!conflict.ok) expect(conflict.errors[0]?.code).toBe("SOURCE_EXISTS");
-  });
 });

@@ -75,8 +75,24 @@ final class ImportScreenContainer {
         mainViewModel.importPageMode
     }
 
+    var externalSkillCandidates: [SourceManagement.ExternalSkillCandidate] {
+        mainViewModel.externalSkillCandidates
+    }
+
     func setImportPageMode(_ mode: ImportPageMode) {
         mainViewModel.importPageMode = mode
+    }
+
+    func migrateExternalCandidate(_ candidate: SourceManagement.ExternalSkillCandidate) async {
+        await mainViewModel.migrateExternalCandidate(candidate)
+    }
+
+    func observeExternalCandidate(_ candidate: SourceManagement.ExternalSkillCandidate) async {
+        await mainViewModel.observeExternalCandidate(candidate)
+    }
+
+    func ignoreExternalCandidate(_ candidate: SourceManagement.ExternalSkillCandidate) {
+        mainViewModel.ignoreExternalCandidate(candidate)
     }
 
     func snapshot(locale: Locale) -> Snapshot? {
@@ -90,8 +106,12 @@ final class ImportScreenContainer {
             submittedQuery: mainViewModel.importSubmittedQuery,
             recommendations: recommendations
         )
+        let effectivePhase: ImportLoadPhase =
+            (mainViewModel.importSubmittedQuery.isEmpty && mainViewModel.importPageMode == .localScan)
+                ? mainViewModel.localImportScanPhase
+                : mainViewModel.importSearchPhase
         return Snapshot(
-            searchPhase: mainViewModel.importSearchPhase,
+            searchPhase: effectivePhase,
             submittedQuery: mainViewModel.importSubmittedQuery,
             content: viewModel.content,
             importingGroupId: mainViewModel.importingImportGroupId,

@@ -392,7 +392,6 @@ struct MainView: View {
 
     @State private var updateButtonRotation: Double = 0
     @State private var projectToForget: String?
-    @State private var projectScopePopoverProjectId: String?
     @State private var searchFocusResetToken = 0
     @State private var isHomeSidebarVisible = true
     @State private var homeAgentDragFrames: [String: CGRect] = [:]
@@ -408,16 +407,8 @@ struct MainView: View {
     @State private var renameDraft = ""
     @State private var renameOriginalDisplayName = ""
     @State private var isGroupEditorPresented = false
-    @State private var isNewLocalSkillPresented = false
-    @State private var newLocalSkillName = ""
-    @State private var newLocalSkillDescription = ""
-    @State private var newLocalSkillTargets = Set<String>()
     @State private var isUpdateDetailPresented = false
-    @State private var isAgentDrawerPresented = false
-    @State private var isBulkTagSheetPresented = false
-    @State private var isBulkTargetSheetPresented = false
-    @State private var bulkTagDraft = ""
-    @State private var bulkTargetIds = Set<String>()
+    @State private var copyConfigSourceAgentId: String?
     @State private var groupEditorTab: GroupEditorTab = .create
     @State private var groupEditorName = ""
     @State private var groupEditorSelectedSkills = Set<CollectionSkillRef>()
@@ -584,6 +575,48 @@ struct MainView: View {
                     .zIndex(60)
                 }
 
+                if let sourceAgentId = copyConfigSourceAgentId {
+                    let targetIds = viewModel.visibleTargetIds().filter { $0 != sourceAgentId }
+                    ZStack {
+                        Color.black.opacity(theme == .dark ? 0.35 : 0.18)
+                            .ignoresSafeArea()
+                            .contentShape(Rectangle())
+                            .onTapGesture {
+                                copyConfigSourceAgentId = nil
+                            }
+
+                        CopyAgentConfigDialog(
+                            sourceAgentId: sourceAgentId,
+                            sourceAgentLabel: viewModel.importTargetLabel(for: sourceAgentId),
+                            targetAgentIds: targetIds,
+                            labelForAgent: { viewModel.importTargetLabel(for: $0) },
+                            isBusy: viewModel.isCopyingAgentConfiguration,
+                            theme: theme,
+                            accent: accent,
+                            locale: locale,
+                            onCancel: {
+                                copyConfigSourceAgentId = nil
+                            },
+                            onConfirm: { targetId, conflictPolicy in
+                                Task {
+                                    let ok = await viewModel.copyAgentConfiguration(
+                                        fromAgentId: sourceAgentId,
+                                        toAgentId: targetId,
+                                        conflictPolicy: conflictPolicy
+                                    )
+                                    if ok {
+                                        copyConfigSourceAgentId = nil
+                                    }
+                                }
+                            }
+                        )
+                        .frame(maxWidth: 420)
+                        .shadow(color: AppTheme.softShadow(for: theme), radius: 18, y: 8)
+                    }
+                    .transition(.opacity)
+                    .zIndex(62)
+                }
+
                 MainToastOverlayView(viewModel: viewModel, theme: theme)
             }
         }
@@ -605,72 +638,6 @@ struct MainView: View {
                 onClose: { isUpdateDetailPresented = false }
             )
             .environment(\.locale, locale)
-        }
-        .sheet(isPresented: $isNewLocalSkillPresented) {
-            NewLocalSkillSheet(
-                name: $newLocalSkillName,
-                description: $newLocalSkillDescription,
-                enabledTargets: $newLocalSkillTargets,
-                targetIds: viewModel.visibleTargetIds(),
-                theme: theme,
-                accent: accent,
-                onCancel: { closeNewLocalSkillSheet() },
-                onCreate: {
-                    let name = newLocalSkillName
-                    let description = newLocalSkillDescription
-                    let targets = Array(newLocalSkillTargets)
-                    closeNewLocalSkillSheet()
-                    Task { await viewModel.createLocalSkill(name: name, description: description, enabledTargets: targets) }
-                },
-                t: { L10n.string($0, locale: settingsViewModel.selectedLocale) }
-            )
-        }
-        .sheet(isPresented: $isAgentDrawerPresented) {
-            AgentEffectiveDrawer(
-                bridgeClient: viewModel.bridgeClient,
-                agentIds: viewModel.visibleTargetIds(),
-                sourceIds: viewModel.sourceIds,
-                scope: viewModel.currentProjectScope(),
-                theme: theme,
-                accent: accent,
-                labelForAgent: viewModel.importTargetLabel,
-                onClose: { isAgentDrawerPresented = false }
-            )
-        }
-        .sheet(isPresented: $isBulkTagSheetPresented) {
-            HomeBulkTagSheet(
-                title: $bulkTagDraft,
-                theme: theme,
-                onCancel: { isBulkTagSheetPresented = false },
-                onAdd: {
-                    homeContainer.addCustomTag(
-                        bulkTagDraft,
-                        toSourceIds: Array(homeViewModel.selectedSourceIds),
-                        locale: locale
-                    )
-                    bulkTagDraft = ""
-                    isBulkTagSheetPresented = false
-                }
-            )
-        }
-        .sheet(isPresented: $isBulkTargetSheetPresented) {
-            HomeBulkTargetSheet(
-                targetIds: viewModel.visibleTargetIds(),
-                selectedTargetIds: $bulkTargetIds,
-                labelForTarget: viewModel.importTargetLabel,
-                theme: theme,
-                onCancel: { isBulkTargetSheetPresented = false },
-                onApply: {
-                    Task {
-                        await viewModel.setTargetsForHomeGroups(
-                            Array(homeViewModel.selectedSourceIds),
-                            targetIds: Array(bulkTargetIds)
-                        )
-                        isBulkTargetSheetPresented = false
-                        homeViewModel.toggleSelectionMode()
-                    }
-                }
-            )
         }
         .confirmationDialog(
             t("project_scope.forget.confirm.title"),
@@ -730,7 +697,6 @@ struct MainView: View {
                         searchField
                         importButton
                         usageButton
-                        newLocalSkillButton
                         groupEditorButton
                         homeUpdateButton
                         settingsButton
@@ -747,7 +713,6 @@ struct MainView: View {
                     Spacer(minLength: 0)
                     importButton
                     usageButton
-                    newLocalSkillButton
                     groupEditorButton
                     homeUpdateButton
                     settingsButton
@@ -994,6 +959,19 @@ struct MainView: View {
                 await homeContainer.showImportPage()
             }
         }
+        .overlay(alignment: .topTrailing) {
+            if !viewModel.externalSkillCandidates.isEmpty {
+                Circle()
+                    .fill(AppTheme.brand(for: accent, in: theme))
+                    .frame(width: 7, height: 7)
+                    .overlay {
+                        Circle()
+                            .stroke(AppTheme.headerBackground(for: theme), lineWidth: 1.5)
+                    }
+                    .offset(x: 2, y: -2)
+                    .allowsHitTesting(false)
+            }
+        }
     }
 
     private var usageButton: some View {
@@ -1010,6 +988,7 @@ struct MainView: View {
 
     private func importModeButton(_ mode: ImportPageMode, titleKey: String, icon: ActionIcon) -> some View {
         let isSelected = importContainer.importPageMode == mode
+        let badgeCount = mode == .localScan ? viewModel.externalSkillCandidates.count : 0
         return Button {
             importContainer.setImportPageMode(mode)
         } label: {
@@ -1021,6 +1000,15 @@ struct MainView: View {
                     .foregroundStyle(isSelected ? AppTheme.brand(for: accent, in: theme) : AppTheme.textPrimary(for: theme))
                     .lineLimit(1)
                     .fixedSize(horizontal: true, vertical: false)
+                if badgeCount > 0 {
+                    Text("\(badgeCount)")
+                        .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(AppTheme.brand(for: accent, in: theme))
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1)
+                        .background(AppTheme.brand(for: accent, in: theme).opacity(theme == .dark ? 0.24 : 0.14))
+                        .clipShape(Capsule())
+                }
             }
             .padding(.horizontal, 11)
             .frame(height: Self.headerSearchFieldHeight)
@@ -1095,19 +1083,6 @@ struct MainView: View {
         toolbarIconButton(.groupEditor) {
             openGroupEditor()
         }
-    }
-
-    private var newLocalSkillButton: some View {
-        toolbarIconButton(.plus) {
-            newLocalSkillName = ""
-            newLocalSkillDescription = ""
-            newLocalSkillTargets = []
-            isNewLocalSkillPresented = true
-        }
-    }
-
-    private func closeNewLocalSkillSheet() {
-        isNewLocalSkillPresented = false
     }
 
     @ViewBuilder
@@ -1497,12 +1472,8 @@ struct MainView: View {
             applicationUpdateIndicator
             importButton
             usageButton
-            newLocalSkillButton
             groupEditorButton
             homeUpdateButton
-            homeAgentDrawerButton
-            homeLayoutToggleButton
-            homeSelectionModeButton
             settingsButton
         }
         .padding(.leading, leadingPadding)
@@ -1522,179 +1493,109 @@ struct MainView: View {
         visibleCards: [GroupCardModel],
         isSidebarVisible: Bool
     ) -> some View {
-        VStack(spacing: 0) {
-            if let candidate = viewModel.externalSkillCandidates.first {
-                externalTakeoverBanner(candidate)
-                    .padding(.horizontal, 16)
-                    .padding(.top, 10)
+        let gridFrameWidth = Self.homeGridFrameWidth(
+            forWindowWidth: layout.width,
+            isSidebarVisible: isSidebarVisible
+        )
+        let selectedProjectId: String? = {
+            if case .project(let projectId) = viewModel.selectedProjectScope {
+                return projectId
             }
-            Group {
-                if visibleCards.isEmpty {
-                    gridSection(
-                        layout: layout,
-                        homeTagSnapshot: homeTagSnapshot,
-                        groupCards: visibleCards,
-                        isSidebarVisible: isSidebarVisible
-                    )
-                        .padding(.horizontal, 16)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
-                } else {
-                    ScrollView {
-                        if homeViewModel.homeLayout == .listMatrix {
-                            HomeMatrixView(
-                                cards: visibleCards,
-                                agentIds: viewModel.visibleTargets.map(\.id),
-                                selectedSourceIds: homeViewModel.selectedSourceIds,
-                                collapsedGroupIds: homeViewModelCollapsedGroupIds,
-                                selectionMode: homeViewModel.isHomeBulkSelectionMode,
-                                theme: theme,
-                                accent: accent,
-                                onOpen: navigation.showDetail,
-                                onToggleSelection: homeViewModel.toggleSourceSelection,
-                                onToggleGroup: toggleMatrixGroup,
-                                onToggleTarget: { sourceId, targetId, enabled in
-                                    Task { await viewModel.setTargetEnabled(targetId, enabled: enabled, sourceId: sourceId) }
-                                }
-                            )
-                                .padding(.horizontal, 16)
-                                .padding(.top, 16)
-                                .padding(.bottom, 24)
-                        } else {
-                            gridSection(
-                                layout: layout,
-                                homeTagSnapshot: homeTagSnapshot,
-                                groupCards: visibleCards,
-                                isSidebarVisible: isSidebarVisible
-                            )
-                                .padding(.horizontal, 16)
-                                .padding(.top, 16)
-                                .padding(.bottom, 24)
+            return nil
+        }()
+        let selectedProjectItem = selectedProjectId.flatMap { projectId in
+            let partitions = homeContainer.partitionedRecentProjectScopes()
+            return (partitions.available + partitions.unavailable).first { $0.projectId == projectId }
+        }
+        let selectedAgentId = homeContainer.selectedHomeAgentFilterId()
+        let hasContextBars = selectedProjectId != nil || selectedAgentId != nil
+
+        return VStack(spacing: 0) {
+            if visibleCards.isEmpty && !hasContextBars {
+                gridSection(
+                    layout: layout,
+                    homeTagSnapshot: homeTagSnapshot,
+                    groupCards: visibleCards,
+                    isSidebarVisible: isSidebarVisible
+                )
+                    .padding(.horizontal, 16)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
+            } else {
+                ScrollView {
+                    VStack(spacing: 12) {
+                        if let projectId = selectedProjectId {
+                            HStack {
+                                Spacer(minLength: 0)
+                                HomeProjectContextBar(
+                                    projectTitle: selectedProjectItem?.title ?? projectId,
+                                    projectPath: selectedProjectItem?.projectPath,
+                                    summary: viewModel.projectScopeStatusByProjectId[projectId],
+                                    isSyncing: viewModel.syncingProjectScopeId == projectId,
+                                    theme: theme,
+                                    accent: accent,
+                                    locale: locale,
+                                    onSync: {
+                                        Task { await viewModel.syncProjectScope(projectId: projectId) }
+                                    },
+                                    onRefresh: {
+                                        Task { await viewModel.refreshProjectScopeStatus(projectId: projectId) }
+                                    }
+                                )
+                                .frame(maxWidth: gridFrameWidth, alignment: .leading)
+                                Spacer(minLength: 0)
+                            }
+                            .task(id: projectId) {
+                                await viewModel.refreshProjectScopeStatus(projectId: projectId)
+                            }
                         }
-                    }
-                    .overlay(alignment: .top) {
-                        if homeViewModel.isHomeBulkSelectionMode {
-                            homeBulkActionBar
+
+                        if let agentId = selectedAgentId {
+                            let scopeKey = viewModel.agentEffectiveCacheKey(
+                                agentId: agentId,
+                                scope: viewModel.currentProjectScope()
+                            )
+                            let canCopy = viewModel.visibleTargetIds().contains { $0 != agentId }
+                            HStack {
+                                Spacer(minLength: 0)
+                                HomeAgentContextBar(
+                                    agentId: agentId,
+                                    agentLabel: viewModel.importTargetLabel(for: agentId),
+                                    summary: viewModel.agentEffectiveSummary(for: agentId),
+                                    isLoading: viewModel.loadingAgentEffectiveKey == scopeKey,
+                                    canCopyConfiguration: canCopy,
+                                    theme: theme,
+                                    accent: accent,
+                                    locale: locale,
+                                    onCopyConfiguration: {
+                                        copyConfigSourceAgentId = agentId
+                                    },
+                                    onClearFilter: {
+                                        homeContainer.setSelectedHomeAgentFilter(nil)
+                                    }
+                                )
+                                .frame(maxWidth: gridFrameWidth, alignment: .leading)
+                                Spacer(minLength: 0)
+                            }
+                            .task(id: "\(scopeKey):\(visibleCards.count)") {
+                                await viewModel.loadAgentEffectiveSummary(agentId: agentId)
+                            }
                         }
+
+                        gridSection(
+                            layout: layout,
+                            homeTagSnapshot: homeTagSnapshot,
+                            groupCards: visibleCards,
+                            isSidebarVisible: isSidebarVisible
+                        )
                     }
+                    .padding(.horizontal, 16)
+                    .padding(.top, 16)
+                    .padding(.bottom, 24)
                 }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(groupTagEditorDismissTapArea)
-    }
-
-    private func externalTakeoverBanner(_ candidate: SourceManagement.ExternalSkillCandidate) -> some View {
-        HStack(spacing: 10) {
-            Image(systemName: "arrow.down.circle")
-                .foregroundStyle(AppTheme.statusWarning(for: theme))
-            VStack(alignment: .leading, spacing: 2) {
-                Text(t("home.external_takeover.title", candidate.title))
-                    .font(.system(size: 12, weight: .semibold))
-                Text(t("home.external_takeover.description", candidate.observedTargets.count))
-                    .font(.system(size: 11))
-                    .foregroundStyle(AppTheme.textMuted(for: theme))
-                if let sharedRoot = candidate.sharedRoots.first {
-                    Text(t("home.external_takeover.shared_root", sharedRoot))
-                        .font(.system(size: 10))
-                        .foregroundStyle(AppTheme.textMuted(for: theme))
-                }
-            }
-            Spacer(minLength: 8)
-            Button(t("home.external_takeover.take_over")) {
-                Task { await viewModel.migrateExternalCandidate(candidate) }
-            }
-            .buttonStyle(.borderedProminent)
-            Button(t("home.external_takeover.observe")) {
-                Task { await viewModel.observeExternalCandidate(candidate) }
-            }
-            .buttonStyle(.plain)
-            Button(t("home.external_takeover.ignore")) {
-                viewModel.ignoreExternalCandidate(candidate)
-            }
-            .buttonStyle(.plain)
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
-        .background(RoundedRectangle(cornerRadius: 10).fill(AppTheme.surface(for: theme)))
-        .overlay(RoundedRectangle(cornerRadius: 10).stroke(AppTheme.cardBorder(for: theme), lineWidth: 0.5))
-    }
-
-    private var homeViewModelCollapsedGroupIds: Set<String> {
-        homeViewModel.collapsedMatrixGroupIds
-    }
-
-    private func toggleMatrixGroup(_ sourceId: String) {
-        homeViewModel.toggleMatrixGroup(sourceId)
-    }
-
-    private var homeLayoutToggleButton: some View {
-        Button {
-            homeViewModel.homeLayout = homeViewModel.homeLayout == .cards ? .listMatrix : .cards
-        } label: {
-            Image(systemName: homeViewModel.homeLayout == .cards ? "list.bullet" : "square.grid.2x2")
-        }
-        .buttonStyle(.borderless)
-        .help(t(homeViewModel.homeLayout == .cards ? "home.layout.list_matrix" : "home.layout.cards"))
-        .accessibilityLabel(t(homeViewModel.homeLayout == .cards ? "home.layout.list_matrix" : "home.layout.cards"))
-    }
-
-    private var homeAgentDrawerButton: some View {
-        Button {
-            isAgentDrawerPresented = true
-        } label: {
-            Image(systemName: "person.2")
-        }
-        .buttonStyle(.borderless)
-        .help(t("home.agent.drawer"))
-        .accessibilityLabel(t("home.agent.drawer"))
-    }
-
-    private var homeSelectionModeButton: some View {
-        Button {
-            homeViewModel.toggleSelectionMode()
-        } label: {
-            Image(systemName: homeViewModel.isHomeBulkSelectionMode ? "checkmark.circle.fill" : "checkmark.circle")
-        }
-        .buttonStyle(.borderless)
-        .help(t("home.bulk.selected", String(homeViewModel.selectedSourceIds.count)))
-        .accessibilityLabel(t("home.bulk.selected", String(homeViewModel.selectedSourceIds.count)))
-    }
-
-    private var homeBulkActionBar: some View {
-        HStack(spacing: 8) {
-            Text(t("home.bulk.selected", String(homeViewModel.selectedSourceIds.count)))
-                .font(.system(size: 12, weight: .semibold))
-            Spacer(minLength: 0)
-            Button(t("home.bulk.change_targets")) {
-                bulkTargetIds = Set(viewModel.visibleTargetIds())
-                isBulkTargetSheetPresented = true
-            }
-            .buttonStyle(.bordered)
-            Button(t("home.bulk.add_tags")) {
-                isBulkTagSheetPresented = true
-            }
-            .buttonStyle(.bordered)
-            Button(t("home.bulk.update")) {
-                Task {
-                    await viewModel.updateSelectedHomeGroups(Array(homeViewModel.selectedSourceIds))
-                    homeViewModel.toggleSelectionMode()
-                }
-            }
-            .buttonStyle(.bordered)
-            Button(t("home.bulk.uninstall")) {
-                Task {
-                    await viewModel.deleteSelectedHomeGroups(Array(homeViewModel.selectedSourceIds))
-                    homeViewModel.toggleSelectionMode()
-                }
-            }
-            .buttonStyle(.bordered)
-            Button("×") { homeViewModel.toggleSelectionMode() }
-                .buttonStyle(.borderless)
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
-        .background(AppTheme.surface(for: theme))
-        .overlay(alignment: .bottom) { Divider() }
     }
 
     private var groupTagEditorDismissTapArea: some View {
@@ -2532,6 +2433,15 @@ struct MainView: View {
             .buttonStyle(.plain)
             .frame(maxWidth: .infinity, alignment: .leading)
 
+            if let projectId,
+               let summary = viewModel.projectScopeStatusByProjectId[projectId],
+               summary.issueCount > 0 || summary.excludeStatus == "drifted" {
+                Circle()
+                    .fill(AppTheme.statusWarning(for: theme))
+                    .frame(width: 6, height: 6)
+                    .help(t("project_scope.bar.badge.needs_sync"))
+            }
+
             if let projectPath {
                 Button {
                     openPath(projectPath)
@@ -2546,33 +2456,6 @@ struct MainView: View {
                 .desktopMotionButton(kind: .icon, theme: theme, accent: accent, isEnabled: true)
                 .help(projectPath)
                 .accessibilityLabel(projectPath)
-            }
-            if let projectId {
-                Button {
-                    projectScopePopoverProjectId = projectId
-                    Task { await viewModel.refreshProjectScopeStatus(projectId: projectId) }
-                } label: {
-                    Image(systemName: projectScopeStatusIcon(for: projectId))
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(projectScopeStatusColor(for: projectId))
-                        .frame(width: 22, height: 22)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .help(t("project_scope.status.open"))
-                .accessibilityLabel(t("project_scope.status.accessibility"))
-                .popover(isPresented: Binding(
-                    get: { projectScopePopoverProjectId == projectId },
-                    set: { if !$0 { projectScopePopoverProjectId = nil } }
-                )) {
-                    ProjectScopeStatusPopover(
-                        title: title,
-                        summary: viewModel.projectScopeStatusByProjectId[projectId],
-                        onRefresh: { await viewModel.refreshProjectScopeStatus(projectId: projectId) }
-                    )
-                    .padding(14)
-                    .frame(width: 300)
-                }
             }
         }
         .padding(.horizontal, 10)
@@ -2958,16 +2841,6 @@ extension MainView {
             reservedHorizontalPadding: homeMainHeaderHorizontalPadding,
             includesSidebarToggle: false
         )
-    }
-
-    private func projectScopeStatusIcon(for projectId: String) -> String {
-        guard let summary = viewModel.projectScopeStatusByProjectId[projectId] else { return "circle.dashed" }
-        return summary.issueCount > 0 || summary.excludeStatus == "drifted" ? "exclamationmark.triangle" : "checkmark.circle"
-    }
-
-    private func projectScopeStatusColor(for projectId: String) -> Color {
-        guard let summary = viewModel.projectScopeStatusByProjectId[projectId] else { return AppTheme.textMuted(for: theme) }
-        return summary.issueCount > 0 || summary.excludeStatus == "drifted" ? .orange : .green
     }
 
     nonisolated static func homeGridAvailableWidth(
@@ -4083,41 +3956,6 @@ enum AppTheme {
     private static func grayscaleColor(_ value: Double) -> Color {
         let channel = value / 255.0
         return Color(red: channel, green: channel, blue: channel)
-    }
-}
-
-private struct ProjectScopeStatusPopover: View {
-    let title: String
-    let summary: MainViewModel.ProjectScopeStatusSummary?
-    let onRefresh: () async -> Void
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text(title)
-                .font(.system(size: 13, weight: .semibold))
-            if let summary {
-                Text(String(format: String(localized: "project_scope.status.git"), summary.gitKind, summary.gitStatus))
-                    .font(.system(size: 11))
-                Text(String(format: String(localized: "project_scope.status.worktrees"), summary.worktreeCount))
-                    .font(.system(size: 11))
-                Text(String(format: String(localized: "project_scope.status.exclude"), summary.excludeStatus))
-                    .font(.system(size: 11))
-                Text(String(format: String(localized: "project_scope.status.overrides"), summary.overrideSupported ? String(localized: "project_scope.status.supported") : String(localized: "project_scope.status.unavailable")))
-                    .font(.system(size: 11))
-                if summary.issueCount > 0 {
-                    Label(String(format: String(localized: "project_scope.status.attention"), summary.issueCount), systemImage: "exclamationmark.triangle")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(.orange)
-                }
-            } else {
-                ProgressView()
-                    .controlSize(.small)
-            }
-            Button(String(localized: "project_scope.status.check")) {
-                Task { await onRefresh() }
-            }
-            .buttonStyle(.bordered)
-        }
     }
 }
 

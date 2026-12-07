@@ -59,7 +59,6 @@ describe("bridge protocol", () => {
       "sync-project-scope",
       "set-project-skill-override",
       "save-skill-document",
-      "create-local-skill",
       "save-settings",
       "agent-effective-view",
       "copy-agent-configuration",

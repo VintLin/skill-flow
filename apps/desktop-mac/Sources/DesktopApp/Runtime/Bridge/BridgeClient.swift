@@ -668,18 +668,6 @@ final class BridgeClient: @unchecked Sendable {
         }
     }
 
-    func createLocalSkill(name: String, description: String, enabledTargets: [String], path: String? = nil) async throws -> BridgeResponse {
-        try await mutationCoordinator.runMutation {
-            var payload: [String: AnyCodable] = [
-                "name": AnyCodable(name),
-                "description": AnyCodable(description),
-                "enabledTargets": AnyCodable(enabledTargets),
-            ]
-            if let path { payload["path"] = AnyCodable(path) }
-            return try await self.send(command: .createLocalSkill, payload: payload)
-        }
-    }
-
     func saveSkillUpdateAutomation(enabled: Bool, mode: String, intervalMinutes: Int, updateRemovedSkills: Bool, updateChangedHere: Bool) async throws -> BridgeResponse {
         try await mutationCoordinator.runMutation {
             try await self.send(

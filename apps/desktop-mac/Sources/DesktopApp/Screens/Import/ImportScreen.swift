@@ -32,70 +32,301 @@ struct ImportScreen: View {
         let submittedQuery = snapshot?.submittedQuery ?? ""
         let searchPhase = snapshot?.searchPhase ?? .idle
         let importPhases = snapshot?.importPhases ?? [:]
+        let isLocalScanMode = submittedQuery.isEmpty && container.importPageMode == .localScan
+        let externalCandidates = isLocalScanMode ? container.externalSkillCandidates : []
+        let totalVisibleItemCount = displayedCards.count + externalCandidates.count
 
-        return Group {
-            if Self.usesCenteredStandaloneState(searchPhase: searchPhase, cardCount: displayedCards.count) {
-                centeredStateContent(searchPhase: searchPhase, submittedQuery: submittedQuery)
+        return ZStack {
+            Group {
+                if Self.usesCenteredStandaloneState(searchPhase: searchPhase, cardCount: totalVisibleItemCount) {
+                    centeredStateContent(
+                        searchPhase: searchPhase,
+                        submittedQuery: submittedQuery,
+                        isLocalScanMode: isLocalScanMode
+                    )
                     .padding(16)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
-            } else {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 16) {
-                        contentBody(cards: displayedCards, importPhases: importPhases)
+                } else {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 16) {
+                            if !externalCandidates.isEmpty {
+                                externalCandidatesSection(externalCandidates)
+                            }
+                            if !displayedCards.isEmpty {
+                                if isLocalScanMode && !externalCandidates.isEmpty {
+                                    HStack {
+                                        Spacer(minLength: 0)
+                                        localSectionHeader(
+                                            title: t("import.local.scanned_groups.title"),
+                                            count: displayedCards.count,
+                                            subtitle: t("import.local.scanned_groups.subtitle")
+                                        )
+                                        .frame(maxWidth: gridFrameWidth, alignment: .leading)
+                                        Spacer(minLength: 0)
+                                    }
+                                }
+                                contentBody(cards: displayedCards, importPhases: importPhases)
+                            }
+                        }
+                        .padding(16)
                     }
-                    .padding(16)
                 }
             }
-        }
-        .sheet(
-            isPresented: Binding(
-                get: { screenState.securityReviewCardId != nil },
-                set: { if !$0 { container.cancelSecurityReview() } }
-            )
-        ) {
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+
             if let card = container.securityReviewCard {
-                securityReviewSheet(card)
+                ZStack {
+                    Color.black.opacity(theme == .dark ? 0.35 : 0.18)
+                        .ignoresSafeArea()
+                        .contentShape(Rectangle())
+                        .onTapGesture {
+                            container.cancelSecurityReview()
+                        }
+
+                    securityReviewDialog(card)
+                        .frame(maxWidth: 420)
+                        .shadow(color: AppTheme.softShadow(for: theme), radius: 18, y: 8)
+                }
+                .transition(.opacity)
+                .zIndex(60)
             }
         }
     }
 
-    private func securityReviewSheet(_ card: ImportViewModel.Card) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text(t("security.scan.title"))
-                .font(.headline)
-            if let scan = card.securityScan {
-                Text(String(format: t("security.scan.warning_count"), scan.warningCount))
-                    .foregroundStyle(Color.orange)
-                Text(scan.coverage == "partial" ? t("security.scan.partial") : t("security.scan.review"))
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                Text("\(scan.scannerRevision) · \(scan.rootContentHash.prefix(12))")
-                    .font(.system(size: 10, design: .monospaced))
-                    .foregroundStyle(.secondary)
+    private func localSectionHeader(title: String, count: Int, subtitle: String) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 6) {
+                Text(title)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(AppTheme.textPrimary(for: theme))
+                Text("\(count)")
+                    .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(AppTheme.brand(for: accent, in: theme))
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 1)
+                    .background(AppTheme.brand(for: accent, in: theme).opacity(theme == .dark ? 0.22 : 0.12))
+                    .clipShape(Capsule())
             }
-            HStack {
+            Text(subtitle)
+                .font(.system(size: 11, weight: .regular))
+                .foregroundStyle(AppTheme.textMuted(for: theme))
+        }
+    }
+
+    private func externalCandidatesSection(_ candidates: [SourceManagement.ExternalSkillCandidate]) -> some View {
+        HStack {
+            Spacer(minLength: 0)
+            VStack(alignment: .leading, spacing: 10) {
+                localSectionHeader(
+                    title: t("import.local.external.section_title"),
+                    count: candidates.count,
+                    subtitle: t("import.local.external.section_subtitle")
+                )
+
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(candidates) { candidate in
+                        externalCandidateRow(candidate)
+                    }
+                }
+            }
+            .frame(maxWidth: gridFrameWidth, alignment: .leading)
+            Spacer(minLength: 0)
+        }
+    }
+
+    private func externalCandidateRow(_ candidate: SourceManagement.ExternalSkillCandidate) -> some View {
+        HStack(alignment: .center, spacing: 12) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 8)
+                    .fill(AppTheme.statusWarning(for: theme).opacity(theme == .dark ? 0.20 : 0.14))
+                Image(systemName: "tray.and.arrow.down")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(AppTheme.statusWarning(for: theme))
+            }
+            .frame(width: 32, height: 32)
+
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 6) {
+                    Text(candidate.title)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(AppTheme.textPrimary(for: theme))
+                        .lineLimit(1)
+
+                    Text(t("import.local.external.agent_count", candidate.observedTargets.count))
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(AppTheme.textMuted(for: theme))
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(AppTheme.pageBackground(for: theme))
+                        .clipShape(Capsule())
+                        .overlay {
+                            Capsule().stroke(AppTheme.cardBorder(for: theme), lineWidth: 0.5)
+                        }
+                }
+
+                if !candidate.description.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    Text(candidate.description)
+                        .font(.system(size: 11, weight: .regular))
+                        .foregroundStyle(AppTheme.textMuted(for: theme))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+
+                let displayPath = Self.abbreviateHomePath(candidate.sharedRoots.first ?? candidate.path)
+                Text(
+                    candidate.sharedRoots.first != nil
+                        ? t("home.external_takeover.shared_root", displayPath)
+                        : displayPath
+                )
+                .font(.system(size: 10, weight: .regular, design: .monospaced))
+                .foregroundStyle(AppTheme.textMuted(for: theme))
+                .lineLimit(1)
+                .truncationMode(.middle)
+            }
+
+            Spacer(minLength: 8)
+
+            HStack(spacing: 6) {
+                Button {
+                    Task { await container.migrateExternalCandidate(candidate) }
+                } label: {
+                    Text(t("home.external_takeover.take_over"))
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(AppTheme.pageBackground(for: theme))
+                        .padding(.horizontal, 11)
+                        .frame(height: 28)
+                        .background(AppTheme.brand(for: accent, in: theme))
+                        .clipShape(RoundedRectangle(cornerRadius: 7))
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    Task { await container.observeExternalCandidate(candidate) }
+                } label: {
+                    Text(t("home.external_takeover.observe"))
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(AppTheme.textPrimary(for: theme))
+                        .padding(.horizontal, 10)
+                        .frame(height: 28)
+                        .background(AppTheme.toolbarButtonBackground(for: theme))
+                        .clipShape(RoundedRectangle(cornerRadius: 7))
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 7)
+                                .stroke(AppTheme.cardBorder(for: theme), lineWidth: 0.5)
+                        }
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    container.ignoreExternalCandidate(candidate)
+                } label: {
+                    Text(t("home.external_takeover.ignore"))
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(AppTheme.textMuted(for: theme))
+                        .padding(.horizontal, 8)
+                        .frame(height: 28)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .background(AppTheme.surface(for: theme))
+        .clipShape(RoundedRectangle(cornerRadius: 10))
+        .overlay {
+            RoundedRectangle(cornerRadius: 10)
+                .stroke(AppTheme.cardBorder(for: theme), lineWidth: 0.5)
+        }
+    }
+
+    private func securityReviewDialog(_ card: ImportViewModel.Card) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 8) {
+                Image(systemName: "exclamationmark.shield.fill")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(AppTheme.statusWarning(for: theme))
+                Text(t("security.scan.title"))
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(AppTheme.textPrimary(for: theme))
+            }
+
+            if let scan = card.securityScan {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(t("security.scan.warning_count", "\(scan.warningCount)"))
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(AppTheme.statusWarning(for: theme))
+                    Text(scan.coverage == "partial" ? t("security.scan.partial") : t("security.scan.review"))
+                        .font(.system(size: 12, weight: .regular))
+                        .foregroundStyle(AppTheme.textMuted(for: theme))
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text("\(scan.scannerRevision) · \(scan.rootContentHash.prefix(12))")
+                        .font(.system(size: 10, design: .monospaced))
+                        .foregroundStyle(AppTheme.textMuted(for: theme))
+                }
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(AppTheme.pageBackground(for: theme))
+                .clipShape(RoundedRectangle(cornerRadius: 8))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 8)
+                        .stroke(AppTheme.cardBorder(for: theme), lineWidth: 0.5)
+                }
+            }
+
+            HStack(spacing: 8) {
+                Spacer(minLength: 0)
+
                 Button(t("security.scan.cancel")) {
                     container.cancelSecurityReview()
                 }
-                Spacer()
+                .buttonStyle(.plain)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(AppTheme.textMuted(for: theme))
+                .padding(.horizontal, 12)
+                .frame(height: 30)
+                .background(AppTheme.toolbarButtonBackground(for: theme))
+                .clipShape(RoundedRectangle(cornerRadius: 8))
+
                 Button(t("security.scan.continue")) {
                     Task { await container.continueSecurityReview() }
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.plain)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(AppTheme.pageBackground(for: theme))
+                .padding(.horizontal, 12)
+                .frame(height: 30)
+                .background(AppTheme.brand(for: accent, in: theme))
+                .clipShape(RoundedRectangle(cornerRadius: 8))
             }
         }
-        .padding(20)
-        .frame(minWidth: 320)
+        .padding(18)
+        .background(AppTheme.surface(for: theme))
+        .clipShape(RoundedRectangle(cornerRadius: 10))
+        .overlay {
+            RoundedRectangle(cornerRadius: 10)
+                .stroke(AppTheme.cardBorder(for: theme), lineWidth: 0.5)
+        }
     }
 
     @ViewBuilder
-    private func centeredStateContent(searchPhase: ImportLoadPhase, submittedQuery: String) -> some View {
+    private func centeredStateContent(
+        searchPhase: ImportLoadPhase,
+        submittedQuery: String,
+        isLocalScanMode: Bool
+    ) -> some View {
         if Self.loadingPresentationStyle(searchPhase: searchPhase, cardCount: 0) == .spinner {
             importLoadingIndicator
         } else if case .failed(let message) = searchPhase {
             emptyState(
                 title: t("import.failed.title"),
                 subtitle: message.resolve(locale: locale),
+                chromed: Self.usesChromedEmptyState(searchPhase: searchPhase, cardCount: 0)
+            )
+        } else if isLocalScanMode {
+            emptyState(
+                title: t("import.empty.local_scan.title"),
+                subtitle: t("import.empty.local_scan.subtitle"),
                 chromed: Self.usesChromedEmptyState(searchPhase: searchPhase, cardCount: 0)
             )
         } else {
@@ -211,28 +442,47 @@ struct ImportScreen: View {
                 recommendationDescription: card.recommendationDescription
             )
 
-            if card.localValidationStatus != nil, !card.localChoices.isEmpty {
+            if card.localValidationStatus != nil, card.localChoices.count > 1 || card.localValidationStatus == "version-conflict" {
                 localChoiceControl(for: card)
             }
         }
     }
 
     private func localChoiceControl(for card: ImportViewModel.Card) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(t(Self.localValidationStatusTextKey(for: card.localValidationStatus)))
-                .font(.system(size: 11, weight: .regular))
-                .foregroundStyle(AppTheme.textMuted(for: theme))
-                .fixedSize(horizontal: false, vertical: true)
-
-            Picker("", selection: localChoiceSelection(for: card)) {
-                ForEach(card.localChoices) { choice in
-                    Text(localChoiceTitle(choice)).tag(choice.id)
-                }
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Circle()
+                    .fill(
+                        card.localValidationStatus == "version-conflict"
+                            ? AppTheme.statusWarning(for: theme)
+                            : AppTheme.textMuted(for: theme)
+                    )
+                    .frame(width: 6, height: 6)
+                Text(t(Self.localValidationStatusTextKey(for: card.localValidationStatus)))
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(AppTheme.textMuted(for: theme))
+                    .fixedSize(horizontal: false, vertical: true)
             }
-            .pickerStyle(.segmented)
-            .labelsHidden()
+
+            if card.localChoices.count > 1 {
+                Picker("", selection: localChoiceSelection(for: card)) {
+                    ForEach(card.localChoices) { choice in
+                        Text(localChoiceTitle(choice)).tag(choice.id)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .environment(\.colorScheme, theme == .dark ? .dark : .light)
+            }
         }
-        .padding(.horizontal, 2)
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(AppTheme.surface(for: theme))
+        .clipShape(RoundedRectangle(cornerRadius: 10))
+        .overlay {
+            RoundedRectangle(cornerRadius: 10)
+                .stroke(AppTheme.cardBorder(for: theme), lineWidth: 0.5)
+        }
     }
 
     private func localChoiceSelection(for card: ImportViewModel.Card) -> Binding<String> {
@@ -380,8 +630,26 @@ struct ImportScreen: View {
         return activeImportDisabledReason
     }
 
-    static func localValidationStatusTextKey(for _: String?) -> String {
-        "import.local.status.local_only"
+    static func localValidationStatusTextKey(for status: String?) -> String {
+        switch status {
+        case "version-conflict":
+            return "import.local.status.version_conflict"
+        case "valid":
+            return "import.local.status.matched_origin"
+        default:
+            return "import.local.status.local_only"
+        }
+    }
+
+    private static func abbreviateHomePath(_ path: String) -> String {
+        let home = NSHomeDirectory()
+        if path == home {
+            return "~"
+        }
+        if path.hasPrefix(home + "/") {
+            return "~" + String(path.dropFirst(home.count))
+        }
+        return path
     }
 
     private func emptyState(title: String, subtitle: String, chromed: Bool = true) -> some View {

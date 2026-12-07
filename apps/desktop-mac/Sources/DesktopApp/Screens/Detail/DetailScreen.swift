@@ -338,9 +338,14 @@ struct DetailScreen: View {
     private func securityReviewSection(groupId: String, leafId: String) -> some View {
         let scanState = container.securityScanState(for: leafId)
         return VStack(alignment: .leading, spacing: 8) {
-            Text(t("security.scan.title"))
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(AppTheme.textPrimary(for: theme))
+            HStack(spacing: 6) {
+                Image(systemName: "shield.lefthalf.filled")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(AppTheme.textMuted(for: theme))
+                Text(t("security.scan.title"))
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(AppTheme.textPrimary(for: theme))
+            }
             switch scanState {
             case .unavailable:
                 Text(t("security.scan.unavailable"))
@@ -358,8 +363,9 @@ struct DetailScreen: View {
                     Button(t("security.scan.retry")) {
                         Task { await container.retrySkillSecurity(sourceId: groupId, leafId: leafId) }
                     }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
+                    .buttonStyle(.plain)
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(AppTheme.brand(for: accent, in: theme))
                 }
             case .loaded(let report):
                 if report.findings.isEmpty {
@@ -368,14 +374,14 @@ struct DetailScreen: View {
                         .foregroundStyle(AppTheme.textMuted(for: theme))
                 } else {
                     VStack(alignment: .leading, spacing: 6) {
-                        Text(String(format: t("security.scan.warning_count"), report.warningCount))
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(Color.orange)
+                        Text(t("security.scan.warning_count", "\(report.warningCount)"))
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(AppTheme.statusWarning(for: theme))
                         ForEach(report.findings) { finding in
                             VStack(alignment: .leading, spacing: 2) {
                                 Text("\(finding.file):\(finding.line) · \(finding.kind)")
                                     .font(.system(size: 11, design: .monospaced))
-                                    .foregroundStyle(Color.orange)
+                                    .foregroundStyle(AppTheme.statusWarning(for: theme))
                                 Text(finding.snippet)
                                     .font(.system(size: 11))
                                     .foregroundStyle(AppTheme.textMuted(for: theme))
@@ -387,8 +393,13 @@ struct DetailScreen: View {
             }
         }
         .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .background(AppTheme.documentBlock(for: theme))
         .clipShape(RoundedRectangle(cornerRadius: 8))
+        .overlay {
+            RoundedRectangle(cornerRadius: 8)
+                .stroke(AppTheme.cardBorder(for: theme), lineWidth: 0.5)
+        }
     }
 
     private func configurationStatus(_ saveState: SaveState, sourceId: String) -> some View {

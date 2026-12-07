@@ -27,7 +27,6 @@ protocol DesktopSourceApplying: Sendable {
 
 protocol DesktopSkillDocumentCommanding: Sendable {
     func saveSkillDocument(sourceId: String, leafId: String, relativePath: String, openedContentHash: String, content: String) async throws -> BridgeResponse
-    func createLocalSkill(name: String, description: String, enabledTargets: [String], path: String?) async throws -> BridgeResponse
 }
 
 protocol DesktopProjectCommanding: Sendable {
@@ -98,7 +97,6 @@ extension DesktopSourceApplying {
 
 extension DesktopSkillDocumentCommanding {
     func saveSkillDocument(sourceId: String, leafId: String, relativePath: String, openedContentHash: String, content: String) async throws -> BridgeResponse { throw BridgeClientError.invalidResponse }
-    func createLocalSkill(name: String, description: String, enabledTargets: [String], path: String?) async throws -> BridgeResponse { throw BridgeClientError.invalidResponse }
 }
 
 extension DesktopProjectCommanding {

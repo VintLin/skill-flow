@@ -1479,25 +1479,6 @@ export type SaveSkillDocumentResult = SkillDocumentRef & {
   }>;
 };
 
-export type CreateLocalSkillInput = {
-  name: string;
-  description: string;
-  enabledTargets: DeploymentTargetId[];
-  path?: string;
-};
-
-export type CreateLocalSkillResult = {
-  sourceId: SourceId;
-  skillId: SkillLeafId;
-  sourcePath: string;
-  targetPaths: Array<{
-    target: DeploymentTargetId;
-    path: string;
-    strategy: DeploymentStrategy;
-  }>;
-  revision: SourceRevision;
-};
-
 export interface LockFile {
   schemaVersion: SchemaVersion;
   migrationGeneration: MigrationGeneration;

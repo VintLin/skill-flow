@@ -6,8 +6,6 @@ import { fileURLToPath } from "node:url";
 import { createChannelAdapters, type ChannelAdapter } from "@skill-flow/integration/adapters/channel-adapters";
 import type {
   CollectionsFile,
-  CreateLocalSkillInput,
-  CreateLocalSkillResult,
   DeploymentTargetId,
   AgentEffectiveView,
   CopyAgentConfigurationInput,
@@ -1191,80 +1189,6 @@ export class SkillFlowApp {
     const tempPath = `${documentPath}.${process.pid}.${crypto.randomUUID()}.restore`;
     await fs.writeFile(tempPath, content, "utf8");
     await fs.rename(tempPath, documentPath);
-  }
-
-  async createLocalSkill(
-    input: CreateLocalSkillInput,
-  ): Promise<Result<CreateLocalSkillResult>> {
-    return this.runSerializedMutation(() => this.createLocalSkillImpl(input));
-  }
-
-  private async createLocalSkillImpl(
-    input: CreateLocalSkillInput,
-  ): Promise<Result<CreateLocalSkillResult>> {
-    const name = input.name.trim();
-    const description = input.description.trim();
-    const sourceId = slugify(name);
-    if (!name || !description) {
-      return fail({ code: "LOCAL_SKILL_FIELDS_REQUIRED", message: "Skill name and description are required." });
-    }
-    if (!sourceId) {
-      return fail({ code: "LOCAL_SKILL_NAME_INVALID", message: "Skill name must contain letters or numbers." });
-    }
-    if (description.length > 1_024) {
-      return fail({ code: "LOCAL_SKILL_DESCRIPTION_TOO_LONG", message: "Skill description must be 1,024 characters or fewer." });
-    }
-    const state = await this.stateStore.readState();
-    if (state.manifest.sources.some((source) => source.id === sourceId)) {
-      return fail({ code: "SOURCE_EXISTS", message: `Skills group id '${sourceId}' is already registered.` });
-    }
-    const localRoot = path.resolve(input.path?.trim() || path.join(this.stateStore.rootPath, "source", "local"));
-    const managedLocalRoot = path.resolve(path.join(this.stateStore.rootPath, "source", "local"));
-    if (localRoot !== managedLocalRoot) {
-      return fail({ code: "SOURCE_CHECKOUT_PATH_INVALID", message: "New local skills must be created inside the managed local source root." });
-    }
-    const targetSourcePath = path.join(localRoot, sourceId);
-    if (await pathExists(targetSourcePath)) {
-      return fail({ code: "SOURCE_CHECKOUT_PATH_EXISTS", message: `A local skill already exists at ${targetSourcePath}.` });
-    }
-
-    const temporarySourcePath = path.join(this.stateStore.rootPath, `.create-local-${crypto.randomUUID()}`);
-    const skillContent = `---\nname: ${sourceId}\ndescription: |\n  ${description.replaceAll("\n", "\n  ")}\n---\n\n# ${name}\n\n${description}\n`;
-    try {
-      await ensureDir(temporarySourcePath);
-      await fs.writeFile(path.join(temporarySourcePath, "SKILL.md"), skillContent, "utf8");
-      const added = await this.sourceAuthorityService.addSource(temporarySourcePath, {
-        sourceIdOverride: sourceId,
-        displayNameOverride: name,
-      });
-      if (!added.ok) return fail(added.errors, added.warnings);
-      const draft: DraftBinding = {
-        selectedLeafIds: added.data.leafs.map((leaf) => leaf.id),
-        enabledTargets: [...new Set(input.enabledTargets)],
-      };
-      const applied = await this.applyDraftImpl(sourceId, draft, { kind: "global" });
-      if (!applied.ok) {
-        return fail(applied.errors, [
-          ...added.warnings,
-          ...applied.warnings,
-          { code: "LOCAL_SKILL_CREATED_UNDEPLOYED", message: `Skill '${name}' was created at ${targetSourcePath} and can be deployed after the issue is fixed.` },
-        ]);
-      }
-      const finalState = await this.stateStore.readState();
-      const finalLock = finalState.lockFile.sources[sourceId];
-      const revision: SourceRevision = finalLock?.revision ?? { provider: "local", capturedAt: new Date().toISOString() };
-      return ok({
-        sourceId,
-        skillId: added.data.leafs[0]?.id ?? `${sourceId}:.`,
-        sourcePath: finalLock?.localPath ?? targetSourcePath,
-        targetPaths: finalState.lockFile.projections
-          .filter((projection) => projection.sourceId === sourceId && projection.status === "active")
-          .map((projection) => ({ target: projection.target, path: projection.targetPath, strategy: projection.strategy })),
-        revision,
-      }, [...added.warnings, ...applied.warnings]);
-    } finally {
-      await fs.rm(temporarySourcePath, { recursive: true, force: true }).catch(() => {});
-    }
   }
 
   async prepareAddSource(

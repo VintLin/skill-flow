@@ -481,19 +481,6 @@ const bridgeCommandHandlers = {
       content,
     }));
   },
-  "create-local-skill": async (app, request) => {
-    const payload = expectObjectPayload(request.payload, "create-local-skill");
-    const name = expectString(payload.name, "name", "create-local-skill");
-    const description = expectString(payload.description, "description", "create-local-skill");
-    const enabledTargets = parseOptionalStringArray(payload.enabledTargets, "create-local-skill.enabledTargets") ?? [];
-    const sourcePath = expectOptionalString(payload.path, "path", "create-local-skill");
-    return runBridgeMutationWithWorkspace(app, request, () => app.createLocalSkill({
-      name,
-      description,
-      enabledTargets,
-      ...(sourcePath === undefined ? {} : { path: sourcePath }),
-    }));
-  },
   "save-settings": async (app, request) => {
     const payload = expectObjectPayload(request.payload, "save-settings");
     const customTargets = payload.customTargets === undefined ? undefined : expectCustomTargets(payload.customTargets);

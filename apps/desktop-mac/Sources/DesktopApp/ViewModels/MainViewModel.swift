@@ -39,6 +39,22 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
         let overrideSupported: Bool
         let issueCount: Int
     }
+
+    struct AgentEffectiveSkillItem: Identifiable, Equatable, Sendable {
+        let id: String
+        let groupTitle: String
+        let skillTitle: String
+        let estimatedTokens: Int?
+    }
+
+    struct AgentEffectiveSummary: Equatable, Sendable {
+        let agentId: String
+        let groupCount: Int
+        let skillCount: Int
+        let estimatedTokenCount: Int?
+        let incompleteTokenEstimate: Bool
+        let skills: [AgentEffectiveSkillItem]
+    }
     private struct ScopedSourceKey: Hashable {
         let scope: ProjectScopeSelection
         let sourceId: String
@@ -124,6 +140,10 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
     private var cachedSelectedProjectScope: ProjectScopeSelection = .global
     private var cachedRecentProjectScopes: [RecentProjectScopeItem] = []
     var projectScopeStatusByProjectId: [String: ProjectScopeStatusSummary] = [:]
+    var syncingProjectScopeId: String?
+    var agentEffectiveSummaryByKey: [String: AgentEffectiveSummary] = [:]
+    var loadingAgentEffectiveKey: String?
+    var isCopyingAgentConfiguration = false
 
     var externalSkillCandidates: [SourceManagement.ExternalSkillCandidate] {
         sourceManagement.externalCandidates
@@ -131,18 +151,26 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
 
     func observeExternalCandidate(_ candidate: SourceManagement.ExternalSkillCandidate) async {
         await sourceManagement.observeExternalCandidate(candidate)
+        _ = try? await sourceManagement.refreshList()
+        showToast(style: .success, text: localizedText("home.external_takeover.observe_success", candidate.title))
     }
 
     func ignoreExternalCandidate(_ candidate: SourceManagement.ExternalSkillCandidate) {
         sourceManagement.ignoreExternalCandidate(candidate)
+        showToast(style: .neutral, text: localizedText("home.external_takeover.ignore_success", candidate.title))
     }
 
     func migrateExternalCandidate(_ candidate: SourceManagement.ExternalSkillCandidate) async {
         do {
             try await sourceManagement.migrateExternalCandidate(candidate)
             _ = try? await sourceManagement.refreshList()
+            showToast(style: .success, text: localizedText("home.external_takeover.take_over_success", candidate.title))
         } catch {
-            // The next bootstrap keeps the candidate visible when migration fails.
+            showOperationFailureToast(
+                fallbackKey: "home.external_takeover.take_over_failed",
+                fallbackArgument: firstErrorLine(from: error),
+                error: error
+            )
         }
     }
 
@@ -964,27 +992,6 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
         return response
     }
 
-    func createLocalSkill(name: String, description: String, enabledTargets: [String]) async -> BridgeResponse? {
-        do {
-            let response = try await skillDocumentCommanding.createLocalSkill(
-                name: name,
-                description: description,
-                enabledTargets: enabledTargets,
-                path: nil
-            )
-            guard response.ok else {
-                showBridgeCommandFailure(response)
-                return response
-            }
-            await synchronizeAfterMutation(response)
-            showToast(style: .success, text: localizedText("detail.skill.created"))
-            return response
-        } catch {
-            showOperationFailureToast(fallbackKey: "detail.skill.create_failed", fallbackArgument: firstErrorLine(from: error), error: error)
-            return nil
-        }
-    }
-
     func mergeGroups(displayName: String, sourceIds: [String], enabledTargets: [String]) async {
         await collectionLogic.mergeGroups(displayName: displayName, sourceIds: sourceIds, enabledTargets: enabledTargets)
     }
@@ -1458,6 +1465,132 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
         }
     }
 
+    func syncProjectScope(projectId: String) async {
+        guard syncingProjectScopeId == nil else { return }
+        syncingProjectScopeId = projectId
+        defer { syncingProjectScopeId = nil }
+        do {
+            let response = try await projectCommanding.syncProjectScope(
+                projectId: projectId,
+                mode: "apply",
+                includeWorktrees: false
+            )
+            if response.ok {
+                await refreshProjectScopeStatus(projectId: projectId)
+                showToast(style: .success, text: localizedText("project_scope.status.sync_success"))
+            } else {
+                showBridgeCommandFailure(response)
+            }
+        } catch {
+            showOperationFailureToast(
+                fallbackKey: "project_scope.status.sync_failed",
+                fallbackArgument: firstErrorLine(from: error),
+                error: error
+            )
+        }
+    }
+
+    func agentEffectiveCacheKey(agentId: String, scope: ProjectScopeSelection) -> String {
+        switch scope {
+        case .global:
+            return "global::\(agentId)"
+        case .project(let projectId):
+            return "project:\(projectId)::\(agentId)"
+        }
+    }
+
+    func agentEffectiveSummary(for agentId: String) -> AgentEffectiveSummary? {
+        agentEffectiveSummaryByKey[agentEffectiveCacheKey(agentId: agentId, scope: currentProjectScope())]
+    }
+
+    func loadAgentEffectiveSummary(agentId: String) async {
+        let scope = currentProjectScope()
+        let key = agentEffectiveCacheKey(agentId: agentId, scope: scope)
+        loadingAgentEffectiveKey = key
+        defer {
+            if loadingAgentEffectiveKey == key {
+                loadingAgentEffectiveKey = nil
+            }
+        }
+        do {
+            let response = try await bridgeClient.getAgentEffectiveView(
+                agentId: agentId,
+                scope: scope,
+                sourceIds: nil
+            )
+            guard response.ok, let data = response.data?.value as? [String: Any] else {
+                return
+            }
+            let groupIds = data["enabledGroupIds"] as? [String] ?? []
+            let rawSkills = data["skills"] as? [[String: Any]] ?? []
+            let skills: [AgentEffectiveSkillItem] = rawSkills.enumerated().map { idx, item in
+                let sourceId = item["sourceId"] as? String ?? ""
+                let leafId = item["leafId"] as? String ?? "\(idx)"
+                return AgentEffectiveSkillItem(
+                    id: "\(sourceId):\(leafId)",
+                    groupTitle: item["groupTitle"] as? String ?? sourceId,
+                    skillTitle: item["skillTitle"] as? String ?? leafId,
+                    estimatedTokens: item["estimatedTokens"] as? Int
+                )
+            }
+            let estimatedTokenCount = data["estimatedTokenCount"] as? Int
+            let incompleteTokenEstimate = data["incompleteTokenEstimate"] as? Bool ?? false
+            agentEffectiveSummaryByKey[key] = AgentEffectiveSummary(
+                agentId: agentId,
+                groupCount: groupIds.count,
+                skillCount: skills.count,
+                estimatedTokenCount: estimatedTokenCount,
+                incompleteTokenEstimate: incompleteTokenEstimate,
+                skills: skills
+            )
+        } catch {
+            // Keep prior cached summary if any.
+        }
+    }
+
+    func copyAgentConfiguration(
+        fromAgentId: String,
+        toAgentId: String,
+        conflictPolicy: String
+    ) async -> Bool {
+        guard !isCopyingAgentConfiguration, fromAgentId != toAgentId else { return false }
+        isCopyingAgentConfiguration = true
+        defer { isCopyingAgentConfiguration = false }
+        do {
+            let scope = currentProjectScope()
+            let response = try await bridgeClient.copyAgentConfiguration(
+                fromAgentId: fromAgentId,
+                toAgentId: toAgentId,
+                scope: scope,
+                sourceIds: nil,
+                conflictPolicy: conflictPolicy
+            )
+            guard response.ok else {
+                showBridgeCommandFailure(response)
+                return false
+            }
+            await synchronizeState(refreshDoctor: false)
+            await loadAgentEffectiveSummary(agentId: fromAgentId)
+            await loadAgentEffectiveSummary(agentId: toAgentId)
+            showToast(
+                style: .success,
+                text: localizedText(
+                    "home.agent_bar.copy_success",
+                    importTargetLabel(for: fromAgentId),
+                    importTargetLabel(for: toAgentId)
+                )
+            )
+            return true
+        } catch {
+            showOperationFailureToast(
+                fallbackKey: "home.agent_bar.copy_failed",
+                fallbackArgument: firstErrorLine(from: error),
+                error: error
+            )
+            return false
+        }
+    }
+
     private func refreshList(showProjectScopeToast: Bool) async {
         stateManager.startRefreshing()
         if showProjectScopeToast {
@@ -1536,38 +1669,6 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
         }
         _ = try? await sourceManagement.checkUpdates(sourceIds: sourceIds)
         await groupOperations.enqueueBulkUpdate(sourceIds: sourceIds)
-    }
-
-    func updateSelectedHomeGroups(_ sourceIds: [String]) async {
-        let normalized = sourceIds.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
-        guard !normalized.isEmpty else { return }
-        _ = try? await sourceManagement.checkUpdates(sourceIds: normalized)
-        await groupOperations.enqueueBulkUpdate(sourceIds: normalized)
-    }
-
-    func setTargetsForHomeGroups(_ sourceIds: [String], targetIds: [String]) async {
-        guard !sourceIds.isEmpty else { return }
-        do {
-            let response = try await bridgeClient.bulkSourceOperation(
-                operation: "set-targets",
-                sourceIds: sourceIds,
-                targetIds: targetIds,
-                scope: currentProjectScope()
-            )
-            if response.ok {
-                await synchronizeState(refreshDoctor: false)
-            } else {
-                showBridgeCommandFailure(response)
-            }
-        } catch {
-            showOperationFailureToast(fallbackKey: "toast.save.failed", fallbackArgument: error.localizedDescription, error: error)
-        }
-    }
-
-    func deleteSelectedHomeGroups(_ sourceIds: [String]) async {
-        for sourceId in sourceIds where !Self.isCollectionSourceKind(sourceManagement.summary(for: sourceId)?.sourceKind ?? "") {
-            await deleteSource(sourceId: sourceId)
-        }
     }
 
     func updateCurrentGroup() async {

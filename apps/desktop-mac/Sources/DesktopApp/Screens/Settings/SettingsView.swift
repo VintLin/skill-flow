@@ -18,6 +18,7 @@ struct SettingsView: View {
         case accent
         case language
         case updateMode
+        case skillUpdateInterval
         case logLevel
     }
 
@@ -131,6 +132,20 @@ struct SettingsView: View {
         ["debug", "info", "warn", "error"].map { level in
             DropdownOption(id: level, title: t("settings.option.log_level.\(level)"), swatch: nil)
         }
+    }
+
+    private var skillUpdateIntervalOptions: [DropdownOption] {
+        [15, 30, 60, 180].map { minutes in
+            DropdownOption(
+                id: "\(minutes)",
+                title: t("settings.option.skill_updates.interval.\(minutes)"),
+                swatch: nil
+            )
+        }
+    }
+
+    private var skillSourceUpdatesSectionZIndex: Double {
+        openDropdown == .skillUpdateInterval ? 20 : 0
     }
 
     private var appearanceSectionZIndex: Double {
@@ -310,20 +325,6 @@ struct SettingsView: View {
                     title: t("settings.section.skill_source_updates"),
                     rows: {
                         settingsRow(
-                            title: t("settings.row.skill_updates.mode.title"),
-                            description: t("settings.row.skill_updates.mode.description")
-                        ) {
-                            Picker(t("settings.row.skill_updates.mode.title"), selection: $viewModel.skillUpdateMode) {
-                                Text(t("settings.option.skill_updates.check_only")).tag("check-only")
-                                Text(t("settings.option.skill_updates.safe_auto_update")).tag("safe-auto-update")
-                            }
-                            .labelsHidden()
-                            .pickerStyle(.segmented)
-                            .frame(width: controlColumnWidth, alignment: .trailing)
-                            .disabled(!viewModel.skillUpdateEnabled)
-                        }
-
-                        settingsRow(
                             title: t("settings.row.skill_updates.enabled.title"),
                             description: t("settings.row.skill_updates.enabled.description")
                         ) {
@@ -331,28 +332,92 @@ struct SettingsView: View {
                                 .labelsHidden()
                         }
 
-                        settingsRow(
-                            title: t("settings.row.skill_updates.interval.title"),
-                            description: t("settings.row.skill_updates.interval.description")
-                        ) {
-                            Picker(t("settings.row.skill_updates.interval.title"), selection: $viewModel.skillUpdateIntervalMinutes) {
-                                Text("15 min").tag(15)
-                                Text("30 min").tag(30)
-                                Text("60 min").tag(60)
-                                Text("180 min").tag(180)
+                        if viewModel.skillUpdateEnabled {
+                            settingsRow(
+                                title: t("settings.row.skill_updates.mode.title"),
+                                description: t("settings.row.skill_updates.mode.description")
+                            ) {
+                                Picker(t("settings.row.skill_updates.mode.title"), selection: $viewModel.skillUpdateMode) {
+                                    Text(t("settings.option.skill_updates.check_only")).tag("check-only")
+                                    Text(t("settings.option.skill_updates.safe_auto_update")).tag("safe-auto-update")
+                                }
+                                .labelsHidden()
+                                .pickerStyle(.segmented)
+                                .frame(width: controlColumnWidth, alignment: .trailing)
+                                .environment(\.colorScheme, colorScheme)
                             }
-                            .labelsHidden()
-                            .frame(width: dropdownControlWidth, alignment: .trailing)
-                            .disabled(!viewModel.skillUpdateEnabled)
+
+                            settingsRow(
+                                title: t("settings.row.skill_updates.interval.title"),
+                                description: t("settings.row.skill_updates.interval.description"),
+                                elevated: openDropdown == .skillUpdateInterval
+                            ) {
+                                dropdownControl(
+                                    kind: .skillUpdateInterval,
+                                    selectionTitle: t("settings.option.skill_updates.interval.\(viewModel.skillUpdateIntervalMinutes)"),
+                                    selectionSwatch: nil,
+                                    options: skillUpdateIntervalOptions,
+                                    selectedId: "\(viewModel.skillUpdateIntervalMinutes)",
+                                    width: controlColumnWidth,
+                                    onSelect: { selected in
+                                        if let value = Int(selected) {
+                                            viewModel.skillUpdateIntervalMinutes = value
+                                        }
+                                    }
+                                )
+                            }
                         }
 
-                        settingsRow(
-                            title: t("settings.row.skill_updates.protection.title"),
-                            description: t("settings.row.skill_updates.protection.description")
-                        ) {
-                            Image(systemName: "lock.fill")
+                        HStack(alignment: .center, spacing: 6) {
+                            Image(systemName: "checkmark.shield.fill")
+                                .font(.system(size: 11, weight: .semibold))
                                 .foregroundStyle(AppTheme.statusSuccess(for: theme))
-                                .accessibilityLabel(t("settings.row.skill_updates.protection.title"))
+                            Text(t("settings.row.skill_updates.protection.description"))
+                                .font(.system(size: 11, weight: .regular))
+                                .foregroundStyle(AppTheme.textMuted(for: theme))
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .padding(.top, 2)
+                    }
+                )
+                .zIndex(skillSourceUpdatesSectionZIndex)
+
+                settingsSection(
+                    title: t("settings.section.skill_router"),
+                    rows: {
+                        settingsRow(
+                            title: t("settings.row.skill_router.enabled.title"),
+                            description: t("settings.row.skill_router.enabled.description")
+                        ) {
+                            Toggle("", isOn: $viewModel.skillRouterEnabled)
+                                .labelsHidden()
+                        }
+
+                        if viewModel.skillRouterEnabled {
+                            settingsRow(
+                                title: t("settings.row.skill_router.name.title"),
+                                description: t("settings.row.skill_router.name.description")
+                            ) {
+                                TextField("skillflow-router", text: $viewModel.skillRouterName)
+                                    .textFieldStyle(.plain)
+                                    .font(.system(size: 12, weight: .medium))
+                                    .foregroundStyle(AppTheme.textPrimary(for: theme))
+                                    .padding(.horizontal, 10)
+                                    .frame(width: controlColumnWidth, height: 32, alignment: .leading)
+                                    .background(Self.controlBackground(for: .pageBackground, theme: theme))
+                                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                                    .overlay {
+                                        RoundedRectangle(cornerRadius: 8)
+                                            .stroke(AppTheme.cardBorder(for: theme), lineWidth: 0.5)
+                                    }
+                            }
+
+                            settingsRow(
+                                title: t("settings.row.skill_router.budget.title"),
+                                description: t("settings.row.skill_router.budget.description")
+                            ) {
+                                routerTokenBudgetControl
+                            }
                         }
                     }
                 )
@@ -392,37 +457,6 @@ struct SettingsView: View {
                     }
                 )
                 .zIndex(advancedSectionZIndex)
-
-                settingsSection(
-                    title: t("settings.section.skill_router"),
-                    rows: {
-                        settingsRow(
-                            title: t("settings.row.skill_router.enabled.title"),
-                            description: t("settings.row.skill_router.enabled.description")
-                        ) {
-                            Toggle("", isOn: $viewModel.skillRouterEnabled)
-                                .labelsHidden()
-                        }
-                        settingsRow(
-                            title: t("settings.row.skill_router.name.title"),
-                            description: t("settings.row.skill_router.name.description")
-                        ) {
-                            TextField("skillflow-router", text: $viewModel.skillRouterName)
-                                .textFieldStyle(.roundedBorder)
-                                .frame(width: controlColumnWidth)
-                        }
-                        settingsRow(
-                            title: t("settings.row.skill_router.budget.title"),
-                            description: t("settings.row.skill_router.budget.description")
-                        ) {
-                            Stepper(value: $viewModel.skillRouterBudget, in: 128...16384, step: 128) {
-                                Text("\(viewModel.skillRouterBudget)")
-                                    .frame(width: 76, alignment: .trailing)
-                            }
-                            .frame(width: controlColumnWidth)
-                        }
-                    }
-                )
 
                 settingsSection(
                     title: t("settings.section.maintenance"),
@@ -751,16 +785,11 @@ struct SettingsView: View {
                     .foregroundStyle(AppTheme.textMuted(for: theme))
                     .lineLimit(1)
                     .truncationMode(.middle)
-                if row.isBuiltIn {
-                    Text(t("settings.agent.strategy", row.strategy.capitalized, row.strategyOrigin))
+                if row.isBuiltIn, row.copyWhy != nil {
+                    Text(t("settings.agent.copy_why.openclaw"))
                         .font(.system(size: 10, weight: .regular))
                         .foregroundStyle(AppTheme.textMuted(for: theme))
-                    if let copyWhy = row.copyWhy {
-                        Text(copyWhy)
-                            .font(.system(size: 10, weight: .regular))
-                            .foregroundStyle(AppTheme.textMuted(for: theme))
-                            .lineLimit(2)
-                    }
+                        .lineLimit(2)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -792,8 +821,10 @@ struct SettingsView: View {
                 }
                 .labelsHidden()
                 .pickerStyle(.segmented)
-                .frame(width: 118)
+                .frame(width: 112)
                 .disabled(!row.isStrategyMutable)
+                .environment(\.colorScheme, colorScheme)
+                .help(row.copyWhy != nil ? t("settings.agent.copy_why.openclaw") : t("settings.agent.strategy.title"))
             }
 
             Toggle("", isOn: Binding(
@@ -928,6 +959,66 @@ struct SettingsView: View {
             to: min(adjustedDestination, agentRows.count),
             detectedTargetIds: detectedTargetIds
         )
+    }
+
+    private var routerTokenBudgetControl: some View {
+        let minBudget = 128
+        let maxBudget = 16384
+        let step = 128
+        return HStack(spacing: 0) {
+            Button {
+                viewModel.skillRouterBudget = max(minBudget, viewModel.skillRouterBudget - step)
+            } label: {
+                Image(systemName: "minus")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(
+                        viewModel.skillRouterBudget > minBudget
+                            ? AppTheme.textPrimary(for: theme)
+                            : AppTheme.textMuted(for: theme).opacity(0.45)
+                    )
+                    .frame(width: 30, height: 32)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(viewModel.skillRouterBudget <= minBudget)
+
+            Rectangle()
+                .fill(AppTheme.cardBorder(for: theme))
+                .frame(width: 0.5, height: 18)
+
+            Text("\(viewModel.skillRouterBudget)")
+                .font(.system(size: 12, weight: .medium, design: .monospaced))
+                .monospacedDigit()
+                .foregroundStyle(AppTheme.textPrimary(for: theme))
+                .frame(maxWidth: .infinity, alignment: .center)
+
+            Rectangle()
+                .fill(AppTheme.cardBorder(for: theme))
+                .frame(width: 0.5, height: 18)
+
+            Button {
+                viewModel.skillRouterBudget = min(maxBudget, viewModel.skillRouterBudget + step)
+            } label: {
+                Image(systemName: "plus")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(
+                        viewModel.skillRouterBudget < maxBudget
+                            ? AppTheme.textPrimary(for: theme)
+                            : AppTheme.textMuted(for: theme).opacity(0.45)
+                    )
+                    .frame(width: 30, height: 32)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(viewModel.skillRouterBudget >= maxBudget)
+        }
+        .frame(width: controlColumnWidth, height: 32)
+        .background(Self.controlBackground(for: .pageBackground, theme: theme))
+        .clipShape(RoundedRectangle(cornerRadius: 8))
+        .overlay {
+            RoundedRectangle(cornerRadius: 8)
+                .stroke(AppTheme.cardBorder(for: theme), lineWidth: 0.5)
+        }
     }
 
     private func settingsActionButton(_ title: String, action: @escaping () -> Void) -> some View {
