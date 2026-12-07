@@ -152,7 +152,7 @@
 "settings.option.language.en" = "English";
 "settings.option.language.ja" = "日本語";
 "settings.section.menu_bar" = "メニューバー";
-"settings.section.agent_display" = "Agent 表示";
+"settings.section.agent_display" = "Agent 管理";
 "settings.section.agent_display.description" = "検出済み Agent をグループ表示に出すかどうかと、その順序を設定します。";
 "settings.section.application_update" = "アプリ更新";
 "settings.row.current_version.title" = "現在のバージョン";
@@ -781,3 +781,6 @@
 "settings.row.deployment_strategy.description" = "組み込み Agent へ Skill を配置する方式を選択します。OpenClaw は自動的にコピー方式を維持します。";
 "settings.option.deployment_strategy.symlink" = "シンボリックリンク";
 "settings.option.deployment_strategy.copy" = "コピー";
+"settings.section.appearance_display" = "外観と表示";
+"settings.section.skill_sync_updates" = "Skill の同期と更新";
+"settings.section.app_and_maintenance" = "アプリとメンテナンス";

@@ -450,4 +450,42 @@ final class SettingsViewModelTests: XCTestCase {
         XCTAssertEqual(viewModel.strategy(for: "openclaw"), "copy")
     }
 
+    @MainActor
+    func testAutoLaunchSyncsWithSupportedLoginItemControllerAndResetsOnConfigurationReset() {
+        final class FakeLoginItemController: DesktopLoginItemControlling, @unchecked Sendable {
+            var isSupported: Bool = true
+            var isEnabled: Bool = true
+            var recordedChanges: [Bool] = []
+
+            func setEnabled(_ enabled: Bool) -> Bool {
+                recordedChanges.append(enabled)
+                isEnabled = enabled
+                return true
+            }
+        }
+
+        let defaults = UserDefaults(suiteName: suiteName)!
+        let state = DesktopAppState()
+        let controller = FakeLoginItemController()
+        let viewModel = SettingsViewModel(
+            state: state,
+            store: DesktopSettingsStore(userDefaults: defaults),
+            loginItemController: controller
+        )
+
+        XCTAssertTrue(viewModel.autoLaunch)
+
+        viewModel.autoLaunch = false
+        XCTAssertFalse(viewModel.autoLaunch)
+        XCTAssertEqual(controller.recordedChanges, [false])
+
+        viewModel.autoLaunch = true
+        XCTAssertTrue(viewModel.autoLaunch)
+        XCTAssertEqual(controller.recordedChanges, [false, true])
+
+        viewModel.resetConfiguration()
+        XCTAssertFalse(viewModel.autoLaunch)
+        XCTAssertEqual(controller.recordedChanges, [false, true, false])
+    }
+
 }

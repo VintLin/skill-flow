@@ -152,7 +152,7 @@
 "settings.option.language.en" = "English";
 "settings.option.language.ja" = "日本語";
 "settings.section.menu_bar" = "菜单栏";
-"settings.section.agent_display" = "Agent 显示";
+"settings.section.agent_display" = "Agent 管理";
 "settings.section.agent_display.description" = "配置哪些 Agent 会出现在分组视图中，以及它们的显示顺序。";
 "settings.section.application_update" = "应用更新";
 "settings.row.current_version.title" = "当前版本";
@@ -781,3 +781,6 @@
 "settings.row.deployment_strategy.description" = "控制 Skill 同步到各内置 Agent 时的落地方式；OpenClaw 仅支持复制模式，已自动保持。";
 "settings.option.deployment_strategy.symlink" = "软链接";
 "settings.option.deployment_strategy.copy" = "复制";
+"settings.section.appearance_display" = "外观与显示";
+"settings.section.skill_sync_updates" = "Skill 同步与更新";
+"settings.section.app_and_maintenance" = "应用与维护";

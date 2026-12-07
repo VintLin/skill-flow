@@ -8,7 +8,6 @@ struct SettingsView: View {
     @State private var isTargetingAgentListEnd = false
     @State private var draggingAgentTargetId: String?
     @State private var isUpdateDetailPresented = false
-    @State private var isRouterAdvancedExpanded = false
     @Bindable var viewModel: SettingsViewModel
 
     var theme: DesktopThemeMode = .light
@@ -23,7 +22,6 @@ struct SettingsView: View {
         case language
         case updateMode
         case skillUpdateInterval
-        case logLevel
     }
 
     private struct DropdownOption: Identifiable, Hashable {
@@ -132,12 +130,6 @@ struct SettingsView: View {
         }
     }
 
-    private var logLevelOptions: [DropdownOption] {
-        ["debug", "info", "warn", "error"].map { level in
-            DropdownOption(id: level, title: t("settings.option.log_level.\(level)"), swatch: nil)
-        }
-    }
-
     private var skillUpdateIntervalOptions: [DropdownOption] {
         [15, 30, 60, 180].map { minutes in
             DropdownOption(
@@ -170,15 +162,6 @@ struct SettingsView: View {
         }
     }
 
-    private var advancedSectionZIndex: Double {
-        switch openDropdown {
-        case .logLevel:
-            return 20
-        default:
-            return 0
-        }
-    }
-
     var body: some View {
         customContent
             .task { await viewModel.updater.check(trigger: .settingsOpened) }
@@ -192,7 +175,7 @@ struct SettingsView: View {
         VStack(alignment: .leading, spacing: 16) {
             VStack(alignment: .leading, spacing: 12) {
                 settingsSection(
-                    title: t("settings.section.appearance"),
+                    title: t("settings.section.appearance_display"),
                     rows: {
                         settingsRow(title: t("settings.row.theme.title"), description: t("settings.row.theme.description")) {
                             Picker(t("settings.row.theme.title"), selection: $viewModel.themeModeRawValue) {
@@ -234,13 +217,7 @@ struct SettingsView: View {
                                 onSelect: { viewModel.desktopLanguageRawValue = $0 }
                             )
                         }
-                    }
-                )
-                .zIndex(appearanceSectionZIndex)
 
-                settingsSection(
-                    title: t("settings.section.menu_bar"),
-                    rows: {
                         settingsRow(title: t("settings.row.home_card_density.title"), description: t("settings.row.home_card_density.description")) {
                             Picker(t("settings.row.home_card_density.title"), selection: $viewModel.homeCardDensityRawValue) {
                                 Text(t("settings.option.card_density.comfortable")).tag(DesktopCardDensity.comfortable.rawValue)
@@ -264,6 +241,7 @@ struct SettingsView: View {
                         }
                     }
                 )
+                .zIndex(appearanceSectionZIndex)
 
                 settingsSection(
                     title: t("settings.section.agent_display"),
@@ -274,60 +252,22 @@ struct SettingsView: View {
                 )
 
                 settingsSection(
-                    title: t("settings.section.application_update"),
+                    title: t("settings.section.skill_sync_updates"),
                     rows: {
-                        settingsRow(title: t("settings.row.current_version.title"), description: t("settings.row.current_version.description")) {
-                            Text(viewModel.currentVersion)
-                                .font(.system(size: 12, weight: .semibold))
-                                .foregroundStyle(AppTheme.textPrimary(for: theme))
-                        }
-
                         settingsRow(
-                            title: t("settings.row.update_mode.title"),
-                            description: t("settings.row.update_mode.description.\(currentUpdateMode.rawValue)"),
-                            elevated: openDropdown == .updateMode
+                            title: t("settings.row.deployment_strategy.title"),
+                            description: t("settings.row.deployment_strategy.description")
                         ) {
-                            dropdownControl(
-                                kind: .updateMode,
-                                selectionTitle: t("settings.option.update_mode.\(currentUpdateMode.rawValue)"),
-                                selectionSwatch: nil,
-                                options: updateModeOptions,
-                                selectedId: currentUpdateMode.rawValue,
-                                width: controlColumnWidth,
-                                onSelect: { updateAutomationMode($0) }
-                            )
-                        }
-
-                        settingsRow(title: t("settings.row.check_updates.title"), description: updateStatusDescription) {
-                            updateActionControl
-                        }
-
-                        if viewModel.updateSnapshot.isBadgeDismissed && viewModel.updateSnapshot.isActive {
-                            HStack(spacing: 8) {
-                                Image(systemName: "eye.slash")
-                                Text(t("settings.update.badge_hidden"))
-                                Spacer()
-                                Button(t("settings.action.show_again")) {
-                                    viewModel.updater.setHeaderBadgeDismissed(false)
-                                }
-                                .buttonStyle(.bordered)
+                            Picker(t("settings.row.deployment_strategy.title"), selection: $viewModel.globalDeploymentStrategy) {
+                                Text(t("settings.option.deployment_strategy.symlink")).tag("symlink")
+                                Text(t("settings.option.deployment_strategy.copy")).tag("copy")
                             }
-                            .font(.system(size: 11))
-                            .foregroundStyle(AppTheme.textMuted(for: theme))
+                            .labelsHidden()
+                            .pickerStyle(.segmented)
+                            .frame(width: controlColumnWidth, alignment: .trailing)
+                            .environment(\.colorScheme, colorScheme)
                         }
 
-                        settingsRow(title: t("settings.row.open_releases.title"), description: t("settings.row.open_releases.description")) {
-                            settingsActionButton(t("settings.action.open_releases")) {
-                                viewModel.openReleasePage()
-                            }
-                        }
-                    }
-                )
-                .zIndex(applicationUpdateSectionZIndex)
-
-                settingsSection(
-                    title: t("settings.section.skill_source_updates"),
-                    rows: {
                         settingsRow(
                             title: t("settings.row.skill_updates.enabled.title"),
                             description: t("settings.row.skill_updates.enabled.description")
@@ -412,7 +352,7 @@ struct SettingsView: View {
 
                         if viewModel.skillRouterEnabled {
                             routerSavingsSummaryStrip
-                                .task(id: "\(viewModel.skillRouterEnabled):\(viewModel.skillRouterBudget):\(viewModel.skillRouterName)") {
+                                .task(id: "\(viewModel.skillRouterEnabled):\(viewModel.skillRouterBudget)") {
                                     await onRefreshRouterSummary?()
                                 }
 
@@ -425,101 +365,73 @@ struct SettingsView: View {
                                     routerTokenBudgetControl
                                 }
                             }
-
-                            VStack(alignment: .leading, spacing: 8) {
-                                Button {
-                                    withAnimation(.easeInOut(duration: 0.16)) {
-                                        isRouterAdvancedExpanded.toggle()
-                                    }
-                                } label: {
-                                    HStack(spacing: 4) {
-                                        Image(systemName: isRouterAdvancedExpanded ? "chevron.down" : "chevron.right")
-                                            .font(.system(size: 9, weight: .semibold))
-                                        Text(t("settings.row.skill_router.advanced"))
-                                            .font(.system(size: 11, weight: .medium))
-                                    }
-                                    .foregroundStyle(AppTheme.textMuted(for: theme))
-                                }
-                                .buttonStyle(.plain)
-
-                                if isRouterAdvancedExpanded {
-                                    settingsRow(
-                                        title: t("settings.row.skill_router.name.title"),
-                                        description: t("settings.row.skill_router.name.description")
-                                    ) {
-                                        TextField("skillflow-router", text: $viewModel.skillRouterName)
-                                            .textFieldStyle(.plain)
-                                            .font(.system(size: 12, weight: .medium))
-                                            .foregroundStyle(AppTheme.textPrimary(for: theme))
-                                            .padding(.horizontal, 10)
-                                            .frame(width: controlColumnWidth, height: 32, alignment: .leading)
-                                            .background(Self.controlBackground(for: .pageBackground, theme: theme))
-                                            .clipShape(RoundedRectangle(cornerRadius: 8))
-                                            .overlay {
-                                                RoundedRectangle(cornerRadius: 8)
-                                                    .stroke(AppTheme.cardBorder(for: theme), lineWidth: 0.5)
-                                            }
-                                    }
-                                }
-                            }
-                            .padding(.top, 2)
                         }
                     }
                 )
 
                 settingsSection(
-                    title: t("settings.section.general"),
+                    title: t("settings.section.app_and_maintenance"),
                     rows: {
-                        settingsRow(
-                            title: t("settings.row.deployment_strategy.title"),
-                            description: t("settings.row.deployment_strategy.description")
-                        ) {
-                            Picker(t("settings.row.deployment_strategy.title"), selection: $viewModel.globalDeploymentStrategy) {
-                                Text(t("settings.option.deployment_strategy.symlink")).tag("symlink")
-                                Text(t("settings.option.deployment_strategy.copy")).tag("copy")
+                        settingsRow(title: t("settings.row.current_version.title"), description: t("settings.row.current_version.description")) {
+                            HStack(spacing: 8) {
+                                Text(viewModel.currentVersion)
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .foregroundStyle(AppTheme.textPrimary(for: theme))
+                                Button {
+                                    viewModel.openReleasePage()
+                                } label: {
+                                    HStack(spacing: 3) {
+                                        Text("Releases")
+                                            .font(.system(size: 11, weight: .medium))
+                                        Image(systemName: "arrow.up.forward.square")
+                                            .font(.system(size: 10, weight: .medium))
+                                    }
+                                    .foregroundStyle(AppTheme.brand(for: currentAccent, in: theme))
+                                }
+                                .buttonStyle(.plain)
+                                .help(t("settings.row.open_releases.description"))
                             }
-                            .labelsHidden()
-                            .pickerStyle(.segmented)
-                            .frame(width: controlColumnWidth, alignment: .trailing)
-                            .environment(\.colorScheme, colorScheme)
+                        }
+
+                        settingsRow(
+                            title: t("settings.row.update_mode.title"),
+                            description: t("settings.row.update_mode.description.\(currentUpdateMode.rawValue)"),
+                            elevated: openDropdown == .updateMode
+                        ) {
+                            dropdownControl(
+                                kind: .updateMode,
+                                selectionTitle: t("settings.option.update_mode.\(currentUpdateMode.rawValue)"),
+                                selectionSwatch: nil,
+                                options: updateModeOptions,
+                                selectedId: currentUpdateMode.rawValue,
+                                width: controlColumnWidth,
+                                onSelect: { updateAutomationMode($0) }
+                            )
+                        }
+
+                        settingsRow(title: t("settings.row.check_updates.title"), description: updateStatusDescription) {
+                            updateActionControl
+                        }
+
+                        if viewModel.updateSnapshot.isBadgeDismissed && viewModel.updateSnapshot.isActive {
+                            HStack(spacing: 8) {
+                                Image(systemName: "eye.slash")
+                                Text(t("settings.update.badge_hidden"))
+                                Spacer()
+                                Button(t("settings.action.show_again")) {
+                                    viewModel.updater.setHeaderBadgeDismissed(false)
+                                }
+                                .buttonStyle(.bordered)
+                            }
+                            .font(.system(size: 11))
+                            .foregroundStyle(AppTheme.textMuted(for: theme))
                         }
 
                         settingsRow(title: t("settings.row.launch_at_login.title"), description: t("settings.row.launch_at_login.description")) {
                             Toggle("", isOn: $viewModel.autoLaunch)
                                 .labelsHidden()
                         }
-                    }
-                )
 
-                settingsSection(
-                    title: t("settings.section.advanced"),
-                    rows: {
-                        settingsRow(
-                            title: t("settings.row.log_level.title"),
-                            description: t("settings.row.log_level.description"),
-                            elevated: openDropdown == .logLevel
-                        ) {
-                            dropdownControl(
-                                kind: .logLevel,
-                                selectionTitle: t("settings.option.log_level.\(viewModel.logLevel)"),
-                                selectionSwatch: nil,
-                                options: logLevelOptions,
-                                selectedId: viewModel.logLevel,
-                                onSelect: { viewModel.logLevel = $0 }
-                            )
-                        }
-
-                        settingsRow(title: t("settings.row.external_helper_override.title"), description: t("settings.row.external_helper_override.description")) {
-                            Toggle("", isOn: $viewModel.experimentalExternalHelper)
-                                .labelsHidden()
-                        }
-                    }
-                )
-                .zIndex(advancedSectionZIndex)
-
-                settingsSection(
-                    title: t("settings.section.maintenance"),
-                    rows: {
                         settingsRow(title: t("settings.row.clear_cache.title"), description: t("settings.row.clear_cache.description")) {
                             settingsActionButton(t("settings.action.clear_cache")) {
                                 viewModel.clearMetadataCache()
@@ -533,6 +445,7 @@ struct SettingsView: View {
                         }
                     }
                 )
+                .zIndex(applicationUpdateSectionZIndex)
             }
         }
         .frame(maxWidth: 900, alignment: .leading)

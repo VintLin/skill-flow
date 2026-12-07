@@ -152,7 +152,7 @@
 "settings.option.language.en" = "English";
 "settings.option.language.ja" = "日本語";
 "settings.section.menu_bar" = "Menu Bar";
-"settings.section.agent_display" = "Agent Display";
+"settings.section.agent_display" = "Agent Management";
 "settings.section.agent_display.description" = "Configure which detected agents appear in group views and in what order.";
 "settings.section.application_update" = "Application Update";
 "settings.row.current_version.title" = "Current version";
@@ -783,3 +783,6 @@
 "settings.row.deployment_strategy.description" = "Choose how skills are deployed to built-in agents. OpenClaw always uses copy mode automatically.";
 "settings.option.deployment_strategy.symlink" = "Symlink";
 "settings.option.deployment_strategy.copy" = "Copy";
+"settings.section.appearance_display" = "Appearance & Display";
+"settings.section.skill_sync_updates" = "Skill Sync & Updates";
+"settings.section.app_and_maintenance" = "App & Maintenance";

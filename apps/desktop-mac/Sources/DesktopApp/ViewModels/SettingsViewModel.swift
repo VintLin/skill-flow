@@ -50,6 +50,7 @@ final class SettingsViewModel {
     private let store: DesktopSettingsStore
     private let commandFacade: (any DesktopSettingsCommanding)?
     private let cacheMaintenance: DesktopCacheMaintenance
+    private let loginItemController: any DesktopLoginItemControlling
     let updater: DesktopAppUpdater
 
     var updateSnapshot: AppUpdateSnapshot { updater.snapshot }
@@ -88,7 +89,12 @@ final class SettingsViewModel {
     var autoLaunch: Bool {
         get { state.settings.autoLaunch }
         set {
-            state.settings.autoLaunch = newValue
+            if loginItemController.isSupported {
+                _ = loginItemController.setEnabled(newValue)
+                state.settings.autoLaunch = loginItemController.isEnabled
+            } else {
+                state.settings.autoLaunch = newValue
+            }
             store.save(state.settings)
         }
     }
@@ -154,13 +160,18 @@ final class SettingsViewModel {
         store: DesktopSettingsStore = DesktopSettingsStore(),
         commandFacade: (any DesktopSettingsCommanding)? = nil,
         cacheMaintenance: DesktopCacheMaintenance = DesktopCacheMaintenance(),
+        loginItemController: any DesktopLoginItemControlling = SystemLoginItemController(),
         updater: DesktopAppUpdater? = nil
     ) {
         self.state = state
         self.store = store
         self.commandFacade = commandFacade
         self.cacheMaintenance = cacheMaintenance
+        self.loginItemController = loginItemController
         self.state.settings = store.load()
+        if loginItemController.isSupported {
+            self.state.settings.autoLaunch = loginItemController.isEnabled
+        }
         self.updater = updater ?? Self.makeDefaultUpdater(store: store)
     }
 
@@ -449,8 +460,12 @@ final class SettingsViewModel {
     }
 
     func resetConfiguration() {
+        if loginItemController.isSupported {
+            _ = loginItemController.setEnabled(false)
+        }
         state.settings = SettingsState()
         store.save(state.settings)
+        syncSharedSettings()
     }
 
     func clearMetadataCache() {
