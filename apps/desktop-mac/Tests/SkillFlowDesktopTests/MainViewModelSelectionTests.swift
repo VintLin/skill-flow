@@ -1950,10 +1950,43 @@ final class MainViewModelSelectionTests: XCTestCase {
     }
 
     func testTargetToggleDoesNotAddArtificialLoadingDelay() async throws {
+        struct InstantApplyCommandFacade: DesktopCommandTransporting {
+            func apply(
+                sourceId: String,
+                scope: ProjectScopeSelection,
+                selectedLeafIds: [String],
+                enabledTargets: [String],
+                expectedUpdatedAt: String?
+            ) async throws -> BridgeResponse {
+                BridgeResponse(
+                    protocolVersion: "1.0",
+                    requestId: UUID().uuidString,
+                    command: .apply,
+                    ok: true,
+                    data: AnyCodable([
+                        "draft": [
+                            "selectedLeafIds": selectedLeafIds,
+                            "enabledTargets": enabledTargets,
+                        ],
+                        "summary": [
+                            "selectedLeafIds": selectedLeafIds,
+                            "enabledTargets": enabledTargets,
+                        ],
+                    ]),
+                    warnings: [],
+                    errors: []
+                )
+            }
+        }
+
         let fixture = try TestFixture.install()
         try fixture.reset(state: .baseline)
 
-        let model = try await fixture.makeModel()
+        let model = MainViewModel(
+            bridgeClient: BridgeClient(),
+            commandFacade: InstantApplyCommandFacade()
+        )
+        await model.bootstrap()
         let startedAt = ContinuousClock.now
 
         await model.setTargetEnabled(
@@ -1966,6 +1999,7 @@ final class MainViewModelSelectionTests: XCTestCase {
         let elapsed = startedAt.duration(to: ContinuousClock.now)
         XCTAssertLessThan(elapsed, .milliseconds(150))
         XCTAssertEqual(model.saveState(for: "alpha").phase, .saved)
+        XCTAssertTrue(model.isTargetEnabled("cursor"))
     }
 
     func testTargetToggleUsesApplyFreshStateWithoutDeferredListRefresh() async throws {
