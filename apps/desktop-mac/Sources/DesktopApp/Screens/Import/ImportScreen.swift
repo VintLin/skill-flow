@@ -263,7 +263,11 @@ struct ImportScreen: View {
                         }
                     }
 
-                    if scan.findings.isEmpty {
+                    let warningFindings = scan.findings.filter { $0.level == "warning" }
+                    let displayFindings = warningFindings.isEmpty && scan.coverage == "partial"
+                        ? scan.findings
+                        : warningFindings
+                    if displayFindings.isEmpty {
                         Text(t("security.scan.review_hint"))
                             .font(.system(size: 11, weight: .regular))
                             .foregroundStyle(AppTheme.textMuted(for: theme))
@@ -271,7 +275,7 @@ struct ImportScreen: View {
                     } else {
                         ScrollView(.vertical, showsIndicators: false) {
                             VStack(alignment: .leading, spacing: 8) {
-                                ForEach(scan.findings.prefix(5)) { finding in
+                                ForEach(displayFindings.prefix(5)) { finding in
                                     VStack(alignment: .leading, spacing: 2) {
                                         HStack(spacing: 6) {
                                             Text(SecurityFindingKindLocalizer.localizedLabel(for: finding.kind, locale: locale))
@@ -281,7 +285,7 @@ struct ImportScreen: View {
                                                 .padding(.vertical, 2)
                                                 .background(AppTheme.statusWarning(for: theme).opacity(theme == .dark ? 0.20 : 0.14))
                                                 .clipShape(Capsule())
-                                            Text("\(finding.file):\(finding.line)")
+                                            Text(finding.line > 0 ? "\(finding.file):\(finding.line)" : finding.file)
                                                 .font(.system(size: 10, design: .monospaced))
                                                 .foregroundStyle(AppTheme.textMuted(for: theme))
                                                 .lineLimit(1)
@@ -296,8 +300,8 @@ struct ImportScreen: View {
                                     }
                                     .frame(maxWidth: .infinity, alignment: .leading)
                                 }
-                                if scan.warningCount > scan.findings.prefix(5).count {
-                                    Text(t("security.scan.more_findings", scan.warningCount - scan.findings.prefix(5).count))
+                                if scan.warningCount > displayFindings.prefix(5).count {
+                                    Text(t("security.scan.more_findings", scan.warningCount - displayFindings.prefix(5).count))
                                         .font(.system(size: 10, weight: .medium))
                                         .foregroundStyle(AppTheme.textMuted(for: theme))
                                 }
@@ -583,11 +587,12 @@ struct ImportScreen: View {
         guard let scan = card.securityScan, scan.warningCount > 0 else {
             return nil
         }
-        let lines = scan.findings.prefix(3).map { finding in
+        let warningFindings = scan.findings.filter { $0.level == "warning" }
+        let lines = warningFindings.prefix(3).map { finding in
             SharedGroupCard.StatusBadgeDetail.FindingLine(
                 id: finding.id,
                 kindLabel: SecurityFindingKindLocalizer.localizedLabel(for: finding.kind, locale: locale),
-                location: "\(finding.file):\(finding.line)"
+                location: finding.line > 0 ? "\(finding.file):\(finding.line)" : finding.file
             )
         }
         return SharedGroupCard.StatusBadgeDetail(

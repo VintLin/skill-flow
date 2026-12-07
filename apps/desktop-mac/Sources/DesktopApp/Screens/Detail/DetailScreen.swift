@@ -2142,18 +2142,16 @@ private struct DetailSecurityReviewSection: View {
         L10n.string(key, locale: locale, arguments: arguments)
     }
 
-    private var warningCount: Int {
-        if case .loaded(let report) = scanState {
-            return report.warningCount
-        }
-        return 0
+    private func warningCount(for report: SecurityScanReportViewData) -> Int {
+        max(report.warningCount, report.findings.filter { $0.level == "warning" }.count)
     }
 
-    private var isClean: Bool {
-        if case .loaded(let report) = scanState {
-            return report.findings.isEmpty && report.warningCount == 0
-        }
-        return false
+    private func noteCount(for report: SecurityScanReportViewData) -> Int {
+        max(report.noteCount, report.findings.filter { $0.level != "warning" }.count)
+    }
+
+    private func requiresAttention(for report: SecurityScanReportViewData) -> Bool {
+        warningCount(for: report) > 0 || report.isReviewRequired || report.coverage == "partial"
     }
 
     private var canExpand: Bool {
@@ -2229,7 +2227,7 @@ private struct DetailSecurityReviewSection: View {
                 .controlSize(.mini)
                 .frame(width: 14, height: 14)
         case .loaded(let report):
-            if report.findings.isEmpty && report.warningCount == 0 {
+            if !requiresAttention(for: report) {
                 Image(systemName: "checkmark.shield.fill")
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(AppTheme.statusSuccess(for: theme))
@@ -2261,18 +2259,37 @@ private struct DetailSecurityReviewSection: View {
                 .font(.system(size: 11, weight: .regular))
                 .foregroundStyle(AppTheme.statusWarning(for: theme))
         case .loaded(let report):
-            if report.findings.isEmpty && report.warningCount == 0 {
-                Text(t("security.scan.clean"))
-                    .font(.system(size: 11, weight: .regular))
-                    .foregroundStyle(AppTheme.textMuted(for: theme))
+            let warnings = warningCount(for: report)
+            let notes = noteCount(for: report)
+            if !requiresAttention(for: report) {
+                HStack(spacing: 5) {
+                    Text(t("security.scan.clean"))
+                        .font(.system(size: 11, weight: .regular))
+                        .foregroundStyle(AppTheme.textMuted(for: theme))
+                    if notes > 0 {
+                        Text("·")
+                            .font(.system(size: 11, weight: .regular))
+                            .foregroundStyle(AppTheme.textMuted(for: theme))
+                        Text(t("security.scan.note_count", "\(notes)"))
+                            .font(.system(size: 11, weight: .regular))
+                            .foregroundStyle(AppTheme.textMuted(for: theme))
+                    }
+                }
             } else {
-                Text(t("security.scan.warning_count", "\(max(report.warningCount, report.findings.count))"))
-                    .font(.system(size: 10.5, weight: .semibold))
-                    .foregroundStyle(AppTheme.statusWarning(for: theme))
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 2)
-                    .background(AppTheme.statusWarning(for: theme).opacity(theme == .dark ? 0.18 : 0.11))
-                    .clipShape(Capsule())
+                HStack(spacing: 6) {
+                    Text(warnings > 0 ? t("security.scan.warning_count", "\(warnings)") : t("security.scan.partial"))
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(AppTheme.statusWarning(for: theme))
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2)
+                        .background(AppTheme.statusWarning(for: theme).opacity(theme == .dark ? 0.18 : 0.11))
+                        .clipShape(Capsule())
+                    if notes > 0 {
+                        Text(t("security.scan.note_count", "\(notes)"))
+                            .font(.system(size: 11, weight: .regular))
+                            .foregroundStyle(AppTheme.textMuted(for: theme))
+                    }
+                }
             }
         }
     }
@@ -2294,16 +2311,25 @@ private struct DetailSecurityReviewSection: View {
             } else {
                 VStack(alignment: .leading, spacing: 8) {
                     ForEach(report.findings) { finding in
+                        let isWarning = finding.level == "warning"
+                        let pillTint = isWarning
+                            ? AppTheme.statusWarning(for: theme)
+                            : AppTheme.textMuted(for: theme)
+                        let pillBackground = isWarning
+                            ? AppTheme.statusWarning(for: theme).opacity(theme == .dark ? 0.18 : 0.11)
+                            : AppTheme.textMuted(for: theme).opacity(theme == .dark ? 0.16 : 0.10)
+                        let location = finding.line > 0 ? "\(finding.file):\(finding.line)" : finding.file
+
                         VStack(alignment: .leading, spacing: 4) {
                             HStack(spacing: 6) {
                                 Text(SecurityFindingKindLocalizer.localizedLabel(for: finding.kind, locale: locale))
                                     .font(.system(size: 10, weight: .semibold))
-                                    .foregroundStyle(AppTheme.statusWarning(for: theme))
+                                    .foregroundStyle(pillTint)
                                     .padding(.horizontal, 6)
                                     .padding(.vertical, 2)
-                                    .background(AppTheme.statusWarning(for: theme).opacity(theme == .dark ? 0.18 : 0.11))
+                                    .background(pillBackground)
                                     .clipShape(Capsule())
-                                Text("\(finding.file):\(finding.line)")
+                                Text(location)
                                     .font(.system(size: 10, design: .monospaced))
                                     .foregroundStyle(AppTheme.textMuted(for: theme))
                                     .lineLimit(1)
