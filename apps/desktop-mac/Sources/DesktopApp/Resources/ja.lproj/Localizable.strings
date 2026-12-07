@@ -795,3 +795,10 @@
 "home.agent_bar.copy_dialog.mode_label" = "同期方式";
 "home.agent_bar.copy_dialog.mode.merge" = "追加のみ";
 "home.agent_bar.copy_dialog.mode.replace" = "完全一致";
+"group_card.badge.security.title" = "セキュリティ通知 · %d 件";
+"group_card.badge.security.hint" = "有効化前に確認すべきパターンを検出しました。";
+"group_card.badge.warning.title" = "同期警告 · %d 件";
+"group_card.badge.warning.hint" = "一部の同期先に競合または差分があります。詳細を確認してください。";
+"group_card.badge.error.title" = "同期エラー · %d 件";
+"group_card.badge.error.hint" = "一部の同期に失敗しました。詳細から確認してください。";
+"group_card.badge.inspect_action" = "詳細を見る";

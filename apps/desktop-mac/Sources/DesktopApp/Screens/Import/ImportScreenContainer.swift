@@ -270,6 +270,11 @@ final class ImportScreenContainer {
         screenState.securityReviewCardId = nil
     }
 
+    func openSecurityReview(for card: ImportViewModel.Card) {
+        guard card.securityScan?.warningCount ?? 0 > 0 else { return }
+        screenState.securityReviewCardId = card.id
+    }
+
     func continueSecurityReview() async {
         guard let card = securityReviewCard else {
             screenState.securityReviewCardId = nil

@@ -563,6 +563,7 @@ struct ImportScreen: View {
             },
             headerMetaHelpText: pathHelpText,
             localDiscoveryFooter: footerConfig,
+            statusBadgeDetail: statusBadgeDetail(for: card),
             onSelectLocalChoice: { choiceId in
                 container.setLocalChoice(choiceId, for: card)
             },
@@ -571,7 +572,28 @@ struct ImportScreen: View {
             },
             onLocalIgnoreAction: {
                 container.ignoreExternalCandidates(matchedCandidates)
-            }
+            },
+            onInspectStatusBadge: (card.securityScan?.warningCount ?? 0) > 0
+                ? { container.openSecurityReview(for: card) }
+                : nil
+        )
+    }
+
+    private func statusBadgeDetail(for card: ImportViewModel.Card) -> SharedGroupCard.StatusBadgeDetail? {
+        guard let scan = card.securityScan, scan.warningCount > 0 else {
+            return nil
+        }
+        let lines = scan.findings.prefix(3).map { finding in
+            SharedGroupCard.StatusBadgeDetail.FindingLine(
+                id: finding.id,
+                kindLabel: SecurityFindingKindLocalizer.localizedLabel(for: finding.kind, locale: locale),
+                location: "\(finding.file):\(finding.line)"
+            )
+        }
+        return SharedGroupCard.StatusBadgeDetail(
+            kind: .security,
+            findings: lines,
+            isPartialCoverage: scan.coverage == "partial"
         )
     }
 
@@ -635,7 +657,11 @@ struct ImportScreen: View {
                 onDeleteGroupTag: nil,
                 onSelectGroupTag: nil,
                 recommendationBadgeItems: card.recommendationBadgeItems,
-                recommendationDescription: card.recommendationDescription
+                recommendationDescription: card.recommendationDescription,
+                statusBadgeDetail: statusBadgeDetail(for: card),
+                onInspectStatusBadge: (card.securityScan?.warningCount ?? 0) > 0
+                    ? { container.openSecurityReview(for: card) }
+                    : nil
             )
         }
     }

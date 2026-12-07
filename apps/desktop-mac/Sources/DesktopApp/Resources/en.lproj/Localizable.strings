@@ -797,3 +797,10 @@
 "home.agent_bar.copy_dialog.mode_label" = "Sync Mode";
 "home.agent_bar.copy_dialog.mode.merge" = "Merge";
 "home.agent_bar.copy_dialog.mode.replace" = "Mirror";
+"group_card.badge.security.title" = "Security Notice · %d";
+"group_card.badge.security.hint" = "Detected patterns worth reviewing before enabling.";
+"group_card.badge.warning.title" = "Sync Warnings · %d";
+"group_card.badge.warning.hint" = "Some targets have conflicts or drift. Open details to review.";
+"group_card.badge.error.title" = "Sync Errors · %d";
+"group_card.badge.error.hint" = "Some targets failed to sync. Open details to resolve.";
+"group_card.badge.inspect_action" = "View Details";

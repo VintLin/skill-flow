@@ -795,3 +795,10 @@
 "home.agent_bar.copy_dialog.mode_label" = "同步方式";
 "home.agent_bar.copy_dialog.mode.merge" = "增量补充";
 "home.agent_bar.copy_dialog.mode.replace" = "完全一致";
+"group_card.badge.security.title" = "安全提示 · %d 项";
+"group_card.badge.security.hint" = "检测到需留意的脚本或权限模式，点击查看详情。";
+"group_card.badge.warning.title" = "同步警告 · %d 项";
+"group_card.badge.warning.hint" = "部分目标目录存在冲突或漂移，打开详情查看。";
+"group_card.badge.error.title" = "同步异常 · %d 项";
+"group_card.badge.error.hint" = "部分目标未能正常同步，打开详情处理。";
+"group_card.badge.inspect_action" = "查看详情";

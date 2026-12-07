@@ -382,6 +382,23 @@ struct SharedGroupCard: View {
         let showsIgnoreAction: Bool
     }
 
+    struct StatusBadgeDetail: Equatable {
+        enum Kind: Equatable {
+            case security
+            case diagnostic
+        }
+
+        struct FindingLine: Equatable, Identifiable {
+            let id: String
+            let kindLabel: String
+            let location: String
+        }
+
+        let kind: Kind
+        let findings: [FindingLine]
+        let isPartialCoverage: Bool
+    }
+
     private typealias RowItem = (
         id: String,
         label: String,
@@ -427,9 +444,11 @@ struct SharedGroupCard: View {
     let recommendationDescription: String?
     let headerMetaHelpText: String?
     let localDiscoveryFooter: LocalDiscoveryFooterConfig?
+    let statusBadgeDetail: StatusBadgeDetail?
     let onSelectLocalChoice: ((String) -> Void)?
     let onLocalLinkAction: (() -> Void)?
     let onLocalIgnoreAction: (() -> Void)?
+    let onInspectStatusBadge: (() -> Void)?
     private let handlerPresenceMask: UInt8
 
     @State private var isActionMenuOpen = false
@@ -486,9 +505,11 @@ struct SharedGroupCard: View {
         recommendationDescription: String? = nil,
         headerMetaHelpText: String? = nil,
         localDiscoveryFooter: LocalDiscoveryFooterConfig? = nil,
+        statusBadgeDetail: StatusBadgeDetail? = nil,
         onSelectLocalChoice: ((String) -> Void)? = nil,
         onLocalLinkAction: (() -> Void)? = nil,
-        onLocalIgnoreAction: (() -> Void)? = nil
+        onLocalIgnoreAction: (() -> Void)? = nil,
+        onInspectStatusBadge: (() -> Void)? = nil
     ) {
         self.card = card
         self.theme = theme
@@ -525,9 +546,11 @@ struct SharedGroupCard: View {
         self.recommendationDescription = recommendationDescription
         self.headerMetaHelpText = headerMetaHelpText
         self.localDiscoveryFooter = localDiscoveryFooter
+        self.statusBadgeDetail = statusBadgeDetail
         self.onSelectLocalChoice = onSelectLocalChoice
         self.onLocalLinkAction = onLocalLinkAction
         self.onLocalIgnoreAction = onLocalIgnoreAction
+        self.onInspectStatusBadge = onInspectStatusBadge
         var mask: UInt8 = 0
         if onOpen != nil { mask |= 1 << 0 }
         if onRename != nil { mask |= 1 << 1 }
@@ -536,6 +559,7 @@ struct SharedGroupCard: View {
         if onCreateGroupTag != nil { mask |= 1 << 4 }
         if onDeleteGroupTag != nil { mask |= 1 << 5 }
         if onSelectGroupTag != nil { mask |= 1 << 6 }
+        if onInspectStatusBadge != nil { mask |= 1 << 7 }
         self.handlerPresenceMask = mask
     }
 
@@ -800,25 +824,37 @@ struct SharedGroupCard: View {
                         .frame(width: 6, height: 6)
                         .accessibilityHidden(true)
                 }
-                if card.warningCount > 0 {
-                    HStack(spacing: 3) {
-                        Image(systemName: "exclamationmark.triangle.fill")
-                            .font(.system(size: 10, weight: .medium))
-                        Text(countText(card.warningCount))
-                            .font(.system(size: 10, weight: .semibold))
-                    }
-                    .foregroundStyle(AppTheme.statusWarning(for: theme))
-                    .fixedSize()
-                }
                 if card.errorCount > 0 {
-                    HStack(spacing: 3) {
-                        Image(systemName: "xmark.circle.fill")
-                            .font(.system(size: 10, weight: .medium))
-                        Text(countText(card.errorCount))
-                            .font(.system(size: 10, weight: .semibold))
-                    }
-                    .foregroundStyle(AppTheme.statusError(for: theme))
-                    .fixedSize()
+                    GroupCardStatusBadge(
+                        kind: .error,
+                        count: card.errorCount,
+                        detail: statusBadgeDetail,
+                        theme: theme,
+                        accent: accent,
+                        locale: locale,
+                        usesButtonAction: onOpen == nil && onInspectStatusBadge != nil,
+                        canTapToInspect: onInspectStatusBadge != nil || onOpen != nil,
+                        onInspect: onInspectStatusBadge ?? onOpen
+                    )
+                }
+                if card.warningCount > 0 {
+                    let badgeKind: GroupCardStatusBadge.BadgeKind = (
+                        statusBadgeDetail?.kind == .security
+                            || displayMode.isLocalDiscovery
+                            || displayMode == .importSearch
+                            || displayMode == .importRecommendation
+                    ) ? .securityWarning : .diagnosticWarning
+                    GroupCardStatusBadge(
+                        kind: badgeKind,
+                        count: card.warningCount,
+                        detail: statusBadgeDetail,
+                        theme: theme,
+                        accent: accent,
+                        locale: locale,
+                        usesButtonAction: onOpen == nil && onInspectStatusBadge != nil,
+                        canTapToInspect: onInspectStatusBadge != nil || onOpen != nil,
+                        onInspect: onInspectStatusBadge ?? onOpen
+                    )
                 }
                 if let updateStatus = card.updateStatus {
                     Text(t("group.update.status.\(updateStatus)"))
@@ -2079,6 +2115,250 @@ private struct CardOpenGestureModifier: ViewModifier {
     }
 }
 
+struct GroupCardStatusBadge: View {
+    enum BadgeKind: Equatable {
+        case securityWarning
+        case diagnosticWarning
+        case error
+    }
+
+    let kind: BadgeKind
+    let count: Int
+    let detail: SharedGroupCard.StatusBadgeDetail?
+    let theme: DesktopThemeMode
+    let accent: DesktopAccentColor
+    let locale: Locale
+    let usesButtonAction: Bool
+    let canTapToInspect: Bool
+    let onInspect: (() -> Void)?
+
+    @State private var isHovered = false
+    @State private var isPopoverPresented = false
+    @State private var hoverOpenTask: Task<Void, Never>?
+    @State private var hoverDismissTask: Task<Void, Never>?
+
+    private var iconName: String {
+        switch kind {
+        case .securityWarning:
+            return "shield.lefthalf.filled"
+        case .diagnosticWarning:
+            return "exclamationmark.circle.fill"
+        case .error:
+            return "xmark.circle.fill"
+        }
+    }
+
+    private var tintColor: Color {
+        switch kind {
+        case .securityWarning, .diagnosticWarning:
+            return AppTheme.statusWarning(for: theme)
+        case .error:
+            return AppTheme.statusError(for: theme)
+        }
+    }
+
+    private var backgroundOpacity: Double {
+        if isHovered {
+            return theme == .dark ? 0.24 : 0.16
+        }
+        return theme == .dark ? 0.15 : 0.09
+    }
+
+    private var borderOpacity: Double {
+        if isHovered {
+            return theme == .dark ? 0.44 : 0.34
+        }
+        return theme == .dark ? 0.28 : 0.20
+    }
+
+    private var badgeTitle: String {
+        switch kind {
+        case .securityWarning:
+            return L10n.string("group_card.badge.security.title", locale: locale, arguments: [count])
+        case .diagnosticWarning:
+            return L10n.string("group_card.badge.warning.title", locale: locale, arguments: [count])
+        case .error:
+            return L10n.string("group_card.badge.error.title", locale: locale, arguments: [count])
+        }
+    }
+
+    private var fallbackBodyText: String {
+        switch kind {
+        case .securityWarning:
+            return L10n.string("group_card.badge.security.hint", locale: locale)
+        case .diagnosticWarning:
+            return L10n.string("group_card.badge.warning.hint", locale: locale)
+        case .error:
+            return L10n.string("group_card.badge.error.hint", locale: locale)
+        }
+    }
+
+    private var pillLabel: some View {
+        HStack(spacing: 3) {
+            Image(systemName: iconName)
+                .font(.system(size: 10.5, weight: .semibold))
+            Text("\(count)")
+                .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+        }
+        .foregroundStyle(tintColor)
+        .padding(.horizontal, 6)
+        .frame(height: 19)
+        .background(tintColor.opacity(backgroundOpacity))
+        .clipShape(Capsule())
+        .overlay {
+            Capsule()
+                .stroke(tintColor.opacity(borderOpacity), lineWidth: 0.5)
+        }
+        .fixedSize()
+        .contentShape(Capsule())
+    }
+
+    var body: some View {
+        Group {
+            if usesButtonAction, let onInspect {
+                Button {
+                    cancelHoverTasks()
+                    isPopoverPresented = false
+                    onInspect()
+                } label: {
+                    pillLabel
+                }
+                .buttonStyle(.plain)
+            } else {
+                pillLabel
+            }
+        }
+        .onHover { hovering in
+            withAnimation(.easeInOut(duration: 0.12)) {
+                isHovered = hovering
+            }
+            hoverOpenTask?.cancel()
+            hoverOpenTask = nil
+            hoverDismissTask?.cancel()
+            hoverDismissTask = nil
+
+            if hovering {
+                hoverOpenTask = Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(150))
+                    guard !Task.isCancelled else { return }
+                    isPopoverPresented = true
+                    hoverOpenTask = nil
+                }
+            } else {
+                hoverDismissTask = Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(180))
+                    guard !Task.isCancelled else { return }
+                    isPopoverPresented = false
+                    hoverDismissTask = nil
+                }
+            }
+        }
+        .popover(
+            isPresented: $isPopoverPresented,
+            attachmentAnchor: .point(.top),
+            arrowEdge: .bottom
+        ) {
+            popoverBody
+                .onHover { insidePopover in
+                    hoverDismissTask?.cancel()
+                    hoverDismissTask = nil
+                    if !insidePopover && !isHovered {
+                        hoverDismissTask = Task { @MainActor in
+                            try? await Task.sleep(for: .milliseconds(140))
+                            guard !Task.isCancelled else { return }
+                            isPopoverPresented = false
+                            hoverDismissTask = nil
+                        }
+                    }
+                }
+        }
+        .accessibilityLabel(badgeTitle)
+        .zIndex(isPopoverPresented ? 25 : 0)
+        .onDisappear {
+            cancelHoverTasks()
+        }
+    }
+
+    private var popoverBody: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Image(systemName: iconName)
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(tintColor)
+                Text(badgeTitle)
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(AppTheme.textPrimary(for: theme))
+                Spacer(minLength: 0)
+            }
+
+            if let findings = detail?.findings, !findings.isEmpty {
+                VStack(alignment: .leading, spacing: 5) {
+                    ForEach(findings.prefix(3)) { finding in
+                        HStack(spacing: 6) {
+                            Text(finding.kindLabel)
+                                .font(.system(size: 10, weight: .medium))
+                                .foregroundStyle(tintColor)
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 1)
+                                .background(tintColor.opacity(theme == .dark ? 0.16 : 0.10))
+                                .clipShape(Capsule())
+                                .fixedSize()
+                            Text(finding.location)
+                                .font(.system(size: 10, design: .monospaced))
+                                .foregroundStyle(AppTheme.textMuted(for: theme))
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                        }
+                    }
+                    if count > findings.prefix(3).count {
+                        Text(L10n.string("security.scan.more_findings", locale: locale, arguments: [count - findings.prefix(3).count]))
+                            .font(.system(size: 10, weight: .regular))
+                            .foregroundStyle(AppTheme.textMuted(for: theme))
+                    }
+                }
+            } else {
+                Text(fallbackBodyText)
+                    .font(.system(size: 11, weight: .regular))
+                    .foregroundStyle(AppTheme.textMuted(for: theme))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            if canTapToInspect, let onInspect {
+                Button {
+                    cancelHoverTasks()
+                    isPopoverPresented = false
+                    onInspect()
+                } label: {
+                    HStack(spacing: 4) {
+                        Text(L10n.string("group_card.badge.inspect_action", locale: locale))
+                            .font(.system(size: 10.5, weight: .semibold))
+                        Image(systemName: "arrow.right")
+                            .font(.system(size: 9, weight: .semibold))
+                    }
+                    .foregroundStyle(AppTheme.brand(for: accent, in: theme))
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(10)
+        .frame(width: 248, alignment: .leading)
+        .background(AppTheme.surface(for: theme))
+        .clipShape(RoundedRectangle(cornerRadius: 8))
+        .overlay {
+            RoundedRectangle(cornerRadius: 8)
+                .stroke(AppTheme.cardBorder(for: theme), lineWidth: 0.5)
+        }
+        .shadow(color: AppTheme.controlShadow(for: theme), radius: 6, x: 0, y: 3)
+    }
+
+    private func cancelHoverTasks() {
+        hoverOpenTask?.cancel()
+        hoverOpenTask = nil
+        hoverDismissTask?.cancel()
+        hoverDismissTask = nil
+    }
+}
+
 struct OriginalNameInfoIcon: View {
     let text: String
     let theme: DesktopThemeMode
@@ -2472,6 +2752,7 @@ extension SharedGroupCard: Equatable {
             && lhs.recommendationDescription == rhs.recommendationDescription
             && lhs.headerMetaHelpText == rhs.headerMetaHelpText
             && lhs.localDiscoveryFooter == rhs.localDiscoveryFooter
+            && lhs.statusBadgeDetail == rhs.statusBadgeDetail
             && lhs.handlerPresenceMask == rhs.handlerPresenceMask
     }
 }
