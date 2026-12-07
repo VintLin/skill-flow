@@ -216,4 +216,15 @@ final class GroupCardScaleTests: XCTestCase {
         )
     }
 
+    func testHomeDisplayModesReserveUniformGroupNoteSlotHeight() {
+        XCTAssertTrue(SharedGroupCard.reservesGroupNoteSlot(displayMode: .homeComfortable))
+        XCTAssertTrue(SharedGroupCard.reservesGroupNoteSlot(displayMode: .homeCompact))
+        XCTAssertFalse(SharedGroupCard.reservesGroupNoteSlot(displayMode: .menuComfortable))
+        XCTAssertFalse(SharedGroupCard.reservesGroupNoteSlot(displayMode: .menuCompact))
+        XCTAssertFalse(SharedGroupCard.reservesGroupNoteSlot(displayMode: .importSearch))
+        XCTAssertFalse(SharedGroupCard.reservesGroupNoteSlot(displayMode: .importRecommendation))
+        XCTAssertFalse(SharedGroupCard.reservesGroupNoteSlot(displayMode: .localDiscovery))
+        XCTAssertGreaterThanOrEqual(SharedGroupCard.groupNoteSlotHeight, 16)
+    }
+
 }

@@ -757,30 +757,76 @@ struct SharedGroupCard: View {
 
     @ViewBuilder
     private var header: some View {
-        HStack(alignment: .top, spacing: 8) {
-            VStack(alignment: .leading, spacing: scale.headerSpacing) {
-                if let onOpen {
-                    Button(action: onOpen) {
-                        headerPrimaryButtonLabel
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(isBusy)
-                } else {
-                    headerPrimaryContent
-                }
-                if Self.reservesHeaderStatsRow(card: card, displayMode: displayMode) {
-                    headerStatsRow
-                        .contentShape(Rectangle())
-                        .onTapGesture {
-                            guard onOpen != nil, !isBusy else { return }
-                            onOpen?()
+        VStack(alignment: .leading, spacing: scale.headerSpacing) {
+            HStack(alignment: .top, spacing: 8) {
+                VStack(alignment: .leading, spacing: scale.headerSpacing) {
+                    if let onOpen {
+                        Button(action: onOpen) {
+                            headerPrimaryButtonLabel
                         }
+                        .buttonStyle(.plain)
+                        .disabled(isBusy)
+                    } else {
+                        headerPrimaryContent
+                    }
+                    if Self.reservesHeaderStatsRow(card: card, displayMode: displayMode) {
+                        headerStatsRow
+                            .contentShape(Rectangle())
+                            .onTapGesture {
+                                guard onOpen != nil, !isBusy else { return }
+                                onOpen?()
+                            }
+                    }
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                Spacer(minLength: 0)
+                headerAction
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.bottom, scale.headerBottomSpacing)
-            Spacer(minLength: 0)
-            headerAction
+            if Self.reservesGroupNoteSlot(displayMode: displayMode) {
+                groupNoteHeaderRow
+            }
+        }
+        .padding(.bottom, scale.headerBottomSpacing)
+    }
+
+    @ViewBuilder
+    private var groupNoteHeaderRow: some View {
+        if let note = groupNoteText {
+            let condensed = note.replacingOccurrences(
+                of: #"\s*\n+\s*"#,
+                with: " · ",
+                options: .regularExpression
+            )
+            HStack(spacing: 5) {
+                Image(systemName: "note.text")
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(AppTheme.textMuted(for: theme).opacity(0.75))
+                Text(condensed)
+                    .font(.system(size: max(11, scale.metaSize - 0.5), weight: .regular))
+                    .foregroundStyle(AppTheme.textMuted(for: theme))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
+            .frame(
+                maxWidth: .infinity,
+                minHeight: Self.groupNoteSlotHeight,
+                maxHeight: Self.groupNoteSlotHeight,
+                alignment: .leading
+            )
+            .contentShape(Rectangle())
+            .onTapGesture {
+                guard onOpen != nil, !isBusy else { return }
+                onOpen?()
+            }
+            .help(note)
+        } else {
+            Color.clear
+                .frame(
+                    maxWidth: .infinity,
+                    minHeight: Self.groupNoteSlotHeight,
+                    maxHeight: Self.groupNoteSlotHeight
+                )
+                .allowsHitTesting(false)
         }
     }
 
@@ -1239,7 +1285,7 @@ struct SharedGroupCard: View {
     }
 
     private var groupNoteText: String? {
-        guard displayMode == .homeComfortable || displayMode == .homeCompact else {
+        guard Self.reservesGroupNoteSlot(displayMode: displayMode) else {
             return nil
         }
         let trimmed = card.privateNote?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -1247,7 +1293,7 @@ struct SharedGroupCard: View {
     }
 
     private var showsSummary: Bool {
-        summaryKind != nil || groupNoteText != nil
+        summaryKind != nil
     }
 
     private var hasRecommendationSummary: Bool {
@@ -1256,7 +1302,7 @@ struct SharedGroupCard: View {
     }
 
     private var summarySection: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 6) {
             switch summaryKind {
             case .editableTags:
                 EditableGroupTagSection(
@@ -1290,38 +1336,8 @@ struct SharedGroupCard: View {
             case .none:
                 EmptyView()
             }
-
-            if let note = groupNoteText {
-                groupNotePreview(note)
-            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    private func groupNotePreview(_ note: String) -> some View {
-        let condensed = note.replacingOccurrences(
-            of: #"\s*\n+\s*"#,
-            with: " · ",
-            options: .regularExpression
-        )
-        return HStack(alignment: .top, spacing: 6) {
-            Image(systemName: "note.text")
-                .font(.system(size: 10, weight: .medium))
-                .foregroundStyle(AppTheme.textMuted(for: theme).opacity(0.8))
-                .padding(.top, 2)
-            Text(condensed)
-                .font(.system(size: max(11, scale.metaSize - 0.5), weight: .regular))
-                .foregroundStyle(AppTheme.textMuted(for: theme))
-                .lineLimit(displayMode == .homeCompact ? 1 : 2)
-                .multilineTextAlignment(.leading)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 6)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(AppTheme.documentBlock(for: theme).opacity(0.65))
-        .clipShape(RoundedRectangle(cornerRadius: 7))
-        .help(note)
     }
 
     private var readOnlyTagRow: some View {
@@ -2525,6 +2541,12 @@ extension SharedGroupCard {
 
     static func showsInlineHeaderStats(displayMode: GroupCardDisplayMode) -> Bool {
         false
+    }
+
+    static let groupNoteSlotHeight: CGFloat = 18
+
+    static func reservesGroupNoteSlot(displayMode: GroupCardDisplayMode) -> Bool {
+        displayMode == .homeComfortable || displayMode == .homeCompact
     }
 
     static func reservesHeaderStatsRow(
