@@ -83,35 +83,38 @@ final class ImportScreenContainer {
         mainViewModel.importPageMode = mode
     }
 
-    func migrateExternalCandidate(_ candidate: SourceManagement.ExternalSkillCandidate) async {
-        await mainViewModel.migrateExternalCandidate(candidate)
+    func observeExternalCandidates(_ candidates: [SourceManagement.ExternalSkillCandidate]) async {
+        for candidate in candidates {
+            await mainViewModel.observeExternalCandidate(candidate)
+        }
         await mainViewModel.loadLocalImportGroups(path: nil, force: true)
     }
 
-    func observeExternalCandidate(_ candidate: SourceManagement.ExternalSkillCandidate) async {
-        await mainViewModel.observeExternalCandidate(candidate)
-        await mainViewModel.loadLocalImportGroups(path: nil, force: true)
-    }
-
-    func ignoreExternalCandidate(_ candidate: SourceManagement.ExternalSkillCandidate) {
-        mainViewModel.ignoreExternalCandidate(candidate)
+    func ignoreExternalCandidates(_ candidates: [SourceManagement.ExternalSkillCandidate]) {
+        for candidate in candidates {
+            mainViewModel.ignoreExternalCandidate(candidate)
+        }
     }
 
     func rescanLocalDiscovery() async {
         await mainViewModel.rescanLocalDiscovery()
     }
 
-    func matchingExternalCandidate(for card: ImportViewModel.Card) -> SourceManagement.ExternalSkillCandidate? {
+    func matchingExternalCandidates(for card: ImportViewModel.Card) -> [SourceManagement.ExternalSkillCandidate] {
         let candidatePaths = localPaths(forCardId: card.id, fallbackLocator: card.locator)
-        return mainViewModel.externalSkillCandidates.first { candidate in
+        return mainViewModel.externalSkillCandidates.filter { candidate in
             candidatePaths.contains(candidate.path)
                 || candidate.displayName.caseInsensitiveCompare(card.title) == .orderedSame
+                || candidate.title.caseInsensitiveCompare(card.title) == .orderedSame
         }
     }
 
-    func unmatchedExternalCandidates(for cards: [ImportViewModel.Card]) -> [SourceManagement.ExternalSkillCandidate] {
-        let matchedIds = Set(cards.compactMap { matchingExternalCandidate(for: $0)?.candidateId })
-        return mainViewModel.externalSkillCandidates.filter { !matchedIds.contains($0.candidateId) }
+    var localDiscoveryBadgeCount: Int {
+        let localItems = mainViewModel.localImportGroups.filter { !$0.isInstalledLocally && !isIgnoredLocalGroup($0) }
+        if !localItems.isEmpty {
+            return localItems.count
+        }
+        return Set(mainViewModel.externalSkillCandidates.map { $0.displayName.lowercased() }).count
     }
 
     private func localPaths(forCardId cardId: String, fallbackLocator: String) -> Set<String> {

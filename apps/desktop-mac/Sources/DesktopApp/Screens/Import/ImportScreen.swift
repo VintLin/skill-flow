@@ -36,8 +36,7 @@ struct ImportScreen: View {
         let searchPhase = snapshot?.searchPhase ?? .idle
         let importPhases = snapshot?.importPhases ?? [:]
         let isLocalScanMode = submittedQuery.isEmpty && container.importPageMode == .localScan
-        let unmatchedCandidates = isLocalScanMode ? container.unmatchedExternalCandidates(for: displayedCards) : []
-        let totalVisibleItemCount = displayedCards.count + unmatchedCandidates.count
+        let totalVisibleItemCount = displayedCards.count
 
         return ZStack {
             Group {
@@ -69,13 +68,8 @@ struct ImportScreen: View {
                                     isLocalScanMode: true
                                 )
                                 .frame(maxWidth: .infinity, minHeight: 260, alignment: .center)
-                            } else {
-                                if !unmatchedCandidates.isEmpty {
-                                    externalCandidatesSection(unmatchedCandidates)
-                                }
-                                if !displayedCards.isEmpty {
-                                    contentBody(cards: displayedCards, importPhases: importPhases)
-                                }
+                            } else if !displayedCards.isEmpty {
+                                contentBody(cards: displayedCards, importPhases: importPhases)
                             }
                         }
                         .padding(16)
@@ -186,125 +180,6 @@ struct ImportScreen: View {
             }
             .frame(maxWidth: gridFrameWidth, alignment: .leading)
             Spacer(minLength: 0)
-        }
-    }
-
-    private func externalCandidatesSection(_ candidates: [SourceManagement.ExternalSkillCandidate]) -> some View {
-        HStack {
-            Spacer(minLength: 0)
-            VStack(alignment: .leading, spacing: 8) {
-                ForEach(candidates) { candidate in
-                    externalCandidateRow(candidate)
-                }
-            }
-            .frame(maxWidth: gridFrameWidth, alignment: .leading)
-            Spacer(minLength: 0)
-        }
-    }
-
-    private func externalCandidateRow(_ candidate: SourceManagement.ExternalSkillCandidate) -> some View {
-        HStack(alignment: .center, spacing: 12) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 8)
-                    .fill(AppTheme.statusWarning(for: theme).opacity(theme == .dark ? 0.20 : 0.14))
-                Image(systemName: "tray.and.arrow.down")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(AppTheme.statusWarning(for: theme))
-            }
-            .frame(width: 32, height: 32)
-
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 6) {
-                    Text(candidate.title)
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(AppTheme.textPrimary(for: theme))
-                        .lineLimit(1)
-
-                    Text(t("import.local.external.agent_count", candidate.observedTargets.count))
-                        .font(.system(size: 10, weight: .medium))
-                        .foregroundStyle(AppTheme.textMuted(for: theme))
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(AppTheme.pageBackground(for: theme))
-                        .clipShape(Capsule())
-                        .overlay {
-                            Capsule().stroke(AppTheme.cardBorder(for: theme), lineWidth: 0.5)
-                        }
-                }
-
-                if !candidate.description.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    Text(candidate.description)
-                        .font(.system(size: 11, weight: .regular))
-                        .foregroundStyle(AppTheme.textMuted(for: theme))
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                }
-
-                let displayPath = Self.abbreviateHomePath(candidate.sharedRoots.first ?? candidate.path)
-                Text(
-                    candidate.sharedRoots.first != nil
-                        ? t("home.external_takeover.shared_root", displayPath)
-                        : displayPath
-                )
-                .font(.system(size: 10, weight: .regular, design: .monospaced))
-                .foregroundStyle(AppTheme.textMuted(for: theme))
-                .lineLimit(1)
-                .truncationMode(.middle)
-            }
-
-            Spacer(minLength: 8)
-
-            HStack(spacing: 6) {
-                Button {
-                    Task { await container.migrateExternalCandidate(candidate) }
-                } label: {
-                    Text(t("home.external_takeover.take_over"))
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(AppTheme.pageBackground(for: theme))
-                        .padding(.horizontal, 11)
-                        .frame(height: 28)
-                        .background(AppTheme.brand(for: accent, in: theme))
-                        .clipShape(RoundedRectangle(cornerRadius: 7))
-                }
-                .buttonStyle(.plain)
-
-                Button {
-                    Task { await container.observeExternalCandidate(candidate) }
-                } label: {
-                    Text(t("home.external_takeover.observe"))
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(AppTheme.textPrimary(for: theme))
-                        .padding(.horizontal, 10)
-                        .frame(height: 28)
-                        .background(AppTheme.toolbarButtonBackground(for: theme))
-                        .clipShape(RoundedRectangle(cornerRadius: 7))
-                        .overlay {
-                            RoundedRectangle(cornerRadius: 7)
-                                .stroke(AppTheme.cardBorder(for: theme), lineWidth: 0.5)
-                        }
-                }
-                .buttonStyle(.plain)
-
-                Button {
-                    container.ignoreExternalCandidate(candidate)
-                } label: {
-                    Text(t("home.external_takeover.ignore"))
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(AppTheme.textMuted(for: theme))
-                        .padding(.horizontal, 8)
-                        .frame(height: 28)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-            }
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
-        .background(AppTheme.surface(for: theme))
-        .clipShape(RoundedRectangle(cornerRadius: 10))
-        .overlay {
-            RoundedRectangle(cornerRadius: 10)
-                .stroke(AppTheme.cardBorder(for: theme), lineWidth: 0.5)
         }
     }
 
@@ -561,27 +436,30 @@ struct ImportScreen: View {
                 recommendationDescription: card.recommendationDescription
             )
 
-            let matchedCandidate = card.provider == "local" ? container.matchingExternalCandidate(for: card) : nil
+            let matchedCandidates = card.provider == "local" ? container.matchingExternalCandidates(for: card) : []
             let showsVersionChoice = card.localValidationStatus != nil
                 && (card.localChoices.count > 1 || card.localValidationStatus == "version-conflict")
-            if showsVersionChoice || matchedCandidate != nil {
-                localDiscoveryCardFooter(for: card, candidate: matchedCandidate, showsVersionChoice: showsVersionChoice)
+            if showsVersionChoice || !matchedCandidates.isEmpty {
+                localDiscoveryCardFooter(for: card, candidates: matchedCandidates, showsVersionChoice: showsVersionChoice)
             }
         }
     }
 
     private func localDiscoveryCardFooter(
         for card: ImportViewModel.Card,
-        candidate: SourceManagement.ExternalSkillCandidate?,
+        candidates: [SourceManagement.ExternalSkillCandidate],
         showsVersionChoice: Bool
     ) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            if let candidate {
+        let observedTargetCount = Set(candidates.flatMap(\.observedTargets)).count
+        let sharedRoot = candidates.flatMap(\.sharedRoots).first
+
+        return VStack(alignment: .leading, spacing: 8) {
+            if !candidates.isEmpty {
                 HStack(spacing: 6) {
-                    Text(t("import.local.external.agent_count", candidate.observedTargets.count))
+                    Text(t("import.local.external.agent_count", observedTargetCount))
                         .font(.system(size: 10, weight: .medium))
                         .foregroundStyle(AppTheme.textMuted(for: theme))
-                    if let sharedRoot = candidate.sharedRoots.first {
+                    if let sharedRoot {
                         Text("·")
                             .font(.system(size: 10))
                             .foregroundStyle(AppTheme.textMuted(for: theme))
@@ -621,10 +499,10 @@ struct ImportScreen: View {
                 }
             }
 
-            if let candidate, !card.isInstalledLocally {
+            if !candidates.isEmpty, !card.isInstalledLocally {
                 HStack(spacing: 8) {
                     Button {
-                        Task { await container.observeExternalCandidate(candidate) }
+                        Task { await container.observeExternalCandidates(candidates) }
                     } label: {
                         Text(t("home.external_takeover.observe"))
                             .font(.system(size: 11, weight: .medium))
@@ -641,7 +519,7 @@ struct ImportScreen: View {
                     .buttonStyle(.plain)
 
                     Button {
-                        container.ignoreExternalCandidate(candidate)
+                        container.ignoreExternalCandidates(candidates)
                     } label: {
                         Text(t("home.external_takeover.ignore"))
                             .font(.system(size: 11, weight: .medium))

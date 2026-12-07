@@ -1013,7 +1013,7 @@ struct MainView: View {
 
     private func importModeButton(_ mode: ImportPageMode, titleKey: String, icon: ActionIcon) -> some View {
         let isSelected = importContainer.importPageMode == mode
-        let badgeCount = mode == .localScan ? viewModel.externalSkillCandidates.count : 0
+        let badgeCount = mode == .localScan ? importContainer.localDiscoveryBadgeCount : 0
         return Button {
             importContainer.setImportPageMode(mode)
         } label: {
