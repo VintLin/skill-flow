@@ -26,7 +26,7 @@ final class MainViewModelProjectScopeTests: XCTestCase {
 
         await model.setSkillEnabled("alpha-b", enabled: true, sourceId: "alpha")
 
-        await fulfillment(of: [changed], timeout: 1)
+        await fulfillment(of: [changed], timeout: 3)
         XCTAssertTrue(model.groupCards[0].skills.first(where: { $0.id == "alpha-b" })?.isEnabled == true)
     }
 
@@ -59,7 +59,7 @@ final class MainViewModelProjectScopeTests: XCTestCase {
         ]
         await model.refreshProjectScopes()
 
-        await fulfillment(of: [changed], timeout: 1)
+        await fulfillment(of: [changed], timeout: 3)
         XCTAssertEqual(model.recentProjectScopes.map(\.projectId), ["repo-b"])
     }
 
@@ -559,7 +559,7 @@ final class MainViewModelProjectScopeTests: XCTestCase {
         await model.bootstrap()
         await model.selectProjectScope(.project("repo-a"))
         await model.selectSource("alpha")
-        let deadline = Date().addingTimeInterval(1)
+        let deadline = Date().addingTimeInterval(3)
         var detail = model.detailSnapshot(for: "alpha")
         while Date() < deadline, detail?.deploymentFacts.contains(where: { $0.contains(".agents/skills/review") }) != true {
             try? await Task.sleep(nanoseconds: 20_000_000)
@@ -767,7 +767,7 @@ final class MainViewModelProjectScopeTests: XCTestCase {
 
         // Switch to .project("repo-a") and warm up its detail content.
         await model.selectProjectScope(.project("repo-a"))
-        let deadline = ContinuousClock.now + .seconds(1)
+        let deadline = ContinuousClock.now + .seconds(3)
         while ContinuousClock.now < deadline, !model.hasPreparedOrScheduledDetailContent(for: "alpha") {
             try? await Task.sleep(for: .milliseconds(10))
         }

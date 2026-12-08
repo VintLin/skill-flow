@@ -31,6 +31,9 @@ jobs:
       - name: Test TypeScript workspaces
         run: npm test
 
+      - name: Verify formal invariants
+        run: npm run verify:invariants
+
       - name: Check shell scripts syntax
         run: |
           for script in scripts/release/*.sh scripts/testing/*.sh; do

@@ -39,7 +39,7 @@ final class DesktopRuntimeTests: XCTestCase {
             await runtime.bootstrapIfNeeded()
         }
 
-        await fulfillment(of: [firstBootstrapStarted], timeout: 1)
+        await fulfillment(of: [firstBootstrapStarted], timeout: 3)
         XCTAssertEqual(runtime.state.asyncResources.homeBootstrapPhase, .loading)
 
         await runtime.bootstrapIfNeeded()

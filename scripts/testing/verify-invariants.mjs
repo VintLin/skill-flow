@@ -428,7 +428,7 @@ function modelCheckAppUpdater({ generationGuarded }) {
   const rjsPath = path.join(repoRoot, "packages/storage/src/recovery-journal-store.ts");
   const src = fs.readFileSync(rjsPath, "utf8");
   const hasTxRegex = src.includes("recovery-[1-9]\\d*-");
-  const hasBackupRegex = src.includes("^(checkout|target-\\d+)$");
+  const hasBackupRegex = src.includes("^(checkout|target-\\d+|project-file-\\d+)$");
   const hasPrefixGuard = src.includes("candidate.startsWith(`${resolvedRoot}${path.sep}`)");
   if (hasTxRegex && hasBackupRegex && hasPrefixGuard) {
     pass(

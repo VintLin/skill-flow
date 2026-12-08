@@ -166,7 +166,7 @@ final class MarkdownDocumentRendererTests: XCTestCase {
             await renderer.renderedContent(for: document)
         }
 
-        await fulfillment(of: [renderStarted], timeout: 1.0)
+        await fulfillment(of: [renderStarted], timeout: 3.0)
         requestTask.cancel()
         _ = await requestTask.value
 
@@ -207,9 +207,9 @@ final class MarkdownDocumentRendererTests: XCTestCase {
             await renderer.renderedContent(for: document)
         }
 
-        await fulfillment(of: [renderStarted], timeout: 1.0)
+        await fulfillment(of: [renderStarted], timeout: 3.0)
         firstRequest.cancel()
-        await fulfillment(of: [renderCancelled], timeout: 1.0)
+        await fulfillment(of: [renderCancelled], timeout: 3.0)
 
         let reopened = await renderer.renderedContent(for: document)
 

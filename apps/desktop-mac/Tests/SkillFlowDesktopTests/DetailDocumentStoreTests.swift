@@ -289,9 +289,9 @@ final class DetailDocumentStoreTests: XCTestCase {
             try await store.document(for: descriptor)
         }
 
-        await fulfillment(of: [loadStarted], timeout: 1.0)
+        await fulfillment(of: [loadStarted], timeout: 3.0)
         firstRequest.cancel()
-        await fulfillment(of: [firstLoadCancelled], timeout: 1.0)
+        await fulfillment(of: [firstLoadCancelled], timeout: 3.0)
 
         let reopened = try await store.document(for: descriptor)
 

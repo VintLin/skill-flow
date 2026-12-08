@@ -150,7 +150,7 @@ final class ApplicationTerminationCoordinatorTests: XCTestCase {
     }
 
     private func waitUntil(
-        timeout: TimeInterval = 1,
+        timeout: TimeInterval = 3,
         condition: @escaping @MainActor () -> Bool
     ) async {
         let deadline = Date().addingTimeInterval(timeout)

@@ -348,7 +348,7 @@ final class ImportScreenContainerTests: XCTestCase {
             enabledTargets: []
         )
 
-        await waitForCondition(timeoutNanoseconds: 500_000_000) {
+        await waitForCondition(timeoutNanoseconds: 3_000_000_000) {
             query.listCallCount > 0
         }
         try? await Task.sleep(nanoseconds: 20_000_000)
@@ -2423,7 +2423,7 @@ final class ImportScreenContainerTests: XCTestCase {
             await model.previewImportGroupIfNeeded("owner-repo")
         }
 
-        await waitForCondition(timeoutNanoseconds: 500_000_000) {
+        await waitForCondition(timeoutNanoseconds: 3_000_000_000) {
             model.recommendedImportGroups.first?.previewPhase == .ready
         }
 

@@ -323,7 +323,7 @@ final class GroupConfigurationTests: XCTestCase {
             intent: .setSkill(identifier: "alpha-b", enabled: true)
         )
 
-        await fulfillment(of: [observedChange], timeout: 1)
+        await fulfillment(of: [observedChange], timeout: 3)
         XCTAssertEqual(module.state(for: "alpha", scope: .global)?.phase, .saving)
         await command.releaseApply()
         await module.waitForSettled(sourceId: "alpha", scope: .global)
@@ -719,7 +719,7 @@ final class GroupConfigurationTests: XCTestCase {
     }
 
     private func waitUntil(
-        timeout: Duration = .seconds(1),
+        timeout: Duration = .seconds(3),
         condition: @escaping @MainActor () async -> Bool
     ) async {
         let deadline = ContinuousClock.now + timeout

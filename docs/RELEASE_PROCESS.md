@@ -77,9 +77,20 @@ sha256.txt
 ```bash
 npm run build
 npm test
+npm run verify:invariants
+npm run test:desktop
+bash scripts/testing/smoke-desktop-updater.sh
 ```
 
-如果改动只影响某个包，可以先跑更小范围测试；但真正发布前必须跑上面两条。
+说明：
+
+- `npm run test:desktop` 会以 `-Xswiftc -warnings-as-errors` 执行 `apps/desktop-mac` 的 `swift test`，与 GitHub CI 保持一致。
+- 也可以用 `npm run check` 串行执行前四条，但真正发布前以上五项都必须通过。
+- 如需快速本地排查桌面 bridge 协议（注意 `protocolVersion` 必须为 `"1.0"`），可执行：
+
+```bash
+node apps/cli/dist/desktop-bridge.js --json --request '{"protocolVersion":"1.0","requestId":"diag-1","command":"list","payload":{}}'
+```
 
 ## 5. 提交并推送发布 commit
 
@@ -93,6 +104,12 @@ git push origin HEAD
 ```
 
 提交前确认 `git diff --cached` 没有无关文件，尤其不要把 `dist/`、本地缓存、临时打包目录加进去。
+
+推送后先确认该发布 commit 的 GitHub Actions CI 状态为绿色再继续打 tag / 发布 Release：
+
+```bash
+gh run list --commit "$(git rev-parse HEAD)" --workflow ci.yml --limit 1
+```
 
 ## 6. 生成桌面发布产物
 

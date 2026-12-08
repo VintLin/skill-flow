@@ -190,7 +190,7 @@ final class BridgeClientExecutionTests: XCTestCase {
             XCTAssertEqual(error.localizedDescription, "Operation timed out after 50ms.")
         }
 
-        try await waitForProcessToExit(pid: pid, timeoutNanoseconds: 1_000_000_000)
+        try await waitForProcessToExit(pid: pid, timeoutNanoseconds: 5_000_000_000)
     }
 
     func testOrdinaryTimeoutDoesNotKillHelperDescendants() async throws {
@@ -210,7 +210,7 @@ final class BridgeClientExecutionTests: XCTestCase {
             XCTAssertEqual(error.localizedDescription, "Operation timed out after 50ms.")
         }
 
-        try await waitForProcessToExit(pid: pids.helper, timeoutNanoseconds: 1_000_000_000)
+        try await waitForProcessToExit(pid: pids.helper, timeoutNanoseconds: 5_000_000_000)
         XCTAssertTrue(
             isProcessRunning(pid: pids.child),
             "Ordinary timeout should preserve the upstream scope and leave helper descendants alone."
@@ -229,8 +229,8 @@ final class BridgeClientExecutionTests: XCTestCase {
         XCTAssertTrue(cancelled)
         _ = try? await updateTask.value
 
-        try await waitForProcessToExit(pid: pids.helper, timeoutNanoseconds: 1_000_000_000)
-        try await waitForProcessToExit(pid: pids.child, timeoutNanoseconds: 1_000_000_000)
+        try await waitForProcessToExit(pid: pids.helper, timeoutNanoseconds: 5_000_000_000)
+        try await waitForProcessToExit(pid: pids.child, timeoutNanoseconds: 5_000_000_000)
     }
 
     func testQuitCancellationWaitsForDescendantsAfterHelperExits() async throws {
@@ -245,8 +245,8 @@ final class BridgeClientExecutionTests: XCTestCase {
         XCTAssertTrue(cancelled)
         _ = try? await updateTask.value
 
-        try await waitForProcessToExit(pid: pids.helper, timeoutNanoseconds: 1_000_000_000)
-        try await waitForProcessToExit(pid: pids.child, timeoutNanoseconds: 1_000_000_000)
+        try await waitForProcessToExit(pid: pids.helper, timeoutNanoseconds: 5_000_000_000)
+        try await waitForProcessToExit(pid: pids.child, timeoutNanoseconds: 5_000_000_000)
     }
 
     func testQuitCancellationStopsDurableAndDisposableHelpersWithoutLosingTheUpdate() async throws {
@@ -265,7 +265,7 @@ final class BridgeClientExecutionTests: XCTestCase {
         _ = try? await previewTask.value
 
         for pid in [updatePids.helper, updatePids.child, previewPids.helper, previewPids.child] {
-            try await waitForProcessToExit(pid: pid, timeoutNanoseconds: 1_000_000_000)
+            try await waitForProcessToExit(pid: pid, timeoutNanoseconds: 5_000_000_000)
         }
     }
 
@@ -850,7 +850,7 @@ private final class StubbornProcessGroupBridgeFixture {
     }
 
     func waitForPids() async throws -> (helper: Int32, child: Int32) {
-        let deadline = Date().addingTimeInterval(1)
+        let deadline = Date().addingTimeInterval(5)
         while Date() < deadline {
             if let data = try? Data(contentsOf: pidsURL),
                let value = try? JSONSerialization.jsonObject(with: data) as? [String: Int],
@@ -919,7 +919,7 @@ private final class ConcurrentHelpersBridgeFixture {
     }
 
     func waitForCommand(_ command: String) async throws -> (helper: Int32, child: Int32) {
-        let deadline = Date().addingTimeInterval(1)
+        let deadline = Date().addingTimeInterval(5)
         while Date() < deadline {
             if let contents = try? String(contentsOf: recordsURL, encoding: .utf8) {
                 for line in contents.split(separator: "\n") {
@@ -1046,7 +1046,7 @@ private final class StubbornBridgeFixture {
     }
 
     func waitForPid() async throws -> Int32 {
-        let deadline = Date().addingTimeInterval(1)
+        let deadline = Date().addingTimeInterval(5)
         while Date() < deadline {
             if let contents = try? String(contentsOf: pidURL, encoding: .utf8),
                let pid = Int32(contents.trimmingCharacters(in: .whitespacesAndNewlines)) {

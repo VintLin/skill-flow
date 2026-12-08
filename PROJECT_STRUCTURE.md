@@ -4,7 +4,6 @@
 
 ```text
 .
-├── AGENTS.md                 # agent 协作规则
 ├── PROJECT_STRUCTURE.md      # 当前结构事实源
 ├── CHANGELOG.md              # 用户可见变更记录
 ├── README.md                 # 英文用户入口

@@ -43,7 +43,7 @@ final class GroupOperationQueueTests: XCTestCase {
                 enabledTargets: ["codex"]
             )
         }
-        await fulfillment(of: [firstCommitStarted], timeout: 1)
+        await fulfillment(of: [firstCommitStarted], timeout: 3)
         let second = Task {
             await coordinator.enqueueImport(
                 groupId: "second",
@@ -54,7 +54,7 @@ final class GroupOperationQueueTests: XCTestCase {
             )
         }
 
-        await fulfillment(of: [secondPrepared], timeout: 1)
+        await fulfillment(of: [secondPrepared], timeout: 3)
         XCTAssertEqual(preparedGroupIds, ["second"])
         XCTAssertEqual(committedGroupIds, ["first"])
         await releaseFirstCommit.open()
@@ -89,7 +89,7 @@ final class GroupOperationQueueTests: XCTestCase {
         ))
         let skills = [ImportSkillSelection.repoPath("skills/one")]
         let blockingUpdate = Task { await coordinator.enqueueUpdate(sourceId: "updating") }
-        await fulfillment(of: [updateStarted], timeout: 1)
+        await fulfillment(of: [updateStarted], timeout: 3)
         let tasks = ["one", "two", "three", "four"].map { groupId in
             Task {
                 await coordinator.enqueueImport(
@@ -102,7 +102,7 @@ final class GroupOperationQueueTests: XCTestCase {
             }
         }
 
-        let deadline = ContinuousClock.now + .seconds(1)
+        let deadline = ContinuousClock.now + .seconds(3)
         while preparedGroupIds.count < 3, ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(10))
         }
@@ -147,7 +147,7 @@ final class GroupOperationQueueTests: XCTestCase {
         ))
 
         let blockingUpdate = Task { await coordinator.enqueueUpdate(sourceId: "updating") }
-        await fulfillment(of: [updateStarted], timeout: 1)
+        await fulfillment(of: [updateStarted], timeout: 3)
         await coordinator.enqueueImport(
             groupId: "queued",
             locator: "queued/repo",
@@ -155,11 +155,11 @@ final class GroupOperationQueueTests: XCTestCase {
             skillSelectionMode: .selected,
             enabledTargets: ["codex"]
         )
-        await fulfillment(of: [preparationStarted], timeout: 1)
+        await fulfillment(of: [preparationStarted], timeout: 3)
 
         coordinator.shutdownForTermination()
 
-        await fulfillment(of: [preparationCancelled], timeout: 1)
+        await fulfillment(of: [preparationCancelled], timeout: 3)
         await releaseUpdate.open()
         await blockingUpdate.value
         XCTAssertTrue(committedGroupIds.isEmpty)

@@ -34,6 +34,7 @@ Options:
   --skip-js-build                  Reuse existing CLI/package dist output
   --dev                            Mark artifacts as dev packages (reuses SwiftPM scratch cache)
   --clean                          Force a clean SwiftPM scratch directory before building
+  --no-clean                       Reuse existing SwiftPM scratch directories during release builds
   --help                           Show this help
 EOF
 }
@@ -60,6 +61,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --clean)
       CLEAN_SWIFT_SCRATCH=1
+      shift
+      ;;
+    --no-clean)
+      CLEAN_SWIFT_SCRATCH=0
       shift
       ;;
     --help|-h)
@@ -164,7 +169,7 @@ build_swift_binary() {
     --triple "$triple"
     -c release
   )
-  if [[ "$BUILD_MODE" == "dev" && -d "$scratch_dir/checkouts" ]]; then
+  if [[ -d "$scratch_dir/checkouts" ]] || { [[ -f "$DESKTOP_DIR/Package.resolved" ]] && [[ -n "$(ls -A "$shared_cache_dir/repositories" 2>/dev/null)" ]]; }; then
     swift_args+=(--disable-automatic-resolution)
   fi
 

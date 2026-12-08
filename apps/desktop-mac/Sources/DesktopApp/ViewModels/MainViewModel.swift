@@ -1749,6 +1749,7 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
         do {
             let previousScope = currentProjectScope()
             let sourceToReinspect = selectedSourceId
+            groupConfiguration.reconcileSavedEntries(for: previousScope)
             let response = try await sourceManagement.refreshList()
             detectedTargets = sourceManagement.detectedTargetIds()
             if currentProjectScope() != previousScope, let sourceToReinspect {

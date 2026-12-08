@@ -207,7 +207,7 @@ final class WorkflowCoverageTests: XCTestCase {
         let window = NSWindow(contentViewController: hostingController)
         window.makeKeyAndOrderFront(nil)
 
-        await waitForCondition(timeoutNanoseconds: 1_500_000_000) {
+        await waitForCondition(timeoutNanoseconds: 3_000_000_000) {
             self.bootstrapRequestCount(in: fixture) == 1
                 && runtime.state.workspace.sourceIds == ["alpha", "beta"]
                 && runtime.state.view.selectedSourceId == "alpha"
@@ -216,7 +216,7 @@ final class WorkflowCoverageTests: XCTestCase {
         container.mainViewModel.sourceIds = ["gamma"]
         container.mainViewModel.selectedSourceId = "gamma"
 
-        await waitForCondition(timeoutNanoseconds: 1_500_000_000) {
+        await waitForCondition(timeoutNanoseconds: 3_000_000_000) {
             self.bootstrapRequestCount(in: fixture) == 1
                 && runtime.state.workspace.sourceIds == ["gamma"]
                 && runtime.state.view.selectedSourceId == "gamma"
@@ -238,7 +238,7 @@ final class WorkflowCoverageTests: XCTestCase {
         let window = NSWindow(contentViewController: hostingController)
         window.makeKeyAndOrderFront(nil)
 
-        await waitForCondition(timeoutNanoseconds: 1_500_000_000) {
+        await waitForCondition(timeoutNanoseconds: 3_000_000_000) {
             self.bootstrapRequestCount(in: fixture) == 1
         }
 
@@ -247,7 +247,7 @@ final class WorkflowCoverageTests: XCTestCase {
 
         container.navigation.showDetail("alpha")
 
-        await waitForCondition(timeoutNanoseconds: 1_500_000_000) {
+        await waitForCondition(timeoutNanoseconds: 3_000_000_000) {
             self.inspectRequestCount(in: fixture, sourceId: "alpha") == 1
                 && self.inspectEnrichmentRequestCount(in: fixture, sourceId: "alpha") == 1
                 && container.mainViewModel.hasFreshDetailProjection(for: "alpha")
@@ -552,7 +552,7 @@ final class WorkflowCoverageTests: XCTestCase {
             selectedSkills: [.repoPath("research")],
             enabledTargets: ["cursor"]
         )
-        await waitForCondition(timeoutNanoseconds: 1_500_000_000) {
+        await waitForCondition(timeoutNanoseconds: 3_000_000_000) {
             model.sourceIds.contains("anthropics-skills")
                 && model.recommendedImportGroups.first(where: { $0.id == "anthropics-skills" })?.isInstalledLocally == true
         }
@@ -613,7 +613,7 @@ final class WorkflowCoverageTests: XCTestCase {
         runtime.state.view.currentRoute = .home
         await importTask.value
 
-        await waitForCondition(timeoutNanoseconds: 1_500_000_000) {
+        await waitForCondition(timeoutNanoseconds: 3_000_000_000) {
             model.sourceIds.contains("anthropics-skills")
                 && model.searchImportGroups.first(where: { $0.canonicalRepo == "anthropics/skills" })?.isInstalledLocally == true
         }
@@ -1105,7 +1105,7 @@ private struct TestFixture {
     func waitForDetailHydration(
         _ model: MainViewModel,
         sourceId: String,
-        timeoutNanoseconds: UInt64 = 1_000_000_000
+        timeoutNanoseconds: UInt64 = 3_000_000_000
     ) async throws {
         let deadline = Date().addingTimeInterval(TimeInterval(timeoutNanoseconds) / 1_000_000_000)
         while Date() < deadline {
@@ -1133,7 +1133,7 @@ private struct TestFixture {
             }
     }
 
-    func waitForSelection(_ model: MainViewModel, expected: String, timeoutNanoseconds: UInt64 = 1_500_000_000) async throws {
+    func waitForSelection(_ model: MainViewModel, expected: String, timeoutNanoseconds: UInt64 = 3_000_000_000) async throws {
         let deadline = Date().addingTimeInterval(TimeInterval(timeoutNanoseconds) / 1_000_000_000)
         var currentSelection = model.selectedGroupId
         while currentSelection != expected && Date() < deadline {

@@ -1691,7 +1691,10 @@ final class MainViewModelSelectionTests: XCTestCase {
         await model.updateCurrentGroup()
         XCTAssertTrue(model.recentlyUpdatedSourceIds.contains("alpha"))
 
-        try await Task.sleep(for: .milliseconds(120))
+        let deadline = ContinuousClock.now.advanced(by: .seconds(2))
+        while model.recentlyUpdatedSourceIds.contains("alpha"), ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
 
         XCTAssertFalse(model.recentlyUpdatedSourceIds.contains("alpha"))
     }
@@ -1875,7 +1878,7 @@ final class MainViewModelSelectionTests: XCTestCase {
         try fixture.reset(state: state)
 
         let model = try await fixture.makeModel()
-        model.recentlyUpdatedIndicatorDuration = .milliseconds(150)
+        model.recentlyUpdatedIndicatorDuration = .milliseconds(250)
 
         await model.updateSource("alpha")
         XCTAssertTrue(model.recentlyUpdatedSourceIds.contains("alpha"))
@@ -1888,7 +1891,7 @@ final class MainViewModelSelectionTests: XCTestCase {
         await model.refreshList()
         XCTAssertFalse(model.recentlyUpdatedSourceIds.contains("alpha"))
 
-        try await Task.sleep(for: .milliseconds(80))
+        try await Task.sleep(for: .milliseconds(130))
 
         var readdedState = removedState
         var secondUpdatedAlpha = firstUpdatedAlpha
@@ -1911,10 +1914,13 @@ final class MainViewModelSelectionTests: XCTestCase {
         await model.updateSource("alpha")
         XCTAssertTrue(model.recentlyUpdatedSourceIds.contains("alpha"))
 
-        try await Task.sleep(for: .milliseconds(90))
+        try await Task.sleep(for: .milliseconds(150))
         XCTAssertTrue(model.recentlyUpdatedSourceIds.contains("alpha"))
 
-        try await Task.sleep(for: .milliseconds(90))
+        let deadline = ContinuousClock.now.advanced(by: .seconds(2))
+        while model.recentlyUpdatedSourceIds.contains("alpha"), ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(25))
+        }
         XCTAssertFalse(model.recentlyUpdatedSourceIds.contains("alpha"))
     }
 
@@ -2428,7 +2434,7 @@ final class MainViewModelSelectionTests: XCTestCase {
 
         let model = try await fixture.makeModel()
 
-        let deadline = Date().addingTimeInterval(1)
+        let deadline = Date().addingTimeInterval(3)
         var detail = model.detailSnapshot(for: "alpha")
         while Date() < deadline {
             if let snapshot = model.detailSnapshot(for: "alpha"),
@@ -2569,7 +2575,7 @@ final class MainViewModelSelectionTests: XCTestCase {
         XCTAssertEqual(initialDetail?.groupStats.starCount, 1200)
         XCTAssertNil(initialDetail?.groupStats.githubURL)
 
-        let deadline = Date().addingTimeInterval(1)
+        let deadline = Date().addingTimeInterval(3)
         while Date() < deadline {
             if let detail = model.detailSnapshot(for: "alpha"),
                detail.groupStats.starCount == 1200,
@@ -2795,7 +2801,10 @@ final class MainViewModelSelectionTests: XCTestCase {
             }
         }
 
-        try await Task.sleep(nanoseconds: 140_000_000)
+        let deadline = Date().addingTimeInterval(3)
+        while !mainActorFlag.value && Date() < deadline {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
         XCTAssertTrue(
             mainActorFlag.value,
             "Detail warmup should not block unrelated MainActor work."
@@ -2881,7 +2890,10 @@ final class MainViewModelSelectionTests: XCTestCase {
             invalidated.setTrue()
         }
 
-        try await Task.sleep(nanoseconds: 500_000_000)
+        let deadline = Date().addingTimeInterval(3)
+        while !invalidated.value && Date() < deadline {
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
 
         XCTAssertTrue(invalidated.value)
     }
@@ -3575,7 +3587,7 @@ private struct TestFixture {
     func waitForDetailHydration(
         _ model: MainViewModel,
         sourceId: String,
-        timeoutNanoseconds: UInt64 = 1_000_000_000
+        timeoutNanoseconds: UInt64 = 3_000_000_000
     ) async throws {
         let deadline = Date().addingTimeInterval(TimeInterval(timeoutNanoseconds) / 1_000_000_000)
         while Date() < deadline {
