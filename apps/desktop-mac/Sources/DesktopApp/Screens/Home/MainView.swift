@@ -582,8 +582,9 @@ struct MainView: View {
                     let candidateIds: [String] = {
                         let others = viewModel.visibleTargetIds().filter { $0 != anchorId }
                         if case .importIntoSelected = copyMode {
+                            let allScopeCards = viewModel.groupCards(matching: "")
                             let withGroups = others.filter { candidateId in
-                                viewModel.groupCards.contains { card in
+                                allScopeCards.contains { card in
                                     card.targets.first(where: { $0.id == candidateId })?.isEnabled == true
                                 }
                             }
@@ -1639,8 +1640,9 @@ struct MainView: View {
                             )
                             let otherTargets = viewModel.visibleTargetIds().filter { $0 != agentId }
                             let canExport = !otherTargets.isEmpty
+                            let allScopeCards = viewModel.groupCards(matching: "")
                             let canImport = otherTargets.contains { otherId in
-                                viewModel.groupCards.contains { card in
+                                allScopeCards.contains { card in
                                     card.targets.first(where: { $0.id == otherId })?.isEnabled == true
                                 }
                             }

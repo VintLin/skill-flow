@@ -2747,6 +2747,66 @@ final class ImportScreenContainerTests: XCTestCase {
         XCTAssertFalse(ImportScreen.usesCenteredStandaloneState(searchPhase: .loading, cardCount: 2))
     }
 
+    func testPreviewAndInstalledRefreshPreserveSecurityScanSummary() async {
+        let query = RecordingPreviewQueryFacade()
+        let model = MainViewModel(
+            bridgeClient: BridgeClient(),
+            queryFacade: query
+        )
+        let summaryScan = SecurityScanSummaryViewData(
+            status: "warnings",
+            coverage: "full",
+            warningCount: 1,
+            noteCount: 0,
+            rootContentHash: "hash-1",
+            scannerRevision: "v1",
+            findings: [
+                SecurityFindingViewData(
+                    id: "f1",
+                    kind: "shell",
+                    level: "warning",
+                    file: "SKILL.md",
+                    line: 10,
+                    snippet: "curl https://example.com",
+                    ruleID: "shell-curl"
+                )
+            ]
+        )
+        model.recommendedImportGroups = [
+            ImportGroupItem(
+                id: "owner-repo",
+                title: "Owner Repo",
+                locator: "owner/repo",
+                canonicalRepo: "owner/repo",
+                preparationId: "prep-1",
+                preparationStatus: "ready",
+                securityScan: summaryScan,
+                isInstalledLocally: false,
+                aliases: [],
+                summary: "",
+                starCount: nil,
+                totalInstalls: nil,
+                skillCount: nil,
+                matchedSkillNames: [],
+                matchedSkills: [],
+                provider: "skills",
+                localImport: nil,
+                snapshot: nil,
+                enrichPhase: .idle,
+                previewPhase: .idle,
+                skills: [],
+                targets: []
+            )
+        ]
+
+        await model.previewImportGroupIfNeeded("owner-repo")
+        XCTAssertEqual(model.recommendedImportGroups.first?.previewPhase, .ready)
+        XCTAssertEqual(model.recommendedImportGroups.first?.securityScan, summaryScan)
+
+        await model.synchronizeState(refreshDoctor: false)
+        XCTAssertEqual(model.recommendedImportGroups.first?.securityScan, summaryScan)
+    }
+
     private func makeItem(
         id: String,
         title: String,

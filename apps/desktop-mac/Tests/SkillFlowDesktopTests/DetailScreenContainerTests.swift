@@ -810,6 +810,93 @@ final class DetailScreenContainerTests: XCTestCase {
         XCTAssertEqual(container.privateNote(sourceId: sourceId), "")
         XCTAssertEqual(changeCount, 2)
     }
+
+    func testOutOfOrderSecurityScanDoesNotOverwriteNewerRefreshAndSaveClearsCachedScan() async {
+        let state = DesktopAppState()
+        state.view.currentRoute = .detail(sourceId: "alpha")
+        var releaseFirstScan: CheckedContinuation<SecurityScanViewState, Never>?
+        let staleReport = SecurityScanReportViewData(
+            schemaVersion: 1,
+            scannerRevision: "v1",
+            status: "warnings",
+            coverage: "full",
+            rootContentHash: "hash-stale",
+            filesScanned: 1,
+            bytesScanned: 120,
+            warningCount: 1,
+            noteCount: 0,
+            findings: [],
+            more: 0,
+            scannedAt: "2026-04-01T00:00:00Z"
+        )
+        let freshReport = SecurityScanReportViewData(
+            schemaVersion: 1,
+            scannerRevision: "v1",
+            status: "clean",
+            coverage: "full",
+            rootContentHash: "hash-fresh",
+            filesScanned: 1,
+            bytesScanned: 120,
+            warningCount: 0,
+            noteCount: 0,
+            findings: [],
+            more: 0,
+            scannedAt: "2026-04-01T01:00:00Z"
+        )
+        let container = DetailScreenContainer(
+            state: state,
+            detailSnapshot: { sourceId in
+                .fixture(sourceId: sourceId)
+            },
+            securityScanProvider: { _, _, refresh in
+                if !refresh {
+                    return await withCheckedContinuation { continuation in
+                        releaseFirstScan = continuation
+                    }
+                }
+                return .loaded(freshReport)
+            },
+            saveSkillDocument: { _, _, _, _, _ in
+                BridgeResponse(
+                    protocolVersion: "1.0",
+                    requestId: UUID().uuidString,
+                    command: .saveSkillDocument,
+                    ok: true,
+                    data: AnyCodable([:]),
+                    warnings: [],
+                    errors: []
+                )
+            }
+        )
+
+        let firstScanTask = Task {
+            await container.inspectSkillSecurity(sourceId: "alpha", leafId: "alpha-a", refresh: false)
+        }
+        try? await Task.sleep(for: .milliseconds(20))
+
+        await container.retrySkillSecurity(sourceId: "alpha", leafId: "alpha-a")
+        XCTAssertEqual(container.securityScanState(for: "alpha-a"), .loaded(freshReport))
+
+        releaseFirstScan?.resume(returning: .loaded(staleReport))
+        await firstScanTask.value
+        XCTAssertEqual(container.securityScanState(for: "alpha-a"), .loaded(freshReport))
+
+        let document = DocumentTab(
+            id: "doc-skill",
+            title: "SKILL.md",
+            path: "/groups/alpha/alpha-a/SKILL.md",
+            metadata: [],
+            content: "# Old",
+            renderCacheKey: "k1",
+            externalURL: nil,
+            isEditable: true,
+            contentHash: "hash-1"
+        )
+        container.beginEditing(document)
+        container.updateEditingDraft("# Updated")
+        await container.saveEditingDocument(sourceId: "alpha", leafId: "alpha-a", document: document)
+        XCTAssertEqual(container.securityScanState(for: "alpha-a"), .unavailable)
+    }
 }
 
 private extension DetailViewModel.Snapshot {

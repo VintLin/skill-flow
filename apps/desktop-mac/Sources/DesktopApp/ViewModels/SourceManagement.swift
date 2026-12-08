@@ -367,10 +367,16 @@ final class SourceManagement {
             recentlyUpdatedSourceKeys.filter { allowedSourceIds.contains($0.sourceId) }
         )
         recentlyUpdatedClearTasksBySourceId = recentlyUpdatedClearTasksBySourceId.filter { allowedSourceIds.contains($0.key.sourceId) }
+        updateStatusesBySourceId = updateStatusesBySourceId.filter { allowedSourceIds.contains($0.key) }
+        renamedSourceDisplayNameOverridesBySourceId = renamedSourceDisplayNameOverridesBySourceId.filter { allowedSourceIds.contains($0.key) }
+        renamedSourceOriginalDisplayNameOverridesBySourceId = renamedSourceOriginalDisplayNameOverridesBySourceId.filter { allowedSourceIds.contains($0.key) }
     }
 
     private func removeStateForSource(_ sourceId: String) {
         invalidateInspectState(for: sourceId)
+        updateStatusesBySourceId.removeValue(forKey: sourceId)
+        renamedSourceDisplayNameOverridesBySourceId.removeValue(forKey: sourceId)
+        renamedSourceOriginalDisplayNameOverridesBySourceId.removeValue(forKey: sourceId)
     }
 
     private func resolveSourceId(_ sourceId: String?) -> String? {

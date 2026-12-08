@@ -16,10 +16,12 @@ func selectionState(allIds: [String], selectedIds: [String]) -> SelectionState {
 }
 
 func getParentSelectionState(_ state: TreeSelectionState) -> SelectionState {
-    if state.selectedLeafIds.isEmpty {
+    let validIds = Set(state.allLeafIds)
+    let validSelectedCount = Set(state.selectedLeafIds).intersection(validIds).count
+    if validSelectedCount == 0 {
         return .empty
     }
-    if state.selectedLeafIds.count == state.allLeafIds.count {
+    if validSelectedCount == validIds.count {
         return .full
     }
     return .partial

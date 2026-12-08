@@ -158,12 +158,15 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
     var renamedSourceDisplayNameOverridesBySourceId: [String: String] = [:]
     var renamedSourceOriginalDisplayNameOverridesBySourceId: [String: String] = [:]
     private var projectScopeChangeToken: UInt64 = 0
+    private var pendingProjectScopeSyncCount: Int = 0
     private var cachedSelectedProjectScope: ProjectScopeSelection = .global
     private var cachedRecentProjectScopes: [RecentProjectScopeItem] = []
     var projectScopeStatusByProjectId: [String: ProjectScopeStatusSummary] = [:]
     var syncingProjectScopeId: String?
     var agentEffectiveSummaryByKey: [String: AgentEffectiveSummary] = [:]
     var loadingAgentEffectiveKey: String?
+    @ObservationIgnored private var agentEffectiveLoadTokensByKey: [String: UInt64] = [:]
+    @ObservationIgnored private var agentEffectiveLoadTokenSeed: UInt64 = 0
     var isCopyingAgentConfiguration = false
     var routerSummariesByTarget: [String: RouterTargetSummary] = [:]
     var isLoadingRouterSummary = false
@@ -566,13 +569,7 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
     }
 
     var importPageTargetIds: [String] {
-        let customTargetIds = Set((routeState?.settings.customAgents ?? []).map(\.id))
-        return AgentDisplayCatalog.normalize(
-            routeState?.settings.agentDisplayPreferences ?? [],
-            customAgents: routeState?.settings.customAgents ?? []
-        )
-        .filter { $0.isVisible && (detectedTargets.contains($0.targetId) || customTargetIds.contains($0.targetId)) }
-        .map(\.targetId)
+        visibleTargetIds()
     }
 
     func importTargetLabel(for targetId: String) -> String {
@@ -1218,44 +1215,49 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
 
     func saveImportConfiguration(for card: ImportViewModel.Card, draft: ImportDraftState) {
         guard isCurrentProjectScopeAvailable else { return }
+        let scope = currentProjectScope()
         guard let summary = installedSummary(for: card),
               let currentConfiguration = groupConfiguration.configuration(
                   for: summary.sourceId,
-                  scope: currentProjectScope()
+                  scope: scope
               ) else {
             return
         }
 
+        let availableTargets = selectableTargetIdsForConfiguration().union(summary.enabledTargets)
+        for targetId in Set(draft.enabledTargetIds).subtracting(currentConfiguration.enabledTargets)
+            where !availableTargets.contains(targetId) {
+            groupConfiguration.edit(
+                sourceId: summary.sourceId,
+                scope: scope,
+                intent: .setTarget(identifier: targetId, enabled: true)
+            )
+            return
+        }
+
+        var nextSelectedLeafIds = Set(currentConfiguration.selectedLeafIds)
         if !card.skills.isEmpty {
             let selectedSkillIds = Set(ImportSkillSelectionResolver.selectedSkillIds(for: card.skills, draft: draft))
             for skill in card.skills {
-                let isSelected = selectedSkillIds.contains(skill.id)
-                let resolvedLeafId = importLeafId(for: skill, summary: summary)
-                if resolvedLeafId == nil && !isSelected {
+                guard let resolvedLeafId = importLeafId(for: skill, summary: summary) else {
                     continue
                 }
-                groupConfiguration.edit(
-                    sourceId: summary.sourceId,
-                    scope: currentProjectScope(),
-                    intent: .setSkill(
-                        identifier: resolvedLeafId ?? skill.id,
-                        enabled: isSelected
-                    )
-                )
+                if selectedSkillIds.contains(skill.id) {
+                    nextSelectedLeafIds.insert(resolvedLeafId)
+                } else {
+                    nextSelectedLeafIds.remove(resolvedLeafId)
+                }
             }
         }
 
-        let targetIds = Set(currentConfiguration.enabledTargets).union(draft.enabledTargetIds)
-        for targetId in targetIds {
-            groupConfiguration.edit(
-                sourceId: summary.sourceId,
-                scope: currentProjectScope(),
-                intent: .setTarget(
-                    identifier: targetId,
-                    enabled: draft.enabledTargetIds.contains(targetId)
-                )
-            )
-        }
+        groupConfiguration.edit(
+            sourceId: summary.sourceId,
+            scope: scope,
+            intent: .replace(.init(
+                selectedLeafIds: Array(nextSelectedLeafIds),
+                enabledTargets: draft.enabledTargetIds
+            ))
+        )
     }
 
     func skillSelectionState(sourceId: String? = nil) -> SelectionState {
@@ -1281,18 +1283,20 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
 
     func toggleAllSkills(sourceId: String? = nil) async {
         guard isCurrentProjectScopeAvailable else { return }
+        let scope = currentProjectScope()
         guard let sourceId = resolveSourceId(sourceId), let summary = sourceManagement.summary(for: sourceId), var draft = draft(for: sourceId) else { return }
 
         let treeState = TreeSelectionState(allLeafIds: summary.leafs.map(\.id), selectedLeafIds: draft.selectedLeafIds)
         let nextState = toggleParent(treeState)
         draft.selectedLeafIds = nextState.selectedLeafIds
-        submitGroupConfiguration(sourceId: sourceId, configuration: draft)
-        await groupConfiguration.waitForSettled(sourceId: sourceId, scope: currentProjectScope())
-        presentGroupConfigurationOutcome(sourceId: sourceId, scope: currentProjectScope())
+        submitGroupConfiguration(sourceId: sourceId, scope: scope, configuration: draft)
+        await groupConfiguration.waitForSettled(sourceId: sourceId, scope: scope)
+        presentGroupConfigurationOutcome(sourceId: sourceId, scope: scope)
     }
 
     func setSkillEnabled(_ leafId: String, enabled: Bool, sourceId: String? = nil) async {
         guard isCurrentProjectScopeAvailable else { return }
+        let scope = currentProjectScope()
         guard let sourceId = resolveSourceId(sourceId), let summary = sourceManagement.summary(for: sourceId), let draft = draft(for: sourceId) else { return }
         guard summary.leafs.contains(where: { $0.id == leafId }) else { return }
 
@@ -1301,15 +1305,16 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
 
         groupConfiguration.edit(
             sourceId: sourceId,
-            scope: currentProjectScope(),
+            scope: scope,
             intent: .setSkill(identifier: leafId, enabled: enabled)
         )
-        await groupConfiguration.waitForSettled(sourceId: sourceId, scope: currentProjectScope())
-        presentGroupConfigurationOutcome(sourceId: sourceId, scope: currentProjectScope())
+        await groupConfiguration.waitForSettled(sourceId: sourceId, scope: scope)
+        presentGroupConfigurationOutcome(sourceId: sourceId, scope: scope)
     }
 
     func toggleAllTargets(sourceId: String? = nil) async {
         guard isCurrentProjectScopeAvailable else { return }
+        let scope = currentProjectScope()
         guard let sourceId = resolveSourceId(sourceId), var draft = draft(for: sourceId) else { return }
 
         let targetIds = visibleTargetIds()
@@ -1318,9 +1323,9 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
         let hiddenTargets = draft.enabledTargets.filter { !targetIds.contains($0) }
         let nextVisibleTargets = visibleEnabledTargets.count == targetIds.count ? [] : targetIds
         draft.enabledTargets = normalizedTargets(hiddenTargets + nextVisibleTargets)
-        submitGroupConfiguration(sourceId: sourceId, configuration: draft)
-        await groupConfiguration.waitForSettled(sourceId: sourceId, scope: currentProjectScope())
-        presentGroupConfigurationOutcome(sourceId: sourceId, scope: currentProjectScope())
+        submitGroupConfiguration(sourceId: sourceId, scope: scope, configuration: draft)
+        await groupConfiguration.waitForSettled(sourceId: sourceId, scope: scope)
+        presentGroupConfigurationOutcome(sourceId: sourceId, scope: scope)
     }
 
     func isTargetEnabled(_ target: String) -> Bool {
@@ -1330,6 +1335,7 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
 
     func setTargetEnabled(_ target: String, enabled: Bool, sourceId: String? = nil, expectedCurrentEnabled: Bool? = nil) async {
         guard isCurrentProjectScopeAvailable else { return }
+        let scope = currentProjectScope()
         guard let groupId = resolveSourceId(sourceId), let draft = draft(for: groupId) else { return }
 
         let currentlyEnabled = draft.enabledTargets.contains(target)
@@ -1338,21 +1344,22 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
 
         groupConfiguration.edit(
             sourceId: groupId,
-            scope: currentProjectScope(),
+            scope: scope,
             intent: .setTarget(identifier: target, enabled: enabled)
         )
-        await groupConfiguration.waitForSettled(sourceId: groupId, scope: currentProjectScope())
-        presentGroupConfigurationOutcome(sourceId: groupId, scope: currentProjectScope())
+        await groupConfiguration.waitForSettled(sourceId: groupId, scope: scope)
+        presentGroupConfigurationOutcome(sourceId: groupId, scope: scope)
     }
 
     private func submitGroupConfiguration(
         sourceId: String,
+        scope: ProjectScopeSelection,
         configuration: GroupConfiguration.Configuration
     ) {
         guard isCurrentProjectScopeAvailable else { return }
         groupConfiguration.edit(
             sourceId: sourceId,
-            scope: currentProjectScope(),
+            scope: scope,
             intent: .replace(.init(
                 selectedLeafIds: configuration.selectedLeafIds,
                 enabledTargets: configuration.enabledTargets
@@ -1529,9 +1536,12 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
     func loadAgentEffectiveSummary(agentId: String) async {
         let scope = currentProjectScope()
         let key = agentEffectiveCacheKey(agentId: agentId, scope: scope)
+        agentEffectiveLoadTokenSeed &+= 1
+        let token = agentEffectiveLoadTokenSeed
+        agentEffectiveLoadTokensByKey[key] = token
         loadingAgentEffectiveKey = key
         defer {
-            if loadingAgentEffectiveKey == key {
+            if loadingAgentEffectiveKey == key && agentEffectiveLoadTokensByKey[key] == token {
                 loadingAgentEffectiveKey = nil
             }
         }
@@ -1541,6 +1551,9 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
                 scope: scope,
                 sourceIds: nil
             )
+            guard agentEffectiveLoadTokensByKey[key] == token else {
+                return
+            }
             guard response.ok, let data = response.data?.value as? [String: Any] else {
                 return
             }
@@ -1628,6 +1641,7 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
                     return false
                 }
             }
+            groupConfiguration.reconcileSavedEntries(for: scope)
             await synchronizeState(refreshDoctor: false)
             await loadAgentEffectiveSummary(agentId: fromAgentId)
             for toAgentId in validTargets {
@@ -1662,8 +1676,9 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
         guard !validTargets.isEmpty else {
             return AgentCopyPreview(sourceGroupCount: 0, addedGroupCount: 0, keptGroupCount: 0, disabledGroupCount: 0)
         }
+        let allScopeCards = groupCards(matching: "")
         let sourceEnabledIds = Set(
-            groupCards
+            allScopeCards
                 .filter { card in
                     card.targets.first(where: { $0.id == fromAgentId })?.isEnabled == true
                 }
@@ -1674,7 +1689,7 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
         var totalDisabled = 0
         for toAgentId in validTargets {
             let targetEnabledIds = Set(
-                groupCards
+                allScopeCards
                     .filter { card in
                         card.targets.first(where: { $0.id == toAgentId })?.isEnabled == true
                     }
@@ -1767,15 +1782,17 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
             if let payload = validInspectPayload(from: response, sourceId: sourceId),
                let key = scopedSourceKey(sourceId: sourceId, scope: scope) {
                 detailProjectionBySource[key] = DetailProjection(payload: payload, freshness: .fresh)
-                detailLogic.invalidatePreparedDetailContent(for: sourceId)
-                let isAwaitingEnrichment = scheduleDetailEnrichmentFetch(sourceId: sourceId)
-                if !isAwaitingEnrichment {
-                    scheduleActiveDetailWarmupIfNeeded(sourceId: sourceId)
+                if scope == currentProjectScope() {
+                    detailLogic.invalidatePreparedDetailContent(for: sourceId)
+                    let isAwaitingEnrichment = scheduleDetailEnrichmentFetch(sourceId: sourceId)
+                    if !isAwaitingEnrichment {
+                        scheduleActiveDetailWarmupIfNeeded(sourceId: sourceId)
+                    }
+                    stateManager.setLatestWarnings(response.warnings)
                 }
             } else {
                 throw DetailProjectionError.invalidInspectPayload(sourceId)
             }
-            stateManager.setLatestWarnings(response.warnings)
         } catch {
             showOperationFailureToast(fallbackKey: "toast.details.load_failed", fallbackArgument: sourceId, error: error)
         }
@@ -1860,9 +1877,28 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
         affectedSourceIds: Set<String>,
         operationScope: ProjectScopeSelection
     ) async -> PostCommitDetailRefreshOutcome {
-        guard currentProjectScope() == operationScope,
-              case .detail(let sourceId) = currentRoute,
-              affectedSourceIds.contains(sourceId),
+        let activeDetailSourceId: String? = {
+            guard currentProjectScope() == operationScope,
+                  case .detail(let sourceId) = currentRoute,
+                  affectedSourceIds.contains(sourceId) else {
+                return nil
+            }
+            return sourceId
+        }()
+
+        for sourceId in affectedSourceIds {
+            for key in detailProjectionBySource.keys where key.sourceId == sourceId {
+                let isActiveTarget = key.scope == operationScope && activeDetailSourceId == sourceId
+                if !isActiveTarget {
+                    detailProjectionBySource[key]?.freshness = .refreshRequired
+                }
+            }
+            if activeDetailSourceId != sourceId {
+                detailLogic.invalidatePreparedDetailContent(for: sourceId)
+            }
+        }
+
+        guard let sourceId = activeDetailSourceId,
               let key = scopedSourceKey(sourceId: sourceId, scope: operationScope) else {
             return .notApplicable
         }
@@ -2244,8 +2280,10 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
             await selectSource(sourceId)
         }
 
+        pendingProjectScopeSyncCount += 1
         Task { [weak self] in
             guard let self else { return }
+            defer { self.pendingProjectScopeSyncCount = max(0, self.pendingProjectScopeSyncCount - 1) }
             do {
                 let response = try await self.projectCommanding.selectProjectScope(normalizedScope)
                 if !response.ok {
@@ -2519,6 +2557,7 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
 
     func applyProjectScopeState(_ data: [String: Any]) {
         let localSelection = selectedProjectScope
+        let keepLocalScopeSelection = pendingProjectScopeSyncCount > 0
         if data.keys.contains("recentProjects") {
             let recentProjects = parseRecentProjectScopes(data["recentProjects"])
             cachedRecentProjectScopes = recentProjects
@@ -2528,12 +2567,23 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
                recentProjects.contains(where: { $0.projectId == projectId }) {
                 cachedSelectedProjectScope = localSelection
                 routeState?.settings.selectedProjectScope = localSelection
-            } else if data.keys.contains("selectedProjectScope"),
+            } else if case .project = localSelection {
+                if data.keys.contains("selectedProjectScope"),
+                   let scope = parseProjectScopeSelection(data["selectedProjectScope"]) {
+                    cachedSelectedProjectScope = scope
+                    routeState?.settings.selectedProjectScope = scope
+                } else {
+                    cachedSelectedProjectScope = .global
+                    routeState?.settings.selectedProjectScope = .global
+                }
+            } else if !keepLocalScopeSelection,
+                      data.keys.contains("selectedProjectScope"),
                       let scope = parseProjectScopeSelection(data["selectedProjectScope"]) {
                 cachedSelectedProjectScope = scope
                 routeState?.settings.selectedProjectScope = scope
             }
-        } else if data.keys.contains("selectedProjectScope"),
+        } else if !keepLocalScopeSelection,
+                  data.keys.contains("selectedProjectScope"),
                   let scope = parseProjectScopeSelection(data["selectedProjectScope"]) {
             cachedSelectedProjectScope = scope
             routeState?.settings.selectedProjectScope = scope

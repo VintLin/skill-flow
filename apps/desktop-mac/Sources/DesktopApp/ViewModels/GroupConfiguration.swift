@@ -126,6 +126,9 @@ final class GroupConfiguration {
         }
         let nextSnapshots = Dictionary(uniqueKeysWithValues: snapshots.map { ($0.sourceId, $0) })
         snapshotsBySourceId = nextSnapshots
+        for (key, entry) in entries where nextSnapshots[key.sourceId] == nil {
+            entry.task?.cancel()
+        }
         entries = entries.filter { nextSnapshots[$0.key.sourceId] != nil }
 
         for snapshot in snapshots {
@@ -182,7 +185,13 @@ final class GroupConfiguration {
         }
 
         for (key, configuration) in persistedConfigurations {
-            guard let snapshot = snapshotsBySourceId[key.sourceId], let entry = entries[key], entry.task == nil else {
+            guard let snapshot = snapshotsBySourceId[key.sourceId],
+                  let entry = entries[key],
+                  entry.task == nil,
+                  entry.phase != .pending,
+                  entry.phase != .failed,
+                  entry.phase != .conflicted,
+                  entry.phase != .saved else {
                 continue
             }
             entry.snapshot = snapshot
@@ -288,8 +297,19 @@ final class GroupConfiguration {
     func retry(sourceId: String, scope: ProjectScopeSelection) {
         guard let entry = entry(for: sourceId, scope: scope), entry.task == nil else { return }
         guard entry.phase == .failed || entry.phase == .conflicted else { return }
+        guard !hasStaleSkillSelection(entry) else {
+            entry.phase = .conflicted
+            entry.detail = "The requested Skill or Agent is no longer available."
+            return
+        }
         entry.failureResponse = nil
         startSave(for: Key(sourceId: sourceId, scope: scope), entry: entry)
+    }
+
+    func reconcileSavedEntries(for scope: ProjectScopeSelection) {
+        for (key, entry) in entries where key.scope == scope && entry.task == nil && entry.phase == .saved {
+            entry.phase = phase(for: entry.snapshot)
+        }
     }
 
     func waitForSettled(sourceId: String, scope: ProjectScopeSelection) async {
@@ -300,6 +320,9 @@ final class GroupConfiguration {
 
     func removeSource(_ sourceId: String) {
         snapshotsBySourceId.removeValue(forKey: sourceId)
+        for (key, entry) in entries where key.sourceId == sourceId {
+            entry.task?.cancel()
+        }
         entries = entries.filter { $0.key.sourceId != sourceId }
         persistedConfigurations = persistedConfigurations.filter { $0.key.sourceId != sourceId }
     }
@@ -371,6 +394,7 @@ final class GroupConfiguration {
         submitted: Configuration,
         response: BridgeResponse
     ) {
+        guard entries[key] === entry else { return }
         entry.task = nil
         onStateChanged?()
         let acknowledged = configuration(from: response, fallback: submitted)
@@ -385,7 +409,7 @@ final class GroupConfiguration {
         onResponse?(response)
         onWarnings?(response.warnings)
 
-        if entry.phase == .conflicted {
+        if entry.phase == .conflicted && (!hasPendingUserChanges || hasStaleSkillSelection(entry)) {
             return
         }
 
@@ -403,6 +427,7 @@ final class GroupConfiguration {
     }
 
     private func finishFailure(for key: Key, entry: Entry, error: Error) {
+        guard entries[key] === entry else { return }
         entry.task = nil
         onStateChanged?()
         entry.phase = .failed

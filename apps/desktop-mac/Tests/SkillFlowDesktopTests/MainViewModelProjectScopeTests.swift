@@ -713,6 +713,72 @@ final class MainViewModelProjectScopeTests: XCTestCase {
 
         XCTAssertEqual(workspaceMemory.loadAgentDisplayPreferences(), currentPreferences)
     }
+
+    func testSwitchingToGlobalScopeIsNotRevertedByStaleProjectScopeRefresh() async {
+        let query = ProjectScopeQueryStub()
+        let command = ProjectScopeCommandStub()
+        command.pauseSelectProjectScope = true
+        let state = DesktopAppState()
+        let model = MainViewModel(
+            bridgeClient: BridgeClient(),
+            queryFacade: query,
+            commandFacade: command
+        )
+        model.bindRouteState(state)
+
+        await model.bootstrap()
+        await model.selectProjectScope(.project("repo-a"))
+        command.releaseSelectProjectScope()
+        try? await Task.sleep(for: .milliseconds(20))
+
+        // Pause the background selectProjectScope(.global) RPC and simulate a stale refresh returning repo-a.
+        command.pauseSelectProjectScope = true
+        await model.selectProjectScope(.global)
+        XCTAssertEqual(model.selectedProjectScope, .global)
+
+        query.listSelectedScope = .project("repo-a")
+        await model.refreshList()
+
+        XCTAssertEqual(model.selectedProjectScope, .global)
+        XCTAssertEqual(state.settings.selectedProjectScope, .global)
+        command.releaseSelectProjectScope()
+    }
+
+    func testSlowInspectFromPreviousScopeDoesNotInvalidateActiveScopePreparedDetail() async {
+        let query = ProjectScopeQueryStub()
+        let command = ProjectScopeCommandStub()
+        let state = DesktopAppState()
+        state.view.currentRoute = .detail(sourceId: "alpha")
+        let model = MainViewModel(
+            bridgeClient: BridgeClient(),
+            queryFacade: query,
+            commandFacade: command
+        )
+        model.detailWarmupDelay = .zero
+        model.bindRouteState(state)
+        await model.bootstrap()
+
+        // Start a slow inspect in .global scope.
+        query.pausedInspectScopes.insert(.global)
+        let globalInspectTask = Task {
+            await model.selectSource("alpha")
+        }
+        try? await Task.sleep(for: .milliseconds(20))
+
+        // Switch to .project("repo-a") and warm up its detail content.
+        await model.selectProjectScope(.project("repo-a"))
+        let deadline = ContinuousClock.now + .seconds(1)
+        while ContinuousClock.now < deadline, !model.hasPreparedOrScheduledDetailContent(for: "alpha") {
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertTrue(model.hasPreparedOrScheduledDetailContent(for: "alpha"))
+
+        // Release the stale .global inspect after .project("repo-a") is already active and warmed.
+        query.releaseInspect(scope: .global)
+        await globalInspectTask.value
+
+        XCTAssertTrue(model.hasPreparedOrScheduledDetailContent(for: "alpha"))
+    }
 }
 
 @MainActor
@@ -741,6 +807,8 @@ private final class ProjectScopeQueryStub: DesktopQueryTransporting {
     var bootstrapError: Error?
     var listError: Error?
     var listCallCount = 0
+    var pausedInspectScopes: Set<ProjectScopeSelection> = []
+    private var inspectContinuationsByScope: [ProjectScopeSelection: CheckedContinuation<Void, Never>] = [:]
 
     func bootstrap() async throws -> BridgeResponse {
         if let bootstrapError {
@@ -804,6 +872,11 @@ private final class ProjectScopeQueryStub: DesktopQueryTransporting {
     }
 
     func inspect(sourceId: String, scope: ProjectScopeSelection) async throws -> BridgeResponse {
+        if pausedInspectScopes.remove(scope) != nil {
+            await withCheckedContinuation { continuation in
+                inspectContinuationsByScope[scope] = continuation
+            }
+        }
         let selectedLeafIds = scope == .global ? ["alpha-a"] : ["alpha-b"]
         let summary = summaryPayload(
             sourceId: sourceId,
@@ -839,6 +912,10 @@ private final class ProjectScopeQueryStub: DesktopQueryTransporting {
             ],
             "summary": summary
         ])
+    }
+
+    func releaseInspect(scope: ProjectScopeSelection) {
+        inspectContinuationsByScope.removeValue(forKey: scope)?.resume()
     }
 
     func inspectEnrichment(sourceId: String) async throws -> BridgeResponse {
@@ -931,11 +1008,24 @@ private final class ProjectScopeCommandStub: DesktopCommandTransporting {
     private(set) var recordedScopes: [ProjectScopeSelection] = []
     var applyProjectScopePayload: [String: Any] = [:]
     var applyError: BridgeClientError?
+    var pauseSelectProjectScope = false
+    private var selectScopeContinuation: CheckedContinuation<Void, Never>?
 
     func selectProjectScope(_ scope: ProjectScopeSelection) async throws -> BridgeResponse {
-        BridgeResponse.success(command: .selectProjectScope, payload: [
+        if pauseSelectProjectScope {
+            pauseSelectProjectScope = false
+            await withCheckedContinuation { continuation in
+                selectScopeContinuation = continuation
+            }
+        }
+        return BridgeResponse.success(command: .selectProjectScope, payload: [
             "selectedProjectScope": scope.bridgePayload,
         ])
+    }
+
+    func releaseSelectProjectScope() {
+        selectScopeContinuation?.resume()
+        selectScopeContinuation = nil
     }
 
     func saveSettings(customTargets: [[String : String]], agentDisplayOrder: [String]) async throws -> BridgeResponse {

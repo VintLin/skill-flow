@@ -55,6 +55,8 @@ final class DetailScreenContainer {
     private var cachedDetailViewModel: DetailViewModel?
     private var cachedDocumentsByRenderCacheKey: [String: DocumentTab] = [:]
     private var documentTasksByRenderCacheKey: [String: Task<DocumentTab?, Never>] = [:]
+    private var securityScanTokensByLeafId: [String: UInt64] = [:]
+    private var securityScanTokenSeed: UInt64 = 0
     private var pendingUnsavedLeaveAction: (() -> Void)?
     let screenState = DetailScreenState()
 
@@ -166,8 +168,13 @@ final class DetailScreenContainer {
     }
 
     func inspectSkillSecurity(sourceId: String, leafId: String, refresh: Bool = false) async {
+        securityScanTokenSeed &+= 1
+        let token = securityScanTokenSeed
+        securityScanTokensByLeafId[leafId] = token
         screenState.securityScanStateByLeafId[leafId] = .loading
-        screenState.securityScanStateByLeafId[leafId] = await securityScanProvider(sourceId, leafId, refresh)
+        let result = await securityScanProvider(sourceId, leafId, refresh)
+        guard securityScanTokensByLeafId[leafId] == token else { return }
+        screenState.securityScanStateByLeafId[leafId] = result
     }
 
     func inspectGroupSecurity(sourceId: String, leafIds: [String]) async {
@@ -290,6 +297,8 @@ final class DetailScreenContainer {
                 )
             }
             toastPresenter(.success, L10n.string("detail.document.saved", locale: .current))
+            securityScanTokensByLeafId.removeValue(forKey: leafId)
+            screenState.securityScanStateByLeafId.removeValue(forKey: leafId)
             discardEditing()
         } catch {
             screenState.editingDocumentError = error.localizedDescription

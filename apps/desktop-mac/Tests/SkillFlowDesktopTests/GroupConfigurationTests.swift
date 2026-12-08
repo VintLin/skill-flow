@@ -536,6 +536,188 @@ final class GroupConfigurationTests: XCTestCase {
         )
     }
 
+    func testApplyPersistedConfigurationsPreservesFailedConflictedAndSavedEntries() async throws {
+        let command = RecordingGroupConfigurationCommand()
+        let module = GroupConfiguration(commandFacade: command)
+        let savedSnapshot = makeSnapshot()
+        let failedSnapshot = GroupConfiguration.SourceSnapshot(
+            sourceId: "beta",
+            ownership: "managed",
+            leafs: [
+                .init(id: "beta-a", linkName: "beta-a"),
+                .init(id: "beta-b", linkName: "beta-b"),
+            ],
+            selectedLeafIds: ["beta-a"],
+            enabledTargets: ["codex"],
+            targetLeafIdsByTarget: ["codex": ["beta-a"], "cursor": []]
+        )
+        module.applySnapshots([savedSnapshot, failedSnapshot], availableTargets: ["codex", "cursor"])
+
+        // 1. Alpha completes a save (.saved).
+        module.edit(
+            sourceId: "alpha",
+            scope: .global,
+            intent: .setSkill(identifier: "alpha-b", enabled: true)
+        )
+        await module.waitForSettled(sourceId: "alpha", scope: .global)
+        XCTAssertEqual(module.state(for: "alpha", scope: .global)?.phase, .saved)
+
+        // 2. Beta fails a save (.failed with unsaved desired edit).
+        await command.enqueueFailure()
+        module.edit(
+            sourceId: "beta",
+            scope: .global,
+            intent: .setSkill(identifier: "beta-b", enabled: true)
+        )
+        await module.waitForSettled(sourceId: "beta", scope: .global)
+        XCTAssertEqual(module.state(for: "beta", scope: .global)?.phase, .failed)
+
+        // 3. Stale refresh delivers older persisted configurations for both.
+        module.applyPersistedConfigurations(
+            global: [
+                "alpha": .init(selectedLeafIds: ["alpha-a"], enabledTargets: ["codex"]),
+                "beta": .init(selectedLeafIds: ["beta-a"], enabledTargets: ["codex"]),
+            ],
+            projects: [:]
+        )
+
+        XCTAssertEqual(module.state(for: "alpha", scope: .global)?.phase, .saved)
+        XCTAssertEqual(
+            module.configuration(for: "alpha", scope: .global),
+            .init(selectedLeafIds: ["alpha-a", "alpha-b"], enabledTargets: ["codex"])
+        )
+        XCTAssertEqual(module.state(for: "beta", scope: .global)?.phase, .failed)
+        XCTAssertEqual(
+            module.configuration(for: "beta", scope: .global),
+            .init(selectedLeafIds: ["beta-a", "beta-b"], enabledTargets: ["codex"])
+        )
+    }
+
+    func testReconcileSavedEntriesAllowsPersistedRefreshAfterOutOfBandMutation() async throws {
+        let command = RecordingGroupConfigurationCommand()
+        let module = GroupConfiguration(commandFacade: command)
+        module.applySnapshots([makeSnapshot()], availableTargets: ["codex", "cursor"])
+
+        module.edit(
+            sourceId: "alpha",
+            scope: .global,
+            intent: .setSkill(identifier: "alpha-b", enabled: true)
+        )
+        await module.waitForSettled(sourceId: "alpha", scope: .global)
+        XCTAssertEqual(module.state(for: "alpha", scope: .global)?.phase, .saved)
+
+        module.reconcileSavedEntries(for: .global)
+        module.applyPersistedConfigurations(
+            global: [
+                "alpha": .init(selectedLeafIds: ["alpha-a", "alpha-b"], enabledTargets: ["codex", "cursor"]),
+            ],
+            projects: [:]
+        )
+
+        XCTAssertEqual(
+            module.configuration(for: "alpha", scope: .global),
+            .init(selectedLeafIds: ["alpha-a", "alpha-b"], enabledTargets: ["codex", "cursor"])
+        )
+        XCTAssertEqual(module.state(for: "alpha", scope: .global)?.phase, .idle)
+    }
+
+    func testQueuedValidPendingEditStillSubmitsWhenSubsequentInvalidEditConflictsInFlight() async throws {
+        let command = RecordingGroupConfigurationCommand()
+        await command.pauseNextApply()
+        let module = GroupConfiguration(commandFacade: command)
+        module.applySnapshots([makeSnapshot()], availableTargets: ["codex", "cursor"])
+
+        module.edit(
+            sourceId: "alpha",
+            scope: .global,
+            intent: .setSkill(identifier: "alpha-b", enabled: true)
+        )
+        await waitUntil { await command.calls().count == 1 }
+
+        // Queue valid target change while first save is in flight.
+        module.edit(
+            sourceId: "alpha",
+            scope: .global,
+            intent: .setTarget(identifier: "cursor", enabled: true)
+        )
+        XCTAssertEqual(module.state(for: "alpha", scope: .global)?.phase, .pending)
+
+        // Trigger an invalid target edit while first save is still in flight.
+        module.edit(
+            sourceId: "alpha",
+            scope: .global,
+            intent: .setTarget(identifier: "missing-agent", enabled: true)
+        )
+        XCTAssertEqual(module.state(for: "alpha", scope: .global)?.phase, .conflicted)
+
+        await command.releaseApply()
+        await module.waitForSettled(sourceId: "alpha", scope: .global)
+
+        let calls = await command.calls()
+        XCTAssertEqual(calls.count, 2)
+        XCTAssertEqual(calls[1].enabledTargets, ["codex", "cursor"])
+        XCTAssertEqual(module.state(for: "alpha", scope: .global)?.phase, .saved)
+    }
+
+    func testRetryStaleConflictedSelectionDoesNotSubmitRemovedLeaf() async throws {
+        let command = RecordingGroupConfigurationCommand()
+        await command.pauseNextApply()
+        let module = GroupConfiguration(commandFacade: command)
+        module.applySnapshots([makeSnapshot()], availableTargets: ["codex", "cursor"])
+
+        module.edit(
+            sourceId: "alpha",
+            scope: .global,
+            intent: .setSkill(identifier: "alpha-b", enabled: true)
+        )
+        await waitUntil { await command.calls().count == 1 }
+
+        // Snapshot refresh removes alpha-b while desired still contains alpha-b.
+        module.applySnapshots([
+            GroupConfiguration.SourceSnapshot(
+                sourceId: "alpha",
+                ownership: "managed",
+                leafs: [.init(id: "alpha-a", linkName: "alpha-a")],
+                selectedLeafIds: ["alpha-a"],
+                enabledTargets: ["codex"],
+                targetLeafIdsByTarget: ["codex": ["alpha-a"]]
+            )
+        ])
+        await command.releaseApply()
+        await module.waitForSettled(sourceId: "alpha", scope: .global)
+        XCTAssertEqual(module.state(for: "alpha", scope: .global)?.phase, .conflicted)
+
+        module.retry(sourceId: "alpha", scope: .global)
+        let calls = await command.calls()
+        XCTAssertEqual(calls.count, 1)
+        XCTAssertEqual(module.state(for: "alpha", scope: .global)?.phase, .conflicted)
+    }
+
+    func testRemovedSourceDoesNotFireOnSavedAfterInFlightApplyCompletes() async throws {
+        let command = RecordingGroupConfigurationCommand()
+        await command.pauseNextApply()
+        let module = GroupConfiguration(commandFacade: command)
+        var savedCount = 0
+        module.onSaved = { _, _, _ in
+            savedCount += 1
+        }
+        module.applySnapshots([makeSnapshot()], availableTargets: ["codex", "cursor"])
+
+        module.edit(
+            sourceId: "alpha",
+            scope: .global,
+            intent: .setSkill(identifier: "alpha-b", enabled: true)
+        )
+        await waitUntil { await command.calls().count == 1 }
+
+        module.removeSource("alpha")
+        await command.releaseApply()
+        try? await Task.sleep(for: .milliseconds(20))
+
+        XCTAssertEqual(savedCount, 0)
+        XCTAssertNil(module.configuration(for: "alpha", scope: .global))
+    }
+
     private func waitUntil(
         timeout: Duration = .seconds(1),
         condition: @escaping @MainActor () async -> Bool
