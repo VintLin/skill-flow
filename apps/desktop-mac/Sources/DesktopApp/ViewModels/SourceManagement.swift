@@ -266,7 +266,7 @@ final class SourceManagement {
         else {
             return false
         }
-        parseWorkspaceState(workspace)
+        parseBootstrapData(workspace)
         return true
     }
 
@@ -427,13 +427,15 @@ final class SourceManagement {
         delegate?.applyCachedGroupCardEnrichment(data)
         applyPinnedSourceIds(data)
         if let availableTargets = data["availableTargets"] as? [String] {
-            detectedTargets.formUnion(availableTargets)
+            detectedTargets = Set(availableTargets)
         }
         applySummaries(parseSummariesPayload(data))
         if let agentDisplayOrder = data["agentDisplayOrder"] as? [String] {
             delegate?.applyAgentDisplayOrder(agentDisplayOrder)
         }
-        externalCandidates = parseExternalCandidates(data["externalCandidates"])
+        if data.keys.contains("externalCandidates") {
+            externalCandidates = parseExternalCandidates(data["externalCandidates"])
+        }
 
         if let initialDrafts = data["initialDrafts"] as? [String: Any] {
             for (sourceId, rawDraft) in initialDrafts {
@@ -506,6 +508,14 @@ final class SourceManagement {
         )
         guard response.ok else { throw BridgeClientError.commandFailed(response.errors.first?.message ?? "Migration failed.", response: response) }
         externalCandidates.removeAll { $0.candidateId == candidate.candidateId }
+    }
+
+    func applyScannedExternalCandidates(_ value: Any?) {
+        guard let data = value as? [String: Any],
+              data.keys.contains("candidates") else {
+            return
+        }
+        externalCandidates = parseExternalCandidates(data["candidates"])
     }
 
     private func parseExternalCandidates(_ value: Any?) -> [ExternalSkillCandidate] {
@@ -763,7 +773,9 @@ final class SourceManagement {
             }
 
             let kind = source["kind"] as? String ?? "unknown"
-            let ownership = source["ownership"] as? String == "external" ? "external" : "managed"
+            let lock = summary["lock"] as? [String: Any]
+            let rawOwnership = (source["ownership"] as? String) ?? (lock?["ownership"] as? String)
+            let ownership = rawOwnership == "external" ? "external" : "managed"
             let rawSourceDisplayName = source["displayName"] as? String
             let rawSourceOriginalDisplayName = source["originalDisplayName"] as? String
             let parsedSourceDisplayName = displaySourceName(
@@ -787,7 +799,6 @@ final class SourceManagement {
             let selectionMode = (source["selectionMode"] as? String)
                 .flatMap(WorkflowSummary.SelectionMode.init(rawValue:))
 
-            let lock = summary["lock"] as? [String: Any]
             let updatedAt = lock?["updatedAt"] as? String ?? "-"
 
             let leafs: [LeafSummary] = (summary["leafs"] as? [[String: Any]] ?? []).compactMap { leaf in

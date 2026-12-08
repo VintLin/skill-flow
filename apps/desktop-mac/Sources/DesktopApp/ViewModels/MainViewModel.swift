@@ -1980,7 +1980,9 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
     }
 
     func rescanLocalDiscovery() async {
-        _ = try? await bridgeClient.scanExternalCandidates(refresh: true)
+        if let response = try? await bridgeClient.scanExternalCandidates(refresh: true), response.ok {
+            sourceManagement.applyScannedExternalCandidates(response.data?.value)
+        }
         _ = try? await sourceManagement.refreshList()
         await importLogic.loadLocalImportGroups(path: nil, force: true)
     }

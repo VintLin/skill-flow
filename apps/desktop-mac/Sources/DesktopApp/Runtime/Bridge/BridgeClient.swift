@@ -287,8 +287,29 @@ final class BridgeClient: @unchecked Sendable {
     }
 
     func bootstrap() async throws -> BridgeResponse {
-        _ = try await migrateStateToV2()
+        do {
+            _ = try await migrateStateToV2()
+        } catch let error as BridgeClientError {
+            guard try await shouldProceedWithBootstrapAfterMigrationFailure(error) else {
+                throw error
+            }
+        }
         return try await send(command: .bootstrap, payload: ["includeExternalCandidates": AnyCodable(true)])
+    }
+
+    private func shouldProceedWithBootstrapAfterMigrationFailure(_ error: BridgeClientError) async throws -> Bool {
+        guard case .commandFailed = error,
+              let statusResponse = try? await inspectStateMigration(),
+              let statusData = statusResponse.data?.value as? [String: Any],
+              (statusData["status"] as? String) == "invalid",
+              let diagnostics = statusData["diagnostics"] as? [[String: Any]],
+              let first = diagnostics.first,
+              (first["code"] as? String) == "STATE_FILE_MISSING",
+              let missingPath = first["path"] as? String,
+              missingPath.hasSuffix("/manifest.json") || missingPath.hasSuffix("\\manifest.json") else {
+            return false
+        }
+        return true
     }
 
     func scanExternalCandidates(refresh: Bool = true) async throws -> BridgeResponse {

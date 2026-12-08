@@ -684,16 +684,30 @@ private extension BridgeResponse {
         if let expectedUpdatedAt {
             draft["expectedUpdatedAt"] = expectedUpdatedAt
         }
+        let targets = Dictionary(
+            uniqueKeysWithValues: enabledTargets.map { target in
+                (target, [
+                    "enabled": true,
+                    "leafIds": selectedLeafIds,
+                ] as [String: Any])
+            }
+        )
         return BridgeResponse(
             protocolVersion: "1.0",
             requestId: UUID().uuidString,
             command: .apply,
             ok: true,
             data: AnyCodable([
+                "actions": [],
                 "draft": draft,
                 "summary": [
-                    "selectedLeafIds": selectedLeafIds,
-                    "enabledTargets": enabledTargets,
+                    "source": ["id": "alpha"],
+                    "bindings": [
+                        "selectedLeafIds": selectedLeafIds,
+                        "resolvedSelectedLeafCount": selectedLeafIds.count,
+                        "targets": targets,
+                    ],
+                    "activeTargetCount": enabledTargets.count,
                 ],
             ]),
             warnings: [],

@@ -3060,7 +3060,7 @@ private struct TestFixture {
         var inspectFailuresRemainingBySourceId: [String: Int] = [:]
         var inspectPayloadModeBySourceId: [String: String] = [:]
         var pendingUpdatesBySourceId: [String: PendingUpdateState] = [:]
-        var omitDisabledBindingsTargets = false
+        var omitDisabledBindingsTargets = true
 
         static let baseline = State(
             availableTargets: ["cursor", "claude-code"],
@@ -3876,7 +3876,11 @@ private struct TestFixture {
         );
         writeState(state);
         process.stdout.write(JSON.stringify(responseFor(request, true, {
-          sourceId,
+          actions: [],
+          draft: {
+            selectedLeafIds: state.sources[sourceId].selectedLeafIds,
+            enabledTargets: state.sources[sourceId].enabledTargets
+          },
           summary: buildSummaries(state).find((item) => item.source.id === sourceId) || null,
           inspect: buildInspectPayload(state, sourceId)
         }, [], [])));

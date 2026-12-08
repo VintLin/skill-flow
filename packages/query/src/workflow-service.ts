@@ -122,6 +122,7 @@ export class WorkflowService {
       id: source.id,
       locator: source.locator,
       kind: source.kind,
+      ...(source.ownership ? { ownership: source.ownership } : {}),
       displayName,
       originalDisplayName: collectionDisplayName || this.originalDisplayNameForSource(source),
       addedAt: source.createdAt,
@@ -238,10 +239,12 @@ export class WorkflowService {
     manifestSource: ManifestFile["sources"][number],
     lockFile: LockFile,
   ): SourceLockSummaryRecord {
+    const ownership = manifestSource.ownership ?? source.ownership;
     return {
       id: source.sourceId,
       locator: source.canonicalLocator,
       kind: source.revision.provider,
+      ...(ownership ? { ownership } : {}),
       displayName: manifestSource.displayName,
       originalDisplayName: this.originalDisplayNameForSource(manifestSource),
       checkoutPath: source.localPath,

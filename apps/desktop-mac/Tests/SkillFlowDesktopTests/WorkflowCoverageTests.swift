@@ -1307,13 +1307,11 @@ private struct TestFixture {
     }
 
     function buildSummaries(state) {
-      const targetIds = (state.availableTargets || []).slice();
       return Object.entries(state.sources || {}).map(([sourceId, source]) => {
         const enabledTargets = source.enabledTargets || [];
         const bindingsTargets = {};
-        const visibleTargets = targetIds.length > 0 ? targetIds : enabledTargets;
-        for (const targetId of visibleTargets) {
-          bindingsTargets[targetId] = { enabled: enabledTargets.includes(targetId) };
+        for (const targetId of enabledTargets) {
+          bindingsTargets[targetId] = { enabled: true, leafIds: source.selectedLeafIds || [] };
         }
         return {
           source: {
@@ -1796,7 +1794,12 @@ private struct TestFixture {
         state.sources[sourceId].enabledTargets = draft.enabledTargets || [];
         writeState(state);
         process.stdout.write(JSON.stringify(responseFor(request, true, {
-          sourceId
+          actions: [],
+          draft: {
+            selectedLeafIds: state.sources[sourceId].selectedLeafIds,
+            enabledTargets: state.sources[sourceId].enabledTargets
+          },
+          summary: buildSummaries(state).find((item) => item.source.id === sourceId) || null
         }, [], [])));
         return;
       }

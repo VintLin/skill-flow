@@ -1123,7 +1123,13 @@ final class ImportLogic {
     }
 
     private func parseBridgeDiagnostics(_ value: Any?) -> [BridgeDiagnostic] {
-        guard let payloads = value as? [[String: Any]] else {
+        let rawPayloads: Any?
+        if let object = value as? [String: Any] {
+            rawPayloads = object["diagnostics"]
+        } else {
+            rawPayloads = value
+        }
+        guard let payloads = rawPayloads as? [[String: Any]] else {
             return []
         }
         return payloads.compactMap(BridgeDiagnostic.init(payload:))
