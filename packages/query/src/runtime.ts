@@ -316,6 +316,7 @@ type SourceTargetUpdateOptions = {
   allSkills?: boolean;
 };
 type UpdateSourcesOptions = {
+  /** Bridge Protocol 1.0 compatibility field; updateSources re-checks under the mutation lock. */
   checkToken?: string;
   resolutions?: UpdateResolution[];
   mode?: "apply" | "apply-safe";
@@ -2135,6 +2136,72 @@ export class SkillFlowApp {
     return this.runSerializedMutation(() => this.listWorkflowsImpl());
   }
 
+  private async detectAvailableTargetsReadonly(
+    preferences: PreferencesFile | undefined,
+  ): Promise<DeploymentTargetId[]> {
+    const adapters = this.createAdaptersForPreferences(
+      preferences ?? this.emptyPreferencesForScope(),
+    );
+    const availableTargets: DeploymentTargetId[] = [];
+    for (const adapter of adapters) {
+      const detection = await adapter.detect();
+      if (detection.available) {
+        availableTargets.push(adapter.target);
+      }
+    }
+    return availableTargets;
+  }
+
+  /** Pure read-only workflow snapshot: never initializes state, never reconciles preferences, never writes cache. */
+  async listWorkflowsReadonly(): Promise<
+    Result<{
+      availableTargets: DeploymentTargetId[];
+      summaries: WorkflowSummary[];
+      pinnedSourceIds: string[];
+      recentProjects: RecentProject[];
+      selectedProjectScope: ProjectScope;
+      initialized: boolean;
+    }>
+  > {
+    try {
+      const state = await this.stateStore.readStateReadonly();
+      const availableTargets = await this.detectAvailableTargetsReadonly(state?.preferences);
+      if (!state) {
+        return ok(
+          {
+            availableTargets,
+            summaries: [],
+            pinnedSourceIds: [],
+            recentProjects: [],
+            selectedProjectScope: { kind: "global" },
+            initialized: false,
+          },
+          [],
+        );
+      }
+      const hiddenSourceIds = this.hiddenSourceIdsFromCollections(state.collections);
+      const summaries = this.workflowService
+        .getSummaries(state.manifest, state.lockFile, undefined, state.collections)
+        .filter((summary) => !hiddenSourceIds.has(summary.source.id));
+      return ok(
+        {
+          availableTargets,
+          summaries,
+          pinnedSourceIds: state.preferences.pinnedSourceIds,
+          recentProjects: state.preferences.recentProjects,
+          selectedProjectScope: state.preferences.selectedProjectScope,
+          initialized: true,
+        },
+        [],
+      );
+    } catch (error) {
+      return fail({
+        code: "LIST_READONLY_FAILED",
+        message: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+
   async saveSettings(input: {
     customTargets?: PreferencesFile["customTargets"];
     agentDisplayOrder?: PreferencesFile["agentDisplayOrder"];
@@ -2477,21 +2544,35 @@ export class SkillFlowApp {
   }>> {
     return this.runSerializedMutation(async () => {
       const state = await this.readRuntimeAuthorityView();
+      let sourceTargetFilter: Set<DeploymentTargetId> | undefined;
+      if (input.sourceId) {
+        const source = state.manifest.sources.find((candidate) => candidate.id === input.sourceId);
+        if (!source) {
+          return fail({
+            code: "SOURCE_NOT_FOUND",
+            message: `Skills group id '${input.sourceId}' is not registered.`,
+          });
+        }
+        const binding = state.manifest.bindings[input.sourceId];
+        sourceTargetFilter = new Set(binding?.enabledTargets ?? []);
+      }
       const planned = await new SkillRouterPlanner().plan({
         manifest: state.manifest,
         lockFile: state.lockFile,
         preferences: state.preferences,
         adapters: this.createAdaptersForPreferences(state.preferences),
       });
-      const summaries = input.target
-        ? planned.summaries.filter((summary) => summary.target === input.target)
-        : planned.summaries;
+      const matchesFilters = (target: DeploymentTargetId): boolean => {
+        if (input.target && target !== input.target) return false;
+        if (sourceTargetFilter && !sourceTargetFilter.has(target)) return false;
+        return true;
+      };
+      const summaries = planned.summaries.filter((summary) => matchesFilters(summary.target));
+      const projections = planned.projections.filter((projection) => matchesFilters(projection.target));
       return ok({
         preferences: effectiveSkillRouterPreferences(state.preferences),
         summaries,
-        projections: input.target
-          ? planned.projections.filter((projection) => projection.target === input.target)
-          : planned.projections,
+        projections,
       }, planned.warnings);
     });
   }
@@ -4398,6 +4479,290 @@ export class SkillFlowApp {
     return undefined;
   }
 
+  /** Pure read-only check for an active recovery journal without running recovery. */
+  async hasActiveRecoveryJournal(): Promise<boolean> {
+    try {
+      await fs.lstat(path.join(this.store.rootPath, "recovery", "active.json"));
+      return true;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+        return false;
+      }
+      throw error;
+    }
+  }
+
+  /** Pure read-only dry-run plan for enable/disable/only/uninstall without modifying state, projections, audit, or recovery journal. */
+  async planSourceMutation(input: {
+    operation: "enable" | "disable" | "only" | "uninstall";
+    sourceIds: string[];
+    targets?: DeploymentTargetId[];
+    allSkills?: boolean;
+  }): Promise<
+    Result<{
+      operation: "enable" | "disable" | "only" | "uninstall";
+      affectedSourceIds: string[];
+      enabledSourceIds: string[];
+      disabledSourceIds: string[];
+      removedSourceIds: string[];
+      affectedProjectionCount: number;
+      targetIds: DeploymentTargetId[];
+      requiresConfirmation: boolean;
+    }>
+  > {
+    if (await this.hasActiveRecoveryJournal()) {
+      return fail({
+        code: "RECOVERY_REQUIRED",
+        message: "An active recovery journal exists. Run a mutating command or doctor to complete recovery before planning.",
+      });
+    }
+    const state = await this.stateStore.readStateReadonly();
+    if (!state) {
+      return fail({
+        code: "STATE_NOT_INITIALIZED",
+        message: "No SkillFlow state exists yet.",
+      });
+    }
+    const requested = uniqueNonEmptyStrings(input.sourceIds);
+    const sourceMap = new Map(state.manifest.sources.map((source) => [source.id, source]));
+    const missing = requested.filter((id) => !sourceMap.has(id));
+    if (missing.length > 0) {
+      return fail({
+        code: "SOURCE_NOT_FOUND",
+        message: `Unknown skills group id(s): ${missing.join(", ")}`,
+      });
+    }
+
+    const requestedTargets = input.targets?.length
+      ? uniqueNonEmptyStrings(input.targets)
+      : undefined;
+    if (requestedTargets) {
+      const knownTargetIds = new Set(
+        getMergedTargetDefinitions(
+          state.preferences.customTargets,
+          state.preferences.agentDisplayOrder,
+          state.preferences.targetStrategyOverrides,
+        ).map((target) => target.id),
+      );
+      const unknownTargets = requestedTargets.filter((target) => !knownTargetIds.has(target));
+      if (unknownTargets.length > 0) {
+        return fail({
+          code: "TARGET_NOT_FOUND",
+          message: `Unknown target id(s): ${unknownTargets.join(", ")}.`,
+        });
+      }
+    }
+
+    let enabledSourceIds: string[] = [];
+    let disabledSourceIds: string[] = [];
+    let removedSourceIds: string[] = [];
+    const targetIdsBySourceId = new Map<string, DeploymentTargetId[]>();
+
+    if (input.operation === "enable") {
+      enabledSourceIds = requested;
+    } else if (input.operation === "disable") {
+      disabledSourceIds = requested;
+    } else if (input.operation === "only") {
+      enabledSourceIds = requested;
+      const keep = new Set(requested);
+      disabledSourceIds = state.manifest.sources
+        .filter((source) => !keep.has(source.id))
+        .map((source) => source.id);
+    } else if (input.operation === "uninstall") {
+      removedSourceIds = requested;
+    }
+
+    const affectedSet = new Set([...enabledSourceIds, ...disabledSourceIds, ...removedSourceIds]);
+    if (input.operation !== "uninstall") {
+      const externalIds = [...affectedSet].filter((id) => sourceMap.get(id)?.ownership === "external");
+      if (externalIds.length > 0) {
+        return fail({
+          code: "SOURCE_EXTERNAL",
+          message: `Skills group(s) are externally managed and cannot be deployed: ${externalIds.join(", ")}.`,
+        });
+      }
+    }
+
+    if (input.operation === "enable" || input.operation === "only") {
+      for (const sourceId of enabledSourceIds) {
+        const sourceLock = state.lockFile.sources[sourceId];
+        if (!sourceLock) {
+          return fail({
+            code: "SOURCE_LOCK_MISSING",
+            message: `${sourceId} is missing from authority lock sources.`,
+          });
+        }
+        const summary = this.bindingToSummary(
+          state.manifest.bindings[sourceId],
+          sourceLock.leafIds,
+        );
+        const currentDraft = this.draftFromBinding(sourceId, summary, state.lockFile);
+        const enabledTargets = requestedTargets ?? currentDraft.enabledTargets;
+        if (enabledTargets.length === 0) {
+          return fail({
+            code: "TARGETS_REQUIRED",
+            message: `Source ${sourceId} has no existing targets. Pass --targets codex,cline.`,
+          });
+        }
+        const selectedLeafIds = currentDraft.selectedLeafIds.length > 0
+          ? currentDraft.selectedLeafIds
+          : input.allSkills
+            ? [...sourceLock.leafIds]
+            : [];
+        if (selectedLeafIds.length === 0) {
+          return fail({
+            code: "SOURCE_SELECTION_REQUIRED",
+            message: `Source ${sourceId} has no selected skills. Pass --all-skills to select all current skills before enabling targets.`,
+          });
+        }
+        targetIdsBySourceId.set(sourceId, enabledTargets);
+      }
+    }
+
+    const explicitTargets = requestedTargets;
+    const resolvedTargets = explicitTargets
+      ?? (input.operation === "enable" || input.operation === "only"
+        ? uniqueNonEmptyStrings(
+            enabledSourceIds.flatMap((sourceId) => targetIdsBySourceId.get(sourceId) ?? []),
+          )
+        : await this.detectAvailableTargetsReadonly(state.preferences));
+    const affectedProjectionCount = state.lockFile.projections.filter((projection) =>
+      affectedSet.has(projection.sourceId),
+    ).length;
+
+    return ok(
+      {
+        operation: input.operation,
+        affectedSourceIds: [...affectedSet],
+        enabledSourceIds,
+        disabledSourceIds,
+        removedSourceIds,
+        affectedProjectionCount,
+        targetIds: resolvedTargets,
+        requiresConfirmation: input.operation === "uninstall",
+      },
+      [],
+    );
+  }
+
+  /** Pure read-only dry-run plan for copyAgentConfiguration. */
+  async planCopyAgentConfiguration(input: {
+    fromAgentId: DeploymentTargetId;
+    toAgentId: DeploymentTargetId;
+    scope?: ProjectScope;
+    sourceIds?: string[];
+    conflictPolicy?: "only-fill-empty" | "replace-target-agent";
+  }): Promise<
+    Result<{
+      fromAgentId: DeploymentTargetId;
+      toAgentId: DeploymentTargetId;
+      scope: ProjectScope;
+      conflictPolicy: "only-fill-empty" | "replace-target-agent";
+      changedSourceIds: string[];
+      skippedSourceIds: string[];
+      conflicts: Array<{ sourceId: string; reason: string }>;
+      requiresConfirmation: boolean;
+    }>
+  > {
+    if (await this.hasActiveRecoveryJournal()) {
+      return fail({
+        code: "RECOVERY_REQUIRED",
+        message: "An active recovery journal exists. Run a mutating command or doctor to complete recovery before planning.",
+      });
+    }
+    const state = await this.stateStore.readStateReadonly();
+    if (!state) {
+      return fail({
+        code: "STATE_NOT_INITIALIZED",
+        message: "No SkillFlow state exists yet.",
+      });
+    }
+    const scope = input.scope ?? { kind: "global" };
+    const conflictPolicy = input.conflictPolicy ?? "only-fill-empty";
+    if (input.fromAgentId === input.toAgentId) {
+      return fail({
+        code: "COPY_AGENT_SAME_TARGET",
+        message: "Source and target agents must be different.",
+      });
+    }
+    const knownTargets = new Set(getMergedTargetDefinitions(
+      state.preferences.customTargets,
+      state.preferences.agentDisplayOrder,
+      state.preferences.targetStrategyOverrides,
+    ).map((target) => target.id));
+    for (const targetId of [input.fromAgentId, input.toAgentId]) {
+      if (!knownTargets.has(targetId)) {
+        return fail({ code: "TARGET_NOT_FOUND", message: `Unknown target id '${targetId}'.` });
+      }
+    }
+    const filterIds = input.sourceIds
+      ? new Set(uniqueNonEmptyStrings(input.sourceIds))
+      : undefined;
+    const changedSourceIds: string[] = [];
+    const skippedSourceIds: string[] = [];
+    const conflicts: Array<{ sourceId: string; reason: string }> = [];
+
+    const sourceIds = filterIds
+      ? [...filterIds]
+      : state.manifest.sources.map((source) => source.id);
+    for (const sourceId of sourceIds) {
+      const source = state.manifest.sources.find((candidate) => candidate.id === sourceId);
+      const sourceLock = state.lockFile.sources[sourceId];
+      if (!source) {
+        conflicts.push({ sourceId, reason: "source-not-found" });
+        continue;
+      }
+      if (!sourceLock) {
+        conflicts.push({ sourceId, reason: "source-lock-missing" });
+        continue;
+      }
+      const binding = this.bindingToSummary(
+        state.manifest.bindings[sourceId],
+        sourceLock.leafIds,
+      );
+      const initialDraft = this.draftFromBinding(sourceId, binding, state.lockFile);
+      const scopedDraft = this.resolveDraftForScope(
+        sourceId,
+        { [sourceId]: initialDraft },
+        state.preferences,
+        scope,
+      );
+      const fromEnabled = scopedDraft.enabledTargets.includes(input.fromAgentId);
+      const toEnabled = scopedDraft.enabledTargets.includes(input.toAgentId);
+      if (conflictPolicy === "only-fill-empty" && toEnabled) {
+        skippedSourceIds.push(sourceId);
+        continue;
+      }
+      const desiredTargets = scopedDraft.enabledTargets.filter((target) => target !== input.toAgentId);
+      if (fromEnabled) {
+        desiredTargets.push(input.toAgentId);
+      }
+      if (JSON.stringify(desiredTargets) === JSON.stringify(scopedDraft.enabledTargets)) {
+        skippedSourceIds.push(sourceId);
+      } else if (fromEnabled && !toEnabled) {
+        changedSourceIds.push(source.id);
+      } else if (!fromEnabled && toEnabled && conflictPolicy === "replace-target-agent") {
+        changedSourceIds.push(source.id);
+      } else {
+        skippedSourceIds.push(source.id);
+      }
+    }
+
+    return ok(
+      {
+        fromAgentId: input.fromAgentId,
+        toAgentId: input.toAgentId,
+        scope,
+        conflictPolicy,
+        changedSourceIds,
+        skippedSourceIds,
+        conflicts,
+        requiresConfirmation: conflictPolicy === "replace-target-agent",
+      },
+      [],
+    );
+  }
+
   async enableSources(
     sourceIds: string[],
     targets?: DeploymentTargetId[],
@@ -4421,14 +4786,125 @@ export class SkillFlowApp {
   async previewDraft(
     sourceId: string,
     draft: DraftBinding,
+    scope: ProjectScope = { kind: "global" },
   ): Promise<Result<{ plan: DeploymentPlan; manifest: ManifestFile; lockFile: LockFile }>> {
     // config TUI state flow:
     //   draft -> previewDraft() -> plan only
     //   draft -> applyDraft()   -> plan + filesystem + manifest/lock writes
-    const runtimeView = await this.readRuntimeAuthorityView();
+    if (await this.hasActiveRecoveryJournal()) {
+      return fail({
+        code: "RECOVERY_REQUIRED",
+        message: "An active recovery journal exists. Run a mutating command or doctor to complete recovery before planning.",
+      });
+    }
+    const state = await this.stateStore.readStateReadonly();
+    if (!state) {
+      return fail({
+        code: "STATE_NOT_INITIALIZED",
+        message: "No SkillFlow state exists yet.",
+      });
+    }
+    const adapters = this.createAdaptersForPreferences(state.preferences);
+    if (scope.kind === "project") {
+      if (!state.manifest.sources.some((source) => source.id === sourceId)) {
+        return fail({
+          code: "SOURCE_NOT_FOUND",
+          message: `Skills group id '${sourceId}' is not registered.`,
+        });
+      }
+      const initialDrafts: Record<string, DraftBinding> = {
+        [sourceId]: this.draftFromBinding(
+          sourceId,
+          this.bindingToSummary(
+            state.manifest.bindings[sourceId],
+            state.lockFile.sources[sourceId]?.leafIds ?? [],
+          ),
+          state.lockFile,
+        ),
+      };
+      const previousDraft = this.resolveDraftForScope(
+        sourceId,
+        initialDrafts,
+        state.preferences,
+        scope,
+      );
+      const previousPrepared = this.prepareAuthorityManifestForDraft(
+        this.cloneAuthorityManifest(state.manifest),
+        state.lockFile,
+        sourceId,
+        previousDraft,
+      );
+      if (!previousPrepared.ok) {
+        return fail(previousPrepared.errors, previousPrepared.warnings);
+      }
+      const manifest = this.cloneAuthorityManifest(state.manifest);
+      const lockFile = this.cloneLockFile(state.lockFile);
+      const prepared = this.prepareAuthorityManifestForDraft(
+        manifest,
+        lockFile,
+        sourceId,
+        draft,
+      );
+      if (!prepared.ok) {
+        return fail(prepared.errors, prepared.warnings);
+      }
+      const scopedTargets = [...new Set([
+        ...previousDraft.enabledTargets,
+        ...prepared.data.draft.enabledTargets,
+      ])];
+      const targetRootOverrides = scopedTargets.length === 0
+        ? ok({} as TargetRootOverrides)
+        : await this.resolveProjectTargetRootOverrides(scope, scopedTargets, state.preferences);
+      if (!targetRootOverrides.ok) {
+        return fail(
+          targetRootOverrides.errors,
+          [...prepared.warnings, ...targetRootOverrides.warnings],
+        );
+      }
+      const scopedDeployments = scopedTargets.length === 0
+        ? []
+        : await this.findScopedDeploymentsOnDisk(
+          previousPrepared.data.manifest,
+          lockFile,
+          sourceId,
+          targetRootOverrides.data,
+          adapters,
+        );
+      const scopedLockFile = this.cloneLockFileForScopedDeployments(
+        lockFile,
+        scopedDeployments,
+        scope.projectId,
+      );
+      const scopedAdapters = adapters.map((adapter) => {
+        const rootPath = targetRootOverrides.data[adapter.target];
+        if (!rootPath) return adapter;
+        const scopedAdapter = Object.create(adapter) as ChannelAdapter;
+        scopedAdapter.detect = async () => ({
+          ...(await adapter.detect()),
+          available: true,
+          rootPath,
+        });
+        return scopedAdapter;
+      });
+      const planned = await this.deploymentReconciler.plan({
+        manifest: prepared.data.manifest,
+        lockFile: scopedLockFile,
+        sourceIds: [sourceId],
+        adapters: scopedAdapters,
+        projectId: scope.projectId,
+        preferences: state.preferences,
+      });
+      if (!planned.ok) {
+        return fail(planned.errors, [...prepared.warnings, ...planned.warnings]);
+      }
+      return ok(
+        { plan: planned.data, manifest: prepared.data.manifest, lockFile: scopedLockFile },
+        [...prepared.warnings, ...planned.warnings],
+      );
+    }
     const prepared = this.prepareAuthorityManifestForDraft(
-      this.cloneAuthorityManifest(runtimeView.state.manifest),
-      runtimeView.state.lockFile,
+      this.cloneAuthorityManifest(state.manifest),
+      state.lockFile,
       sourceId,
       draft,
     );
@@ -4438,15 +4914,15 @@ export class SkillFlowApp {
 
     const plan = await this.planForAffectedSources(
       prepared.data.manifest,
-      runtimeView.state.lockFile,
+      state.lockFile,
       sourceId,
-      runtimeView.preferences,
+      state.preferences,
     );
     if (!plan.ok) {
       return fail(plan.errors, [...prepared.warnings, ...plan.warnings]);
     }
     return ok(
-      { plan: plan.data, manifest: prepared.data.manifest, lockFile: runtimeView.state.lockFile },
+      { plan: plan.data, manifest: prepared.data.manifest, lockFile: state.lockFile },
       [...prepared.warnings, ...plan.warnings],
     );
   }
@@ -5018,6 +5494,17 @@ export class SkillFlowApp {
     return this.sourceUpdateCheckService.check(options);
   }
 
+  /** Dry-run update check: validates the recovery journal and never writes update cache or authority state. */
+  async previewUpdateCheck(options: SourceUpdateCheckOptions = {}): Promise<Result<UpdateCheckResult>> {
+    if (await this.hasActiveRecoveryJournal()) {
+      return fail({
+        code: "RECOVERY_REQUIRED",
+        message: "An active recovery journal exists. Run a mutating command or doctor to complete recovery before planning.",
+      });
+    }
+    return this.sourceUpdateCheckService.check({ ...options, persistCache: false });
+  }
+
   async updateSources(
     sourceIds?: string[],
     onProgress?: (progress: SourceUpdateProgress) => void,
@@ -5149,15 +5636,66 @@ export class SkillFlowApp {
     return ok({ ...updated.data, ...(backups.length ? { backups } : {}) }, [...check.warnings, ...updated.warnings]);
   }
 
-  async doctor(options: { projectPath?: string; includeProjectScope?: boolean } = {}): Promise<Result<DoctorReport>> {
+  async doctor(
+    options: { projectPath?: string; includeProjectScope?: boolean; readonly?: boolean } = {},
+  ): Promise<Result<DoctorReport>> {
     if (options.projectPath !== undefined) {
       return ok(await checkProjectHealth(options.projectPath, this.stateStore));
+    }
+    if (options.readonly) {
+      return this.doctorReadonlyImpl();
     }
     return this.runAuditedMutation(
       "doctor",
       {},
       () => this.doctorImpl(),
     );
+  }
+
+  private async doctorReadonlyImpl(): Promise<Result<DoctorReport>> {
+    try {
+      const state = await this.stateStore.readStateReadonly();
+      if (!state) {
+        return ok(
+          {
+            scope: "global",
+            status: "HEALTHY",
+            issues: [],
+          },
+          [],
+        );
+      }
+      const brokenSymlinks = await this.detectBrokenSymlinkIssues(state);
+      const doctor = await this.doctorService.run(
+        state.manifest,
+        state.lockFile,
+        state.preferences,
+      );
+      if (!doctor.ok) {
+        return doctor;
+      }
+      const issues = [...brokenSymlinks, ...doctor.data.issues];
+      const status =
+        doctor.data.status === "BLOCKED"
+          ? "BLOCKED"
+          : issues.length > 0 && doctor.data.status === "HEALTHY"
+            ? "PARTIAL"
+            : doctor.data.status;
+      return ok(
+        {
+          ...doctor.data,
+          scope: "global",
+          status,
+          issues,
+        },
+        doctor.warnings,
+      );
+    } catch (error) {
+      return fail({
+        code: "DOCTOR_READONLY_FAILED",
+        message: error instanceof Error ? error.message : String(error),
+      });
+    }
   }
 
   private async doctorImpl(): Promise<Result<DoctorReport>> {
@@ -5231,6 +5769,9 @@ export class SkillFlowApp {
     includeWorktrees?: boolean;
     expectedPolicyUpdatedAt?: string;
   }): Promise<Result<{ scopeStatus: ProjectScopeStatus; mutations: unknown[] }>> {
+    if ((input.mode ?? "apply") === "check") {
+      return this.checkProjectScopeSync(input.projectId, input.expectedPolicyUpdatedAt);
+    }
     return this.runSerializedMutation(async () => {
       const state = await this.stateStore.readState();
       const project = state.preferences.recentProjects.find((item) => item.projectId === input.projectId);
@@ -5239,14 +5780,48 @@ export class SkillFlowApp {
       if (input.expectedPolicyUpdatedAt !== undefined && policy.updatedAt !== input.expectedPolicyUpdatedAt) {
         return fail({ code: "PROJECT_SCOPE_POLICY_CONFLICT", message: `Project scope policy '${input.projectId}' changed while the operation was in progress.` });
       }
-      if ((input.mode ?? "apply") === "check") {
-        const status = await this.projectScopeSyncService.status({ projectId: input.projectId, projectPath: project.projectPath, policy, projections: state.lockFile.projections });
-        return ok({ scopeStatus: status.status, mutations: [] }, status.warnings);
-      }
       const synced = await this.syncProjectScopeFiles(state, input.projectId, policy);
       if (!synced.ok) return fail(synced.errors, synced.warnings);
       return ok({ scopeStatus: synced.data.scopeStatus, mutations: synced.data.mutations }, synced.warnings);
     });
+  }
+
+  /** Dry-run project sync: validates recovery and returns the pure-read check result. */
+  async previewProjectScopeSync(input: {
+    projectId: string;
+  }): Promise<Result<{ scopeStatus: ProjectScopeStatus; mutations: unknown[] }>> {
+    if (await this.hasActiveRecoveryJournal()) {
+      return fail({
+        code: "RECOVERY_REQUIRED",
+        message: "An active recovery journal exists. Run a mutating command or doctor to complete recovery before planning.",
+      });
+    }
+    return this.checkProjectScopeSync(input.projectId);
+  }
+
+  private async checkProjectScopeSync(
+    projectId: string,
+    expectedPolicyUpdatedAt?: string,
+  ): Promise<Result<{ scopeStatus: ProjectScopeStatus; mutations: unknown[] }>> {
+    const state = await this.stateStore.readStateReadonly();
+    if (!state) {
+      return fail({ code: "PROJECT_NOT_FOUND", message: `Project '${projectId}' is not registered or has no usable path.` });
+    }
+    const project = state.preferences.recentProjects.find((item) => item.projectId === projectId);
+    if (!project?.projectPath) {
+      return fail({ code: "PROJECT_NOT_FOUND", message: `Project '${projectId}' is not registered or has no usable path.` });
+    }
+    const policy = this.projectScopeRegistry.resolvePolicy(state.preferences, projectId);
+    if (expectedPolicyUpdatedAt !== undefined && policy.updatedAt !== expectedPolicyUpdatedAt) {
+      return fail({ code: "PROJECT_SCOPE_POLICY_CONFLICT", message: `Project scope policy '${projectId}' changed while the operation was in progress.` });
+    }
+    const status = await this.projectScopeSyncService.status({
+      projectId,
+      projectPath: project.projectPath,
+      policy,
+      projections: state.lockFile.projections,
+    });
+    return ok({ scopeStatus: status.status, mutations: [] }, status.warnings);
   }
 
   async setProjectSkillOverride(input: {

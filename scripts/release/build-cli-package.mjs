@@ -17,6 +17,7 @@ await build({
   },
   outdir: distRoot,
   bundle: true,
+  splitting: true,
   format: "esm",
   platform: "node",
   target: "node20",

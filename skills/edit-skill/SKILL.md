@@ -1,72 +1,50 @@
 ---
 name: edit-skill
-description: Use when the user asks Codex to inspect, import, enable, disable, deploy, update, repair, migrate, or uninstall Skill Flow skill groups through the skill-flow CLI or bridge protocol.
+description: Use when the user asks an AI agent to inspect, import, enable, disable, deploy, update, repair, migrate, or uninstall Skill Flow skill groups through the skill-flow CLI.
 ---
 
 # Skill Flow
 
 ## Overview
 
-Operate Skill Flow through its CLI without editing state files directly. Prefer the machine-readable bridge protocol for agent work; use the human CLI only for simple commands that already emit usable output.
+Operate Skill Flow through its first-class CLI with `--json`. Never edit `~/.skillflow`, target skill directories, manifests, locks, or source checkouts directly.
 
 ## Core Rules
 
-- Use `skill-flow bridge --json` for structured operations and parse the JSON response.
-- Never edit `~/.skillflow`, target skill directories, manifests, locks, or source checkouts directly.
-- Inspect before mutating: run `list`, `inspect`, `doctor`, or `preview-import-source` first.
-- Default imports to OFF by using `enabledTargets: []` unless the user explicitly asks to deploy immediately.
-- Treat skill enablement and deployment as draft state: use `apply`, not direct filesystem edits.
-- Explain impact before state-changing operations; require explicit confirmation for destructive operations.
-
-## Command Entry
-
-Use installed CLI:
-
-```bash
-skill-flow bridge --json --request '{"protocolVersion":"1.0","command":"list"}'
-```
-
-Inside this repository, use the workspace CLI:
-
-```bash
-npm run -w skill-flow dev -- bridge --json --request '{"protocolVersion":"1.0","command":"list"}'
-```
-
-For payload details, read the typed request parser in `packages/shared-types/src/protocol.ts` and the command handlers in `apps/cli/src/bridge-command.ts`. The protocol tests and command catalog fixture are the executable contract.
-
-## Workflow
-
-1. Classify the task as read-only, normal mutation, or destructive.
-2. Read current state with `list` or a narrower inspect command.
-3. For imports, run preview or prepare first; build draft from returned skill selectors.
-4. For enable/disable/deploy, call `apply` with full `selectedLeafIds` and `enabledTargets`.
-5. For updates or repairs, run `doctor` before and after.
-6. Report `ok`, warnings, errors, changed source ids, and any blocked actions.
+- **Start with self-discovery**: Run `skill-flow skill` for the concise handbook or `skill-flow contract --json [--command <name>]` for exact commands, options, effect labels, and exit codes.
+- **Prefer first-class CLI with `--json`**: All CLI commands emit a single `CliEnvelopeV1` JSON object (`{ schemaVersion: 1, ok, command, data, warnings, errors, meta }`) on stdout; progress goes to stderr. Reserve `skill-flow bridge --json` for `desktop-mac` Bridge Protocol 1.0 debugging.
+- **Inspect before mutating**: Run `list --compact --json`, `inspect <sourceId> --json`, `doctor --readonly --json`, or `import preview <locator> --json` first.
+- **Control token usage**: Always use `--compact`, `--limit <n>`, `--fields <a,b>`, or `--target <id>` when querying large lists.
+- **Default imports to OFF**: `import commit` defaults `enabledTargets` to `[]` unless `--target <id>` is explicitly passed.
+- **Preview & confirm destructive writes**: Run `--dry-run --json` before destructive operations; non-TTY destructive commands require `--yes` (otherwise exit code `4`, `CONFIRMATION_REQUIRED`).
+- **Non-TTY safety**: Interactive TUI commands (`config`, `find` without `--json`, `add` without `--yes/--all`) exit immediately with code `2` (`NON_INTERACTIVE_REQUIRED`).
 
 ## Safety Levels
 
 | Level | Operations | Rule |
 | --- | --- | --- |
-| Read-only | `list`, `doctor`, `inspect`, `inspect-enrichment`, `search-import-groups`, `scan-local-import-groups`, `preview-import-source`, `inspect-state-migration` | Execute directly when useful. |
-| Normal mutation | `bootstrap`, `commit-import-source`, `import-source`, `apply`, `update`, `toggle-pin`, `rename-source`, collections, `save-settings` | Summarize impact; proceed if the user requested that exact change. |
-| Destructive/high-risk | `uninstall`, non-dry-run `migrate-state`, broad repairs such as `repair-state --all` | Require explicit confirmation after identifying exact ids and scope. |
+| Pure Read-only | `skill`, `contract`, `list --json`, `inspect`, `doctor --readonly`, `doctor --project <path>`, `security scan`, `project list`, `project status`, `usage snapshot`, `agent-effective-view`, `router status` | Execute directly without side effects. |
+| Cache / Network Read | `find --json`, `check-updates`, `import preview` | Does not modify authority state or projections; may read/write rebuildable cache. |
+| Normal Mutation | `add --yes`, `apply`, `enable`, `disable`, `only`, `import prepare`, `import commit`, `update`, `project add/select`, `project sync --mode apply`, `router ...`, plain global `doctor` | Summarize impact (prefer `--dry-run` first when available); proceed if requested. |
+| Destructive / High-risk | `uninstall`, `remove`, `project remove`, `repair-state`, `copy-agent-configuration --replace`, `project sync --mode cleanup`, non-dry-run `migrate-state` | Run `--dry-run` first, confirm exact ids and scope with the user, then pass `--yes`. |
 
 ## Common Tasks
 
 | User asks | Do |
 | --- | --- |
-| "What groups do I have?" | Bridge `list`. |
-| "Search for a skill" | Human CLI `skill-flow find <query> --json`, or bridge import search for remote groups. |
-| "Import this repo, keep skills off" | `preview-import-source`, then `import-source` or `prepare-import-source` + `commit-import-source` with `enabledTargets: []`. |
-| "Turn these skills on for Codex" | `inspect`, map names to leaf ids, then `apply` with `enabledTargets: ["codex"]`. |
-| "Disable a skill" | `inspect`, remove its leaf id from `selectedLeafIds`, then `apply` with remaining ids. |
-| "Why did deployment fail?" | `doctor`, then `inspect` for the affected source. |
-| "Remove this group" | `list`/`inspect`, ask for confirmation, then `uninstall`. |
+| "What groups do I have?" | `skill-flow list --compact --limit 20 --json` |
+| "Inspect one group's skills" | `skill-flow inspect <sourceId> --limit 30 --json` |
+| "Search for a skill" | `skill-flow find "<query>" --limit 10 --json` |
+| "Import this repo, keep skills off" | `skill-flow import preview <locator> --security-scan --json`, then `import prepare` + `import commit <preparationId> --json` |
+| "Turn specific skills on for Codex" | `skill-flow apply <sourceId> --skill <leafId> --target codex --dry-run --json`, then without `--dry-run` |
+| "Check & apply safe updates" | `skill-flow check-updates --json`, then `skill-flow update <sourceId> --mode apply-safe --json` |
+| "Check health without touching disk" | `skill-flow doctor --readonly --json` (or `doctor --project <path> --json`) |
+| "Remove this group" | `skill-flow uninstall <sourceId> --dry-run --json`, confirm with user, then `skill-flow uninstall <sourceId> --yes --json` |
 
-## Common Mistakes
+## Exit Codes
 
-- Using interactive `config` or `add` when bridge JSON can do the same job.
-- Omitting `protocolVersion: "1.0"` from bridge requests.
-- Passing skill names to `apply`; it requires leaf ids such as `source-id:skills/review`.
-- Importing with non-empty `enabledTargets` when the user did not request deployment.
-- Running `uninstall` or migration based on display names instead of exact source ids.
+- `0`: Success
+- `1`: Runtime or domain failure (inspect `errors[].code`)
+- `2`: Usage error, unknown `--fields`, or non-TTY interactive requirement
+- `3`: Partial batch success
+- `4`: Guardrail blocked (`--yes` required)

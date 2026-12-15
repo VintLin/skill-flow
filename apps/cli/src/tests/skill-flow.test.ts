@@ -1258,9 +1258,17 @@ describe.sequential("skill-flow", () => {
       env: process.env,
       encoding: "utf8",
     });
-    const summaries = JSON.parse(output) as Array<{ source: { id: string } }>;
+    const envelope = JSON.parse(output) as {
+      schemaVersion: number;
+      ok: boolean;
+      command: string;
+      data: { items: Array<{ source: { id: string } }> };
+    };
 
-    expect(summaries[0]?.source.id).toBe(added.data.sourceId);
+    expect(envelope.schemaVersion).toBe(1);
+    expect(envelope.ok).toBe(true);
+    expect(envelope.command).toBe("list");
+    expect(envelope.data.items[0]?.source.id).toBe(added.data.sourceId);
   });
 
   test("list --ids --warnings prints source ids and warning details", async () => {
@@ -1353,12 +1361,18 @@ describe.sequential("skill-flow", () => {
     expect(output).toContain("Enabled: 1");
 
     const listOutput = runCli(["list", "--json"]);
-    const summaries = JSON.parse(listOutput) as Array<{
-      source: { id: string };
-      bindings: { resolvedSelectedLeafCount: number };
-    }>;
+    const envelope = JSON.parse(listOutput) as {
+      ok: boolean;
+      data: {
+        items: Array<{
+          source: { id: string };
+          bindings: { resolvedSelectedLeafCount: number };
+        }>;
+      };
+    };
+    expect(envelope.ok).toBe(true);
     expect(
-      summaries.find((summary) => summary.source.id === "demo-source")?.bindings
+      envelope.data.items.find((summary) => summary.source.id === "demo-source")?.bindings
         .resolvedSelectedLeafCount,
     ).toBe(1);
   });
@@ -1694,7 +1708,7 @@ describe.sequential("skill-flow", () => {
       "--summary",
       failureSummaryPath,
     ]);
-    expect(failure.status).toBe(1);
+    expect(failure.status).toBe(2);
     await expect(pathExists(failureSummaryPath)).resolves.toBe(false);
   });
 

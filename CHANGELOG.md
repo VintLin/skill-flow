@@ -4,6 +4,27 @@ All notable changes to `skill-flow` will be documented in this file.
 
 ## Unreleased
 
+## v1.8.0 - 2026-12-15
+
+### Added
+
+- Added an Agent-First CLI surface: first-class `skill` handbook, `contract` self-description, `inspect`, `apply`, `enable`, `disable`, `only`, two-stage `import preview` / `import prepare` / `import commit`, `check-updates`, `update`, `doctor --readonly` / `--project`, `security scan`, `project list|add|remove|select|status|sync`, `usage snapshot`, and `router status` commands, plus compact/filterable `list` and `find --json` views.
+- Added pure read-only planning and snapshots (`listWorkflowsReadonly`, `planSourceMutation`, `hasActiveRecoveryJournal`) so metadata inspection, `--dry-run` operations, and `doctor --readonly` never initialize or mutate state.
+- Added explicit agent guardrails: non-TTY interactive commands fail fast with exit code `2` (`NON_INTERACTIVE_REQUIRED`), destructive commands require `--yes` in non-TTY mode with exit code `4` (`CONFIRMATION_REQUIRED`), and exit codes `0`/`1`/`2`/`3`/`4` are documented in `contract --json`.
+- Added `npm run cli:install-local` to build, pack, install, and verify the local global `skill-flow` CLI.
+
+### Changed
+
+- **Clean Break**: All CLI `--json` commands now emit a single unified `CliEnvelopeV1` object (`{ schemaVersion: 1, ok, command, data, warnings, errors, meta }`) on stdout with progress on stderr, replacing previous raw `--json` payloads. `bridge --json` is explicitly exempt and continues to emit raw Bridge Protocol 1.0 `BridgeResponse` objects for `desktop-mac`.
+- Rewrote `skills/edit-skill/SKILL.md` around first-class CLI commands, `--json` envelopes, token controls (`--compact`, `--limit`, `--fields`), and safety levels.
+- Enabled esbuild code splitting for the published CLI bundle.
+
+### Fixed
+
+- Fixed `inspect-router` to support filtering by `sourceId` and to return `SOURCE_NOT_FOUND` for unknown sources.
+- Fixed `check-updates` to support non-persisting read-only checks via `persistCache: false`, and kept Bridge `scan-external-candidates` refresh compatibility and `update` `checkToken` forwarding without weakening mutation-lock re-checks.
+- Fixed the TUI add flow to forward `requestedSkills` and `requestedAgents` into preparation state, and aligned invalid `import-manifest` usage failures with exit code `2`.
+
 ## v1.7.1 - 2026-12-07
 
 ### Fixed

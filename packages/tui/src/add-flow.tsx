@@ -574,6 +574,12 @@ async function prepareAddSession(
           ...(added.data.manifest.requestedPath
             ? { requestedPath: added.data.manifest.requestedPath }
             : {}),
+          ...(request.requestedSkills?.length
+            ? { requestedSkills: request.requestedSkills }
+            : {}),
+          ...(request.requestedAgents?.length
+            ? { requestedAgents: request.requestedAgents }
+            : {}),
           ...(request.yes ? { yes: true } : {}),
           ...(request.all ? { all: true } : {}),
         })

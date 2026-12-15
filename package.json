@@ -13,6 +13,7 @@
     "check": "npm run build && npm test && npm run verify:invariants && npm run test:desktop",
     "audit:agent-text": "node scripts/testing/inventory-agent-text.mjs",
     "audit:agent-text:json": "node scripts/testing/inventory-agent-text.mjs --json",
+    "cli:install-local": "node scripts/release/install-local-cli.mjs",
     "test:watch": "npm run -w skill-flow test:watch"
   }
 }

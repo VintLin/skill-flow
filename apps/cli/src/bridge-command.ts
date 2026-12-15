@@ -135,6 +135,9 @@ const bridgeCommandHandlers = {
   "scan-external-candidates": async (app, request) => {
     const payload = expectOptionalObject(request.payload, "scan-external-candidates");
     if (payload?.refresh !== undefined) expectBoolean(payload.refresh, "refresh", "scan-external-candidates");
+    // Bridge Protocol 1.0 keeps `refresh` in the request shape. The runtime performs a
+    // fresh scan on every call and has no persisted candidate cache, so validating the
+    // field preserves compatibility without introducing a second code path.
     return runBridgeResult(request, () => app.scanExternalCandidates());
   },
   list: (app, request) => runBridgeResult(request, () => app.listWorkflows()),
@@ -393,6 +396,9 @@ const bridgeCommandHandlers = {
     const archive = parseOptionalArchiveMode(payload?.archive, "update.archive");
     const resolutions = parseOptionalUpdateResolutions(payload?.resolutions, "update.resolutions");
     const checkToken = expectOptionalString(payload?.checkToken, "checkToken", "update");
+    // `checkToken` is part of the Bridge Protocol 1.0 request shape. updateSources always
+    // re-runs its own update check under the mutation lock, so the token is forwarded for
+    // caller compatibility and deliberately does not bypass that consistency check.
     return runBridgeMutationWithWorkspace(app, request, () => app.updateSources(sourceIds, onUpdateProgress, {
       ...(mode ? { mode } : {}),
       ...(archive ? { archive } : {}),

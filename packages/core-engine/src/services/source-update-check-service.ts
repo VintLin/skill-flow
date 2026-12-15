@@ -2,6 +2,7 @@ import path from "node:path";
 import type {
   Diagnostic,
   LeafRecord,
+  LockFile,
   LocalChangeEvidence,
   Result,
   SourceManifestRecord,
@@ -27,6 +28,8 @@ export type SourceUpdateCheckOptions = {
   projectIds?: string[];
   includeExternal?: boolean;
   forceScan?: boolean;
+  /** When false, return the check result without writing the rebuildable update-check cache. */
+  persistCache?: boolean;
 };
 
 export type SourceUpdateCheckServiceOptions = {
@@ -71,7 +74,9 @@ export class SourceUpdateCheckService {
         }],
       }));
       items.push(item);
-      await this.options.cacheStore.write(source.id, { checkedAt: item.checkedAt, status: this.statusForItems([item]), items: [item], warnings: [] });
+      if (options.persistCache !== false) {
+        await this.options.cacheStore.write(source.id, { checkedAt: item.checkedAt, status: this.statusForItems([item]), items: [item], warnings: [] });
+      }
       warnings.push(...item.diagnostics.filter((diagnostic) => diagnostic.retryable).map((diagnostic) => ({
         code: diagnostic.code,
         message: diagnostic.message,
@@ -154,7 +159,14 @@ export class SourceUpdateCheckService {
     try {
       const oldLeafs = state.lockFile.leafInventory.filter((leaf) => leaf.sourceId === source.id);
       const diff = diffSourceInventories(source.id, oldLeafs, prepared.data.leafs);
-      const localChanges = await this.findLocalChanges(source.id, lock.localPath, oldLeafs, state.lockFile.projections, options.projectIds);
+      const localChanges = await this.findLocalChanges(
+        source.id,
+        lock.localPath,
+        oldLeafs,
+        state.lockFile,
+        state.lockFile.projections,
+        options.projectIds,
+      );
       const affectedProjections = state.lockFile.projections
         .filter((projection) => projection.sourceId === source.id && projection.status === "active")
         .filter((projection) => !options.projectIds?.length || !projection.projectId || options.projectIds.includes(projection.projectId));
@@ -193,6 +205,7 @@ export class SourceUpdateCheckService {
     sourceId: string,
     checkoutPath: string,
     leafs: LeafRecord[],
+    lockFile: LockFile,
     projections: Awaited<ReturnType<StateStore["readState"]>>["lockFile"]["projections"],
     projectIds?: string[],
   ): Promise<LocalChangeEvidence[]> {
@@ -200,8 +213,7 @@ export class SourceUpdateCheckService {
     const localChanges: LocalChangeEvidence[] = [];
     const sourceLeaf = leafs[0];
     if (sourceLeaf && await pathExists(checkoutPath)) {
-      const source = await this.options.stateStore.readState();
-      const lock = source.lockFile.sources[sourceId];
+      const lock = lockFile.sources[sourceId];
       if (!lock) return localChanges;
       let drifted = false;
       if (lock.revision.provider === "git") {

@@ -136,6 +136,91 @@ describe.sequential("bridge command dispatcher", () => {
     expect(response.data).toHaveProperty("workspace.initialDrafts");
   });
 
+  test("scan-external-candidates keeps Bridge 1.0 refresh compatibility while scanning fresh", async () => {
+    const app = {
+      scanExternalCandidates: vi.fn(async () => ok({
+        candidates: [],
+        scannedAt: "2026-12-15T00:00:00.000Z",
+      })),
+    } as unknown as SkillFlowApp;
+
+    const response = await executeBridgeRequest(app, {
+      protocolVersion: PROTOCOL_VERSION,
+      command: "scan-external-candidates",
+      payload: { refresh: true },
+    });
+
+    expect(response.ok).toBe(true);
+    expect(app.scanExternalCandidates).toHaveBeenCalledTimes(1);
+    expect(app.scanExternalCandidates).toHaveBeenCalledWith();
+  });
+
+  test("update forwards checkToken without weakening update re-check semantics", async () => {
+    const app = {
+      updateSources: vi.fn(async () => ok({
+        status: "updated" as const,
+        updated: [],
+      })),
+      bootstrapWorkspaceState: vi.fn(async () => ok({ summaries: [] })),
+    } as unknown as SkillFlowApp;
+
+    const response = await executeBridgeRequest(app, {
+      protocolVersion: PROTOCOL_VERSION,
+      command: "update",
+      payload: { sourceIds: ["alpha"], checkToken: "check-1" },
+    });
+
+    expect(response.ok).toBe(true);
+    expect(app.updateSources).toHaveBeenCalledWith(
+      ["alpha"],
+      undefined,
+      { checkToken: "check-1" },
+    );
+  });
+
+  test("inspect-router filters by sourceId and rejects unknown sources", async () => {
+    const alphaRepo = await createRepo(sandbox.sandboxRoot, {
+      "skills/alpha/SKILL.md": skillDoc("alpha", "Alpha skill."),
+    });
+    const betaRepo = await createRepo(sandbox.sandboxRoot, {
+      "skills/beta/SKILL.md": skillDoc("beta", "Beta skill."),
+    });
+    const app = new SkillFlowApp();
+    expect((await app.addSource(alphaRepo, {
+      sourceIdOverride: "alpha-router",
+      enabledTargets: ["claude-code"],
+    })).ok).toBe(true);
+    expect((await app.addSource(betaRepo, {
+      sourceIdOverride: "beta-router",
+      enabledTargets: ["codex"],
+    })).ok).toBe(true);
+    expect((await app.saveSettings({ skillRouter: { enabled: true } })).ok).toBe(true);
+
+    const filtered = await executeBridgeRequest(app, {
+      protocolVersion: PROTOCOL_VERSION,
+      command: "inspect-router",
+      payload: { sourceId: "alpha-router" },
+    });
+    expect(filtered.ok).toBe(true);
+    const filteredData = filtered.data as {
+      summaries: Array<{ target: string }>;
+      projections: Array<{ target: string; sourceId: string }>;
+    };
+    expect(filteredData.summaries.length).toBeGreaterThan(0);
+    expect(filteredData.summaries.every((summary) => summary.target === "claude-code")).toBe(true);
+    expect(filteredData.projections.length).toBeGreaterThan(0);
+    expect(filteredData.projections.every((projection) =>
+      projection.target === "claude-code")).toBe(true);
+
+    const unknown = await executeBridgeRequest(app, {
+      protocolVersion: PROTOCOL_VERSION,
+      command: "inspect-router",
+      payload: { sourceId: "missing-router" },
+    });
+    expect(unknown.ok).toBe(false);
+    expect(unknown.errors[0]?.code).toBe("SOURCE_NOT_FOUND");
+  });
+
   test("adopts and refreshes an external source through the bridge without enabling it", async () => {
     const externalPath = path.join(sandbox.sandboxRoot, "external-bridge");
     await writeRepoFiles(externalPath, {
