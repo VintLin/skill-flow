@@ -201,11 +201,17 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
     }
 
     private let groupOperations = GroupOperationCoordinator()
+    @ObservationIgnored private let externalStateWatcher: AuthorityStateWatcher?
+    @ObservationIgnored private var isSyncingExternalState = false
     @ObservationIgnored private var skillUpdateAutomationTask: Task<Void, Never>?
     var onProtectedOperationStateChanged: (() -> Void)?
     /// Published mirrors of the coordinator (single writer: GroupOperationCoordinator).
     private(set) var updateOperationPhases: [String: GroupOperationQueue.Phase] = [:]
     private(set) var importOperationPhases: [String: GroupOperationQueue.Phase] = [:]
+
+    var isUpdatingAnyGroup: Bool {
+        !updatingSourceIds.isEmpty || !groupOperations.updatingSourceIds.isEmpty
+    }
 
     var hasActiveProtectedOperation: Bool {
         groupOperations.activeProtectedOperation != nil || groupConfiguration.hasRunningSave
@@ -303,12 +309,15 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
         commandFacade: (any DesktopCommandTransporting)? = nil,
         mutationCoordinator: DesktopMutationCoordinator? = nil,
         settingsStore: DesktopSettingsStore = DesktopSettingsStore(),
-        recommendationsProvider: @escaping () -> [ImportRecommendationEntry] = { ImportRecommendationLoader.load() }
+        recommendationsProvider: @escaping () -> [ImportRecommendationEntry] = { ImportRecommendationLoader.load() },
+        externalStateWatcher: AuthorityStateWatcher? = nil
     ) {
         let resolvedQueryFacade = queryFacade ?? bridgeClient
         let resolvedCommandFacade = commandFacade ?? bridgeClient
         let resolvedProjectCommanding: any DesktopProjectCommanding = resolvedCommandFacade
         let resolvedMutationCoordinator = mutationCoordinator ?? DesktopMutationCoordinator(commandFacade: resolvedCommandFacade)
+
+        self.externalStateWatcher = externalStateWatcher
 
         self.stateManager = AppStateManager()
         self.bridgeClient = bridgeClient
@@ -1396,6 +1405,7 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
                 _ = try? await self.usageQuery.refreshUsage(trigger: "bootstrap")
             }
             startSkillUpdateAutomationIfNeeded()
+            startExternalStateWatcherIfNeeded()
         } catch {
             do {
                 let response = try await sourceManagement.refreshList()
@@ -1408,6 +1418,7 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
                 ] + response.warnings)
                 stateManager.setLoadState(.ready)
                 stateManager.setHealthStatus(.warnings)
+                startExternalStateWatcherIfNeeded()
             } catch {
                 stateManager.setLoadState(.failed(error.localizedDescription))
                 stateManager.setHealthStatus(.error)
@@ -1757,6 +1768,7 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
             }
             stateManager.setLatestWarnings(response.warnings)
             stateManager.setHealthStatus(response.warnings.isEmpty ? .healthy : .warnings)
+            externalStateWatcher?.recordCurrentFingerprint()
             if showProjectScopeToast {
                 showToast(
                     style: .success,
@@ -1812,14 +1824,54 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
         }
     }
 
+    private func startExternalStateWatcherIfNeeded() {
+        externalStateWatcher?.start { [weak self] in
+            await self?.refreshFromExternalStateChangeIfNeeded()
+        }
+    }
+
+    func refreshFromExternalStateChangeIfNeeded() async {
+        guard loadState == .ready,
+              !hasActiveProtectedOperation,
+              !isRefreshing,
+              !isSyncingExternalState,
+              let watcher = externalStateWatcher,
+              watcher.pollAndReattachIfNeeded() else {
+            return
+        }
+        isSyncingExternalState = true
+        defer { isSyncingExternalState = false }
+
+        do {
+            let previousScope = currentProjectScope()
+            let activeDetailSourceId: String? = {
+                guard case .detail(let sourceId) = currentRoute else { return nil }
+                return sourceId
+            }()
+            groupConfiguration.reconcileSavedEntries(for: previousScope)
+            let response = try await sourceManagement.refreshList()
+            detectedTargets = sourceManagement.detectedTargetIds()
+            stateManager.setLatestWarnings(response.warnings)
+            stateManager.setHealthStatus(response.warnings.isEmpty ? .healthy : .warnings)
+            watcher.recordCurrentFingerprint()
+            if let activeDetailSourceId,
+               sourceIds.contains(activeDetailSourceId) {
+                await selectSource(activeDetailSourceId)
+            }
+        } catch {
+            // Keep existing workspace visible on transient external refresh errors.
+        }
+    }
+
     func updateAllGroupsFromHome() async {
+        await refreshFromExternalStateChangeIfNeeded()
         let sourceIds = self.sourceIds.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
         guard !sourceIds.isEmpty else {
             showToast(style: .neutral, text: localizedText("toast.update.none"))
             return
         }
-        _ = try? await sourceManagement.checkUpdates(sourceIds: sourceIds)
         await groupOperations.enqueueBulkUpdate(sourceIds: sourceIds)
+        externalStateWatcher?.recordCurrentFingerprint()
     }
 
     func updateCurrentGroup() async {
@@ -1840,8 +1892,8 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
             showToast(style: .error, text: localizedText("toast.update.no_group_selected"))
             return
         }
-        _ = try? await sourceManagement.checkUpdates(sourceIds: [normalized])
         await groupOperations.enqueueUpdate(sourceId: normalized)
+        externalStateWatcher?.recordCurrentFingerprint()
     }
 
     private func performQueuedUpdate(sourceId: String) async {

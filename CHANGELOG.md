@@ -4,6 +4,17 @@ All notable changes to `skill-flow` will be documented in this file.
 
 ## Unreleased
 
+## v1.8.1 - 2026-12-15
+
+### Added
+
+- Added regression coverage for external authority-state synchronization and non-blocking Home update actions.
+
+### Fixed
+
+- Fixed Home update button and single-group update actions appearing unresponsive by removing blocking synchronous `checkUpdates` calls, queuing updates immediately, and showing `isUpdatingAnyGroup` progress feedback in the Home toolbar.
+- Fixed CLI-added or modified skills requiring a desktop restart by watching `~/.skillflow` with `AuthorityStateWatcher` (DispatchSource events, a 2-second stat fallback, 350ms debounce, and fingerprint comparison) and incrementally refreshing when the window becomes active.
+
 ## v1.8.0 - 2026-12-15
 
 ### Added

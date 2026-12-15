@@ -727,6 +727,9 @@ struct MainView: View {
             focusedSearchField = nil
             scheduleImplicitSearchFocusReset(for: homeViewModel.currentRoute)
         }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            Task { await viewModel.refreshFromExternalStateChangeIfNeeded() }
+        }
         .onChange(of: homeViewModel.currentRoute) { _, newValue in
             if !Self.shouldAutofocusSearchField(for: newValue) {
                 focusedSearchField = nil
@@ -1215,9 +1218,34 @@ struct MainView: View {
     }
 
     private var homeUpdateButton: some View {
-        toolbarIconButton(.update) {
+        Button {
             Task { await viewModel.updateAllGroupsFromHome() }
+        } label: {
+            Group {
+                if viewModel.isUpdatingAnyGroup {
+                    ProgressView()
+                        .controlSize(.small)
+                        .scaleEffect(0.75)
+                } else {
+                    actionIcon(.update, size: 14)
+                        .foregroundStyle(AppTheme.textPrimary(for: theme))
+                }
+            }
+            .frame(width: Self.toolbarButtonSize, height: Self.toolbarButtonSize)
+            .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
+        .desktopMotionButton(kind: .icon, theme: theme, accent: accent, isEnabled: !viewModel.isUpdatingAnyGroup)
+        .frame(width: Self.toolbarButtonSize, height: Self.toolbarButtonSize)
+        .contentShape(Rectangle())
+        .background(AppTheme.headerControlFill(for: theme))
+        .shadow(color: AppTheme.controlShadow(for: theme), radius: 4, x: 0, y: 2)
+        .clipShape(RoundedRectangle(cornerRadius: 8))
+        .overlay {
+            RoundedRectangle(cornerRadius: 8)
+                .stroke(AppTheme.cardBorder(for: theme), lineWidth: 0.5)
+        }
+        .accessibilityLabel(toolbarIconLabel(.update))
     }
 
     private var settingsButton: some View {

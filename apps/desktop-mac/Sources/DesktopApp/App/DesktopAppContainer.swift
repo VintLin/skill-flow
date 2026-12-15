@@ -39,7 +39,8 @@ final class DesktopAppContainer {
             bridgeClient: bridgeClient,
             queryFacade: resolvedQueryFacade,
             commandFacade: resolvedCommandFacade,
-            mutationCoordinator: mutationCoordinator
+            mutationCoordinator: mutationCoordinator,
+            externalStateWatcher: AuthorityStateWatcher()
         )
         self.mainViewModel = mainViewModel
         let bundleURL = Bundle.main.bundleURL
