@@ -78,7 +78,18 @@ import type {
   WorkflowSummary,
 } from "@skill-flow/domain/types";
 import { RuntimeStore } from "@skill-flow/storage/runtime-store";
-import { DesktopWorkspaceStore } from "@skill-flow/storage/desktop-workspace-store";
+import {
+  buildSourcePrivateNoteKey,
+  countPrivateNoteCodePoints,
+  DesktopWorkspaceNoteConflictError,
+  DesktopWorkspaceStore,
+  DesktopWorkspaceStoreError,
+  normalizePrivateNoteText,
+  PRIVATE_NOTE_MAX_CODE_POINTS,
+  toPrivateNoteSnapshot,
+  type CompareAndSetNoteAction,
+  type PrivateNoteSnapshot,
+} from "@skill-flow/storage/desktop-workspace-store";
 import { StateStore } from "@skill-flow/storage/state-store";
 import { UsageStore } from "@skill-flow/storage/usage-store";
 import { ImportPreparationCacheStore } from "@skill-flow/storage/import-preparation-cache-store";
@@ -244,6 +255,33 @@ type RuntimeSourceSnapshot = {
   invalidLeafCount: number;
 };
 export type RuntimeProgressReporter = (message: string) => void;
+
+export type SourcePrivateNoteView = {
+  sourceId: string;
+  sourceName: string;
+  exists: boolean;
+  text: string | null;
+  updatedAt: string | null;
+  revision: string;
+};
+
+export type SourcePrivateNoteNextSnapshot =
+  | PrivateNoteSnapshot
+  | {
+      exists: true;
+      text: string;
+      updatedAt: null;
+      revision: null;
+    };
+
+export type SourcePrivateNoteMutationView = {
+  sourceId: string;
+  sourceName: string;
+  action: CompareAndSetNoteAction;
+  changed: boolean;
+  previous: PrivateNoteSnapshot;
+  next: SourcePrivateNoteNextSnapshot;
+};
 type SkillFlowAddOptions = AddSourceOptions &
   AddSourceDraftOptions & {
     project?: boolean;
@@ -2271,6 +2309,203 @@ export class SkillFlowApp {
     }>
   > {
     return this.runSerializedMutation(() => this.inspectSourceImpl(sourceId, scope));
+  }
+
+  /** Pure read-only lookup of a registered source's local private note. Never writes to disk. */
+  async getSourcePrivateNote(sourceId: string): Promise<Result<SourcePrivateNoteView>> {
+    const sourceResult = await this.findRegisteredSourceReadonly(sourceId);
+    if (!sourceResult.ok) return fail(sourceResult.errors, sourceResult.warnings);
+
+    try {
+      const key = buildSourcePrivateNoteKey(sourceResult.data.id);
+      const snapshot = await this.desktopWorkspaceStore.readNoteReadonly(key);
+      return ok({
+        sourceId: sourceResult.data.id,
+        sourceName: sourceResult.data.displayName,
+        ...snapshot,
+      });
+    } catch (error) {
+      return this.mapDesktopWorkspaceError(error);
+    }
+  }
+
+  /**
+   * Set (replace) a registered source's local private note in desktop.json.
+   * Never mutates manifest, lock, preferences, or target deployments.
+   */
+  async setSourcePrivateNote(input: {
+    sourceId: string;
+    text: string;
+    expectedRevision?: string;
+    dryRun?: boolean;
+  }): Promise<Result<SourcePrivateNoteMutationView>> {
+    const normalizedText = normalizePrivateNoteText(input.text);
+    if (normalizedText.length === 0) {
+      return fail({
+        code: "NOTE_TEXT_EMPTY",
+        message: "Private note text cannot be empty. Use 'skill-flow note clear <sourceId>' to remove a note.",
+      });
+    }
+    if (countPrivateNoteCodePoints(normalizedText) > PRIVATE_NOTE_MAX_CODE_POINTS) {
+      return fail({
+        code: "NOTE_TOO_LONG",
+        message: `Private notes are limited to ${PRIVATE_NOTE_MAX_CODE_POINTS.toLocaleString("en-US")} characters.`,
+      });
+    }
+
+    const sourceResult = await this.findRegisteredSourceReadonly(input.sourceId);
+    if (!sourceResult.ok) return fail(sourceResult.errors, sourceResult.warnings);
+
+    const source = sourceResult.data;
+    const key = buildSourcePrivateNoteKey(source.id);
+
+    try {
+      if (input.dryRun) {
+        const previous = await this.desktopWorkspaceStore.readNoteReadonly(key);
+        if (input.expectedRevision !== undefined && previous.revision !== input.expectedRevision) {
+          return this.noteConflictFailure(source.id, input.expectedRevision, previous.revision);
+        }
+        if (previous.exists && previous.text === normalizedText) {
+          return ok({
+            sourceId: source.id,
+            sourceName: source.displayName,
+            action: "unchanged",
+            changed: false,
+            previous,
+            next: previous,
+          });
+        }
+        return ok({
+          sourceId: source.id,
+          sourceName: source.displayName,
+          action: previous.exists ? "update" : "create",
+          changed: true,
+          previous,
+          next: {
+            exists: true,
+            text: normalizedText,
+            updatedAt: null,
+            revision: null,
+          },
+        });
+      }
+
+      const result = await this.desktopWorkspaceStore.compareAndSetNote(key, normalizedText, {
+        ...(input.expectedRevision !== undefined ? { expectedRevision: input.expectedRevision } : {}),
+      });
+      return ok({
+        sourceId: source.id,
+        sourceName: source.displayName,
+        ...result,
+      });
+    } catch (error) {
+      if (error instanceof DesktopWorkspaceNoteConflictError) {
+        return this.noteConflictFailure(source.id, error.expectedRevision, error.currentRevision);
+      }
+      return this.mapDesktopWorkspaceError(error);
+    }
+  }
+
+  /**
+   * Clear a registered source's local private note in desktop.json.
+   * Never mutates manifest, lock, preferences, or target deployments.
+   */
+  async clearSourcePrivateNote(input: {
+    sourceId: string;
+    expectedRevision?: string;
+    dryRun?: boolean;
+  }): Promise<Result<SourcePrivateNoteMutationView>> {
+    const sourceResult = await this.findRegisteredSourceReadonly(input.sourceId);
+    if (!sourceResult.ok) return fail(sourceResult.errors, sourceResult.warnings);
+
+    const source = sourceResult.data;
+    const key = buildSourcePrivateNoteKey(source.id);
+
+    try {
+      if (input.dryRun) {
+        const previous = await this.desktopWorkspaceStore.readNoteReadonly(key);
+        if (input.expectedRevision !== undefined && previous.revision !== input.expectedRevision) {
+          return this.noteConflictFailure(source.id, input.expectedRevision, previous.revision);
+        }
+        if (!previous.exists) {
+          return ok({
+            sourceId: source.id,
+            sourceName: source.displayName,
+            action: "unchanged",
+            changed: false,
+            previous,
+            next: previous,
+          });
+        }
+        return ok({
+          sourceId: source.id,
+          sourceName: source.displayName,
+          action: "clear",
+          changed: true,
+          previous,
+          next: toPrivateNoteSnapshot(undefined),
+        });
+      }
+
+      const result = await this.desktopWorkspaceStore.compareAndSetNote(key, null, {
+        ...(input.expectedRevision !== undefined ? { expectedRevision: input.expectedRevision } : {}),
+      });
+      return ok({
+        sourceId: source.id,
+        sourceName: source.displayName,
+        ...result,
+      });
+    } catch (error) {
+      if (error instanceof DesktopWorkspaceNoteConflictError) {
+        return this.noteConflictFailure(source.id, error.expectedRevision, error.currentRevision);
+      }
+      return this.mapDesktopWorkspaceError(error);
+    }
+  }
+
+  private async findRegisteredSourceReadonly(
+    sourceId: string,
+  ): Promise<Result<{ id: string; displayName: string }>> {
+    const trimmed = sourceId.trim();
+    if (!trimmed) {
+      return fail({
+        code: "SOURCE_NOT_FOUND",
+        message: "Skills group id cannot be empty.",
+      });
+    }
+    const state = await this.stateStore.readStateReadonly();
+    const source = state?.manifest.sources.find((item) => item.id === trimmed);
+    if (!source) {
+      return fail({
+        code: "SOURCE_NOT_FOUND",
+        message: `Skills group id '${trimmed}' is not registered.`,
+      });
+    }
+    return ok({ id: source.id, displayName: source.displayName });
+  }
+
+  private noteConflictFailure(
+    sourceId: string,
+    expectedRevision: string,
+    currentRevision: string,
+  ): Result<never> {
+    return fail({
+      code: "NOTE_CONFLICT",
+      message: `Private note for '${sourceId}' was modified concurrently (expected revision '${expectedRevision}', current revision '${currentRevision}'). Run 'skill-flow note get ${sourceId} --json' to read the latest note and retry with '--expected-revision ${currentRevision}'.`,
+    });
+  }
+
+  private mapDesktopWorkspaceError(error: unknown): Result<never> {
+    if (error instanceof DesktopWorkspaceStoreError) {
+      return fail({
+        code: error.code,
+        message: error.message,
+      });
+    }
+    return fail({
+      code: "DESKTOP_WORKSPACE_ERROR",
+      message: error instanceof Error ? error.message : String(error),
+    });
   }
 
   async getAgentEffectiveView(input: {

@@ -36,6 +36,7 @@ import { registerImportCommand } from "./commands/import.js";
 import { registerProjectCommand } from "./commands/project.js";
 import { registerUsageCommand } from "./commands/usage.js";
 import { registerUpdateCommands } from "./commands/updates.js";
+import { registerNoteCommand } from "./commands/note.js";
 
 export const cliProgram = new Command();
 const program = cliProgram;
@@ -59,6 +60,7 @@ registerImportCommand(program, getApp);
 registerProjectCommand(program, getApp);
 registerUsageCommand(program, getApp);
 registerUpdateCommands(program, getApp);
+registerNoteCommand(program, getApp);
 
 const securityProgram = program
   .command("security")

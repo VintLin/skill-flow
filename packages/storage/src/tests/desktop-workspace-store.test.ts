@@ -3,7 +3,9 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import {
+  DesktopWorkspaceNoteConflictError,
   DesktopWorkspaceStore,
+  PRIVATE_NOTE_ABSENT_REVISION,
   type DesktopWorkspaceFile,
   type DesktopWorkspaceLegacyCandidate,
 } from "../desktop-workspace-store.js";
@@ -217,5 +219,74 @@ describe("DesktopWorkspaceStore", () => {
       collapsedMatrixGroupIds: ["source:alpha"],
       isHomeBulkSelectionMode: true,
     });
+  });
+
+  test("readReadonly and readNoteReadonly never create stateRoot or lock files", async () => {
+    const freshRoot = path.join(stateRoot, "uninitialized-child");
+    const store = new DesktopWorkspaceStore(freshRoot);
+
+    expect(await store.readReadonly()).toBeUndefined();
+    const note = await store.readNoteReadonly("source:alpha");
+    expect(note).toEqual({
+      exists: false,
+      text: null,
+      updatedAt: null,
+      revision: PRIVATE_NOTE_ABSENT_REVISION,
+    });
+    await expect(fs.stat(freshRoot)).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  test("compareAndSetNote enforces expectedRevision, idempotency, and clear semantics", async () => {
+    const store = new DesktopWorkspaceStore(stateRoot);
+
+    // Clear when absent is a zero-write no-op
+    const emptyClear = await store.compareAndSetNote("source:alpha", null, {
+      expectedRevision: PRIVATE_NOTE_ABSENT_REVISION,
+    });
+    expect(emptyClear.action).toBe("unchanged");
+    expect(emptyClear.changed).toBe(false);
+    await expect(fs.stat(store.filePath)).rejects.toMatchObject({ code: "ENOENT" });
+
+    // Create with expectedRevision = absent
+    const created = await store.compareAndSetNote("source:alpha", "  Line 1\r\nLine 2  ", {
+      expectedRevision: PRIVATE_NOTE_ABSENT_REVISION,
+      updatedAt: "2026-12-16T10:00:00.000Z",
+    });
+    expect(created.action).toBe("create");
+    expect(created.changed).toBe(true);
+    expect(created.next.exists).toBe(true);
+    expect(created.next.text).toBe("Line 1\nLine 2");
+    expect(created.next.updatedAt).toBe("2026-12-16T10:00:00.000Z");
+
+    // Repeated identical set is idempotent and preserves updatedAt
+    const repeated = await store.compareAndSetNote("source:alpha", "Line 1\nLine 2", {
+      expectedRevision: created.next.revision,
+      updatedAt: "2026-12-16T11:00:00.000Z",
+    });
+    expect(repeated.action).toBe("unchanged");
+    expect(repeated.changed).toBe(false);
+    expect(repeated.next.updatedAt).toBe("2026-12-16T10:00:00.000Z");
+    expect(repeated.next.revision).toBe(created.next.revision);
+
+    // Simulate concurrent edit (e.g., GUI update)
+    await store.updateNote("source:alpha", "GUI edited", "2026-12-16T12:00:00.000Z");
+
+    // Stale expectedRevision is rejected with NOTE_CONFLICT without overwriting GUI edit
+    await expect(
+      store.compareAndSetNote("source:alpha", "CLI overwrite attempt", {
+        expectedRevision: created.next.revision,
+      }),
+    ).rejects.toBeInstanceOf(DesktopWorkspaceNoteConflictError);
+    expect((await store.readNoteReadonly("source:alpha")).text).toBe("GUI edited");
+
+    // Re-read latest revision and clear
+    const latest = await store.readNoteReadonly("source:alpha");
+    const cleared = await store.compareAndSetNote("source:alpha", null, {
+      expectedRevision: latest.revision,
+    });
+    expect(cleared.action).toBe("clear");
+    expect(cleared.changed).toBe(true);
+    expect(cleared.next.exists).toBe(false);
+    expect(cleared.next.revision).toBe(PRIVATE_NOTE_ABSENT_REVISION);
   });
 });

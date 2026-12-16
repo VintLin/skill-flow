@@ -34,11 +34,14 @@ export function requireConfirmation(params: {
   return false;
 }
 
+export async function readTextInput(fileOrDash: string): Promise<string> {
+  return fileOrDash === "-"
+    ? await readStdinText()
+    : await fs.readFile(fileOrDash, "utf8");
+}
+
 export async function readJsonInput(fileOrDash: string): Promise<unknown> {
-  const raw =
-    fileOrDash === "-"
-      ? await readStdinText()
-      : await fs.readFile(fileOrDash, "utf8");
+  const raw = await readTextInput(fileOrDash);
   return JSON.parse(raw) as unknown;
 }
 

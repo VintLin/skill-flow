@@ -85,6 +85,59 @@ final class DesktopWorkspaceMemoryStoreTests: XCTestCase {
         try? FileManager.default.removeItem(at: root)
     }
 
+    func testStateRootStoreReadsCliCreatedDesktopJsonPrivateNotes() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent(uniqueName("desktop-cli-notes-root"), isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        // Exact desktop.json shape created by Node DesktopWorkspaceStore (CLI `skill-flow note set`)
+        let cliDesktopJson = """
+        {
+          "schemaVersion": 2,
+          "migrationGeneration": "mg_cli-parity-test",
+          "agentDisplayVisibility": {},
+          "groupTags": {
+            "schemaVersion": 3,
+            "tagsByGroupKey": {},
+            "orderedTagKeys": [],
+            "orderingMode": "defaultCount"
+          },
+          "privateNotesByKey": {
+            "source:upstream-skill": {
+              "text": "Upstream direct subscription\\nUpdate via CLI only",
+              "updatedAt": "2026-12-16T14:30:00.000Z"
+            }
+          },
+          "viewPreferences": {
+            "homeLayout": "cards",
+            "collapsedMatrixGroupIds": [],
+            "isHomeBulkSelectionMode": false
+          }
+        }
+        """
+        try cliDesktopJson.data(using: .utf8)!.write(
+            to: root.appendingPathComponent("desktop.json"),
+            options: .atomic
+        )
+
+        let suite = UserDefaults(suiteName: uniqueName("desktop-cli-notes-suite"))!
+        let store = DesktopWorkspaceMemoryStore(
+            stateRootURL: root,
+            suiteUserDefaults: suite,
+            legacyDomainNames: []
+        )
+        store.ensureMigratedFromLegacyDomains()
+
+        let loaded = store.privateNote(for: "source:upstream-skill")
+        XCTAssertEqual(loaded?.text, "Upstream direct subscription\nUpdate via CLI only")
+        XCTAssertEqual(loaded?.updatedAt, "2026-12-16T14:30:00.000Z")
+
+        // Desktop edit overwrites cleanly and preserves valid schema for CLI reads
+        XCTAssertTrue(store.savePrivateNote("Edited in GUI", for: "source:upstream-skill"))
+        XCTAssertEqual(store.privateNote(for: "source:upstream-skill")?.text, "Edited in GUI")
+    }
+
     func testStateRootStorePersistsViewPreferencesAndKeepsUnknownTopLevelFields() throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent(uniqueName("desktop-view-preferences-root"), isDirectory: true)

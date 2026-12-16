@@ -45,6 +45,32 @@ export const CLI_COMMAND_MANIFEST: readonly CliCommandSpec[] = [
     options: ["--project <projectId>", "--target <id>", "--include-paths", "--fields <list>", "--limit <n>", "--json"],
   },
   {
+    command: "note get",
+    summary: "Read the local private note and revision token for a registered skills group",
+    effect: "pure-read",
+    supportsJson: true,
+    options: ["--json"],
+    notes: "Explicit opt-in read of desktop.json private notes. Ordinary list/inspect commands omit private notes by default.",
+  },
+  {
+    command: "note set",
+    summary: "Set (replace) the local private note for a registered skills group",
+    effect: "state-write",
+    supportsJson: true,
+    supportsDryRun: true,
+    options: ["--text <value>", "--text-file <file|->", "--expected-revision <revision>", "--dry-run", "--json"],
+    notes: "Idempotent full replacement (never appends). Pass --expected-revision from 'note get' to detect concurrent edits (NOTE_CONFLICT). Never modifies manifest, lock, preferences, or deployments.",
+  },
+  {
+    command: "note clear",
+    summary: "Clear the local private note for a registered skills group",
+    effect: "state-write",
+    supportsJson: true,
+    supportsDryRun: true,
+    options: ["--expected-revision <revision>", "--dry-run", "--json"],
+    notes: "Idempotent clear. Pass --expected-revision from 'note get' to detect concurrent edits (NOTE_CONFLICT). Never modifies manifest, lock, preferences, or deployments.",
+  },
+  {
     command: "find",
     summary: "Search skills across local and remote catalogs (non-TTY requires --json)",
     effect: "cache-read",
@@ -461,13 +487,21 @@ skill-flow project status <projectId> --json
 skill-flow project sync <projectId> --dry-run --json
 \`\`\`
 
-### 6. Destructive Cleanup
+### 6. Local Private Notes (Opt-In, Local-Only)
+\`\`\`bash
+skill-flow note get <sourceId> --json
+skill-flow note set <sourceId> --text "Upstream only" --expected-revision <rev> --dry-run --json
+skill-flow note set <sourceId> --text-file - --expected-revision <rev> --json
+skill-flow note clear <sourceId> --expected-revision <rev> --json
+\`\`\`
+
+### 7. Destructive Cleanup
 \`\`\`bash
 skill-flow uninstall <sourceId> --dry-run --json
 skill-flow uninstall <sourceId> --yes --json
 \`\`\`
 
-### 7. Self-Discovery
+### 8. Self-Discovery
 \`\`\`bash
 skill-flow contract --json
 skill-flow contract --command apply --json

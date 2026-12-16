@@ -4,6 +4,19 @@ All notable changes to `skill-flow` will be documented in this file.
 
 ## Unreleased
 
+## v1.8.2 - 2026-12-16
+
+### Added
+
+- Added explicit CLI commands for local source private notes: `skill-flow note get <sourceId>`, `skill-flow note set <sourceId> (--text <value> | --text-file <file|->)`, and `skill-flow note clear <sourceId>`, with `--json`, `--dry-run`, and `--expected-revision <revision>` optimistic concurrency protection (`NOTE_CONFLICT`).
+- Declared `note get`, `note set`, and `note clear` in `CLI_COMMAND_MANIFEST` (`skill-flow contract --json`) and the agent handbook (`skill-flow skill`), and documented the contract in `docs/contracts/README.md`, `README.md`, and `README.zh.md`.
+- Added lock-free zero-write `readReadonly()` / `readNoteReadonly()` and atomic `compareAndSetNote()` to `DesktopWorkspaceStore`, preserving strict isolation from core authority files (`manifest.json`, `lock.json`, `preferences.json`) and target deployments.
+- Added unit, CLI contract, and Swift/CLI cross-platform parity tests for source private notes.
+
+### Changed
+
+- Updated macOS desktop `MainViewModel` workspace refreshes (`refreshList` and `refreshFromExternalStateChangeIfNeeded`) to reload local private notes from `desktop.json`.
+
 ## v1.8.1 - 2026-12-15
 
 ### Added

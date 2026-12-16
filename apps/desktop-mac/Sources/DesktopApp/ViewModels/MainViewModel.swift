@@ -1762,6 +1762,7 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
             let sourceToReinspect = selectedSourceId
             groupConfiguration.reconcileSavedEntries(for: previousScope)
             let response = try await sourceManagement.refreshList()
+            reloadPrivateNotes()
             detectedTargets = sourceManagement.detectedTargetIds()
             if currentProjectScope() != previousScope, let sourceToReinspect {
                 await selectSource(sourceToReinspect)
@@ -1850,6 +1851,7 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
             }()
             groupConfiguration.reconcileSavedEntries(for: previousScope)
             let response = try await sourceManagement.refreshList()
+            reloadPrivateNotes()
             detectedTargets = sourceManagement.detectedTargetIds()
             stateManager.setLatestWarnings(response.warnings)
             stateManager.setHealthStatus(response.warnings.isEmpty ? .healthy : .warnings)

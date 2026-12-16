@@ -104,6 +104,12 @@ skill-flow update --all
 
 # 诊断漂移和坏掉的部署
 skill-flow doctor
+
+# 按 source ID 显式读取、预览、设置或清除本机私有备注（与桌面端 desktop.json 共用）
+skill-flow note get garrytan-gstack --json
+skill-flow note set garrytan-gstack --text "上游直订，仅通过 CLI 更新" --expected-revision absent --dry-run --json
+skill-flow note set garrytan-gstack --text "上游直订，仅通过 CLI 更新" --expected-revision absent --json
+skill-flow note clear garrytan-gstack --expected-revision <rev> --json
 ```
 
 ### 首次使用模型

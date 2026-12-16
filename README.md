@@ -110,6 +110,12 @@ skill-flow update --all
 
 # Diagnose drift or broken projections
 skill-flow doctor
+
+# Read, preview, set, or clear local private notes by source ID (shared with desktop.json)
+skill-flow note get garrytan-gstack --json
+skill-flow note set garrytan-gstack --text "Upstream direct subscription" --expected-revision absent --dry-run --json
+skill-flow note set garrytan-gstack --text "Upstream direct subscription" --expected-revision absent --json
+skill-flow note clear garrytan-gstack --expected-revision <rev> --json
 ```
 
 ### First-use model

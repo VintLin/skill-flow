@@ -56,7 +56,15 @@ When adding, removing, or renaming a bridge command:
 | `manifest.json` | User intent: sources, selected skills, enabled targets, display state. |
 | `lock.json` | Resolved state: inventory snapshots, projections, source metadata. |
 | `preferences.json` | Local preferences, target overrides, desktop-facing settings. |
+| `desktop.json` | Local workspace organization: Agent visibility, Group Tags, view preferences, external candidate dispositions, and private notes (`privateNotesByKey`). |
 | `recovery/active.json` | Internal compensation journal for one interrupted managed Update or final Import; not authority and never resumed as queued work. |
+
+### Source Private Notes CLI Contract
+
+- Commands: `skill-flow note get <sourceId>`, `skill-flow note set <sourceId> (--text <value> | --text-file <file|->)`, `skill-flow note clear <sourceId>` (all support `--json`; `set` and `clear` support `--dry-run` and `--expected-revision <revision>`).
+- Machine-readable metadata: `skill-flow contract --command note --json` (source of truth: `apps/cli/src/command-manifest.ts`).
+- Storage & privacy boundary: Private notes are stored locally in `desktop.json` under `privateNotesByKey["source:<sourceId>"]` (4,000 Unicode code point limit, trimmed, shared with macOS Desktop via `.desktop-workspace.lock`). Ordinary listing commands (`list`, `inspect`, `doctor`) omit private notes by default, and `note` operations never mutate `manifest.json`, `lock.json`, `preferences.json`, or target deployments.
+- Concurrency protection: `note get` returns a deterministic `revision` (`absent` or `sha256:<hex>`). Passing `--expected-revision <revision>` performs an atomic check-and-set under `.desktop-workspace.lock` and rejects concurrent edits with `NOTE_CONFLICT`.
 
 State compatibility is implemented in `packages/storage` and domain types live in `packages/domain`.
 

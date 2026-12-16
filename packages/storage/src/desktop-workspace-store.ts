@@ -7,6 +7,83 @@ import { withFileLock, writeJsonFile } from "@skill-flow/integration/utils/fs";
 const DESKTOP_WORKSPACE_SCHEMA_VERSION = 2 as const;
 const GROUP_TAG_SCHEMA_VERSION = 3 as const;
 
+export const PRIVATE_NOTE_MAX_CODE_POINTS = 4_000;
+export const PRIVATE_NOTE_ABSENT_REVISION = "absent" as const;
+
+export type PrivateNoteSnapshot =
+  | {
+      exists: true;
+      text: string;
+      updatedAt: string;
+      revision: string;
+    }
+  | {
+      exists: false;
+      text: null;
+      updatedAt: null;
+      revision: typeof PRIVATE_NOTE_ABSENT_REVISION;
+    };
+
+export type CompareAndSetNoteAction = "create" | "update" | "clear" | "unchanged";
+
+export type CompareAndSetNoteResult = {
+  action: CompareAndSetNoteAction;
+  changed: boolean;
+  previous: PrivateNoteSnapshot;
+  next: PrivateNoteSnapshot;
+};
+
+export function buildSourcePrivateNoteKey(sourceId: string): string {
+  const normalized = sourceId.trim();
+  if (!normalized) {
+    throw new Error("Source id cannot be empty.");
+  }
+  return `source:${normalized}`;
+}
+
+export function buildSkillPrivateNoteKey(sourceId: string, leafId: string): string {
+  const normalizedSourceId = sourceId.trim();
+  const normalizedLeafId = leafId.trim();
+  if (!normalizedSourceId || !normalizedLeafId) {
+    throw new Error("Source id and skill leaf id cannot be empty.");
+  }
+  return `skill:${normalizedSourceId}\u0000${normalizedLeafId}`;
+}
+
+export function normalizePrivateNoteText(text: string): string {
+  return text.replace(/\r\n/g, "\n").trim();
+}
+
+export function countPrivateNoteCodePoints(text: string): number {
+  return [...text].length;
+}
+
+export function computePrivateNoteRevision(note?: PrivateNote): string {
+  if (!note) return PRIVATE_NOTE_ABSENT_REVISION;
+  const digest = crypto
+    .createHash("sha256")
+    .update(`v1\u0000present\u0000${note.updatedAt}\u0000${note.text}`)
+    .digest("hex");
+  return `sha256:${digest}`;
+}
+
+export function toPrivateNoteSnapshot(note?: PrivateNote): PrivateNoteSnapshot {
+  if (!note) {
+    return {
+      exists: false,
+      text: null,
+      updatedAt: null,
+      revision: PRIVATE_NOTE_ABSENT_REVISION,
+    };
+  }
+  return {
+    exists: true,
+    text: note.text,
+    updatedAt: note.updatedAt,
+    revision: computePrivateNoteRevision(note),
+  };
+}
+
 export type DesktopTagPreference = {
   title: string;
   accentRawValue: string;
@@ -81,6 +158,25 @@ export class DesktopWorkspaceStoreError extends Error {
   }
 }
 
+export class DesktopWorkspaceNoteConflictError extends Error {
+  readonly code = "NOTE_CONFLICT" as const;
+
+  constructor(
+    readonly key: string,
+    readonly expectedRevision: string,
+    readonly current: PrivateNoteSnapshot,
+  ) {
+    super(
+      `Private note '${key}' was modified concurrently (expected revision '${expectedRevision}', current revision '${current.revision}').`,
+    );
+    this.name = "DesktopWorkspaceNoteConflictError";
+  }
+
+  get currentRevision(): string {
+    return this.current.revision;
+  }
+}
+
 export class DesktopWorkspaceStore {
   constructor(private readonly stateRoot = getStateRoot()) {}
 
@@ -98,6 +194,23 @@ export class DesktopWorkspaceStore {
 
   async read(): Promise<DesktopWorkspaceFile | undefined> {
     return this.withLock(async () => this.readExisting());
+  }
+
+  /**
+   * Lock-free, zero-write read for pure-read queries and dry-run previews.
+   * Safe because desktop.json is always replaced atomically via rename.
+   */
+  async readReadonly(): Promise<DesktopWorkspaceFile | undefined> {
+    return this.readExisting({ persistMigration: false, backupInvalid: false });
+  }
+
+  async readNoteReadonly(key: string): Promise<PrivateNoteSnapshot> {
+    const normalizedKey = key.trim();
+    if (!normalizedKey) {
+      throw new Error("Private note key cannot be empty.");
+    }
+    const file = await this.readReadonly();
+    return toPrivateNoteSnapshot(file?.privateNotesByKey[normalizedKey]);
   }
 
   async write(file: DesktopWorkspaceFile): Promise<void> {
@@ -127,8 +240,8 @@ export class DesktopWorkspaceStore {
   async updateNote(key: string, text: string, updatedAt = new Date().toISOString()): Promise<DesktopWorkspaceFile> {
     const normalizedKey = key.trim();
     if (!normalizedKey) throw new Error("Private note key cannot be empty.");
-    const normalizedText = text.trim();
-    if ([...normalizedText].length > 4_000) {
+    const normalizedText = normalizePrivateNoteText(text);
+    if (countPrivateNoteCodePoints(normalizedText) > PRIVATE_NOTE_MAX_CODE_POINTS) {
       throw new Error("Private notes are limited to 4,000 characters.");
     }
     return this.update((current) => {
@@ -139,6 +252,81 @@ export class DesktopWorkspaceStore {
         privateNotesByKey[normalizedKey] = { text: normalizedText, updatedAt };
       }
       return { ...current, privateNotesByKey };
+    });
+  }
+
+  async compareAndSetNote(
+    key: string,
+    nextText: string | null,
+    options?: { expectedRevision?: string; updatedAt?: string },
+  ): Promise<CompareAndSetNoteResult> {
+    const normalizedKey = key.trim();
+    if (!normalizedKey) throw new Error("Private note key cannot be empty.");
+    const normalizedText = nextText === null ? "" : normalizePrivateNoteText(nextText);
+    if (countPrivateNoteCodePoints(normalizedText) > PRIVATE_NOTE_MAX_CODE_POINTS) {
+      throw new Error("Private notes are limited to 4,000 characters.");
+    }
+
+    return this.withLock(async () => {
+      const existingFile = await this.readExisting();
+      const previous = toPrivateNoteSnapshot(existingFile?.privateNotesByKey[normalizedKey]);
+
+      if (options?.expectedRevision !== undefined && previous.revision !== options.expectedRevision) {
+        throw new DesktopWorkspaceNoteConflictError(normalizedKey, options.expectedRevision, previous);
+      }
+
+      if (normalizedText.length === 0) {
+        if (!previous.exists) {
+          return {
+            action: "unchanged",
+            changed: false,
+            previous,
+            next: previous,
+          };
+        }
+        const current = existingFile ?? createEmptyDesktopWorkspaceFile();
+        const privateNotesByKey = { ...current.privateNotesByKey };
+        delete privateNotesByKey[normalizedKey];
+        const nextFile: DesktopWorkspaceFile = { ...current, privateNotesByKey };
+        validateDesktopWorkspaceFile(nextFile, this.filePath);
+        await writeJsonFile(this.filePath, nextFile);
+        return {
+          action: "clear",
+          changed: true,
+          previous,
+          next: toPrivateNoteSnapshot(undefined),
+        };
+      }
+
+      if (previous.exists && previous.text === normalizedText) {
+        return {
+          action: "unchanged",
+          changed: false,
+          previous,
+          next: previous,
+        };
+      }
+
+      const current = existingFile ?? createEmptyDesktopWorkspaceFile();
+      const nextNote: PrivateNote = {
+        text: normalizedText,
+        updatedAt: options?.updatedAt ?? new Date().toISOString(),
+      };
+      const nextFile: DesktopWorkspaceFile = {
+        ...current,
+        privateNotesByKey: {
+          ...current.privateNotesByKey,
+          [normalizedKey]: nextNote,
+        },
+      };
+      validateDesktopWorkspaceFile(nextFile, this.filePath);
+      await writeJsonFile(this.filePath, nextFile);
+      return {
+        action: previous.exists ? "update" : "create",
+        changed: true,
+        previous,
+        next: toPrivateNoteSnapshot(nextNote),
+      };
     });
   }
 
@@ -209,7 +397,11 @@ export class DesktopWorkspaceStore {
     });
   }
 
-  private async readExisting(): Promise<DesktopWorkspaceFile | undefined> {
+  private async readExisting(
+    options: { persistMigration?: boolean; backupInvalid?: boolean } = {},
+  ): Promise<DesktopWorkspaceFile | undefined> {
+    const persistMigration = options.persistMigration ?? true;
+    const backupInvalid = options.backupInvalid ?? true;
     let raw: string;
     try {
       raw = await fs.readFile(this.filePath, "utf8");
@@ -222,7 +414,9 @@ export class DesktopWorkspaceStore {
     try {
       parsed = JSON.parse(raw.replace(/^\uFEFF/, ""));
     } catch (error) {
-      await this.backupInvalidFile();
+      if (backupInvalid) {
+        await this.backupInvalidFile();
+      }
       throw new DesktopWorkspaceStoreError(
         "DESKTOP_WORKSPACE_INVALID",
         `Desktop workspace file is not valid JSON: ${error instanceof Error ? error.message : String(error)}`,
@@ -234,12 +428,16 @@ export class DesktopWorkspaceStore {
       if (isRecord(parsed) && parsed.schemaVersion === 1) {
         const migrated = migrateDesktopWorkspaceFile(parsed);
         validateDesktopWorkspaceFile(migrated, this.filePath);
-        await writeJsonFile(this.filePath, migrated);
+        if (persistMigration) {
+          await writeJsonFile(this.filePath, migrated);
+        }
         return migrated;
       }
       validateDesktopWorkspaceFile(parsed, this.filePath);
     } catch (error) {
-      await this.backupInvalidFile();
+      if (backupInvalid) {
+        await this.backupInvalidFile();
+      }
       throw error;
     }
     return parsed;
