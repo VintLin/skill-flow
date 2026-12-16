@@ -37,5 +37,14 @@ jobs:
       - name: Verify published version
         run: |
           VERSION="$(node -p "require('./apps/cli/package.json').version")"
-          npm view "skill-flow@${VERSION}" version
-          npm view "skill-flow@${VERSION}" dist.tarball
+          for attempt in $(seq 1 20); do
+            if npm view "skill-flow@${VERSION}" version >/dev/null 2>&1; then
+              npm view "skill-flow@${VERSION}" version
+              npm view "skill-flow@${VERSION}" dist.tarball
+              exit 0
+            fi
+            echo "Waiting for npm registry propagation (attempt ${attempt}/20)..."
+            sleep 15
+          done
+          echo "Timed out waiting for skill-flow@${VERSION} to appear on npm."
+          exit 1
