@@ -1,0 +1,41 @@
+name: Publish CLI to npm
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: "npm"
+
+      - name: Ensure npm supports Trusted Publishing (OIDC)
+        run: npm --version
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build workspaces and CLI package
+        run: npm run build
+
+      - name: Publish skill-flow to npm via OIDC Trusted Publishing
+        run: npm run -w skill-flow publish:release -- --access public --provenance
+
+      - name: Verify published version
+        run: |
+          VERSION="$(node -p "require('./apps/cli/package.json').version")"
+          npm view "skill-flow@${VERSION}" version
+          npm view "skill-flow@${VERSION}" dist.tarball
