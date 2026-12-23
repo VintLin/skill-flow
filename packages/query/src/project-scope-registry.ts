@@ -288,7 +288,7 @@ export class ProjectScopeRegistry {
     }
 
     const now = input.now ?? new Date().toISOString();
-    const resolvedTitle = input.title?.trim() || path.basename(resolvedPath) || resolvedPath;
+    const customTitle = input.title?.trim();
     const requestedId = input.projectId?.trim();
     const existingById = requestedId
       ? preferences.recentProjects.find((project) => project.projectId === requestedId)
@@ -299,8 +299,8 @@ export class ProjectScopeRegistry {
     const target = existingById ?? existingByPath;
     const nextProject: RecentProject = {
       projectId: target?.projectId ?? resolvedPath,
-      title: resolvedTitle,
-      customTitle: resolvedTitle,
+      title: customTitle || path.basename(resolvedPath) || resolvedPath,
+      ...(customTitle ? { customTitle } : {}),
       lastActivityAt: target?.lastActivityAt ?? now,
       projectPath: resolvedPath,
       ...(target?.tools ? { tools: target.tools } : {}),
