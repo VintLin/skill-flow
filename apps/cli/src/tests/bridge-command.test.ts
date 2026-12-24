@@ -5,6 +5,8 @@ import { ok } from "@skill-flow/integration/utils/result";
 import { executeBridgeRequest, getBridgeCommandHandlerNames } from "../bridge-command.js";
 import { BRIDGE_COMMAND_NAMES, PROTOCOL_VERSION } from "@skill-flow/shared-types/protocol";
 import { createRepo, skillDoc, useSkillFlowSandbox, writeRepoFiles } from "./test-helpers.js";
+import fs from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 
 describe.sequential("bridge command dispatcher", () => {
@@ -268,6 +270,47 @@ describe.sequential("bridge command dispatcher", () => {
     });
     expect(unconfirmed.ok).toBe(false);
     expect(unconfirmed.errors[0]?.code).toBe("BRIDGE_REQUEST_INVALID");
+  });
+
+  test("manual project title survives workspace refresh and restart after rediscovery", async () => {
+    const home = await fs.realpath(sandbox.sandboxRoot);
+    vi.spyOn(os, "homedir").mockReturnValue(home);
+    const projectPath = path.join(home, "forest");
+    const sessions = path.join(home, ".claude", "projects");
+    await fs.mkdir(projectPath);
+    await fs.mkdir(sessions, { recursive: true });
+    await fs.writeFile(path.join(sessions, "session.jsonl"), JSON.stringify({
+      type: "user", cwd: projectPath, timestamp: new Date().toISOString(),
+    }) + "\n");
+
+    const app = new SkillFlowApp();
+    const bootstrap = (runtime: SkillFlowApp) => executeBridgeRequest(runtime, {
+      protocolVersion: PROTOCOL_VERSION, command: "bootstrap",
+    });
+    const discovered = await bootstrap(app);
+    expect(discovered.data).toMatchObject({ recentProjects: [{ projectPath, title: "forest" }] });
+    expect(discovered.data).not.toHaveProperty("recentProjects.0.isManual");
+    expect(discovered.data).not.toHaveProperty("recentProjects.0.customTitle");
+
+    const saved = await executeBridgeRequest(app, {
+      protocolVersion: PROTOCOL_VERSION, command: "upsert-project",
+      payload: { projectPath, title: "Moonlit Woods" },
+    });
+    const manual = { projectPath, title: "Moonlit Woods", customTitle: "Moonlit Woods", isManual: true };
+    expect(saved.data).toMatchObject({ project: manual, workspace: { recentProjects: [manual] } });
+    for (const runtime of [app, app, new SkillFlowApp()]) {
+      expect((await bootstrap(runtime)).data).toMatchObject({ recentProjects: [manual] });
+    }
+
+    // The desktop omits title when the user clears the custom label.
+    const reset = await executeBridgeRequest(app, {
+      protocolVersion: PROTOCOL_VERSION, command: "upsert-project",
+      payload: { projectId: projectPath, projectPath },
+    });
+    expect(reset.ok).toBe(true);
+    const restored = await bootstrap(new SkillFlowApp());
+    expect(restored.data).toMatchObject({ recentProjects: [{ projectPath, title: "forest", isManual: true }] });
+    expect(restored.data).not.toHaveProperty("recentProjects.0.customTitle");
   });
 
   test("returns pinned source ids in bootstrap payload", async () => {

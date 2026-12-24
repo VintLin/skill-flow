@@ -550,6 +550,9 @@ function normalizeRecentProjects(value: PreferencesFile["recentProjects"]): Rece
       ...(project.tools ? { tools: uniqueNonEmptyStrings(project.tools) } : {}),
       ...(project.pathStatus ? { pathStatus: project.pathStatus } : {}),
       ...(project.lastSeenAt ? { lastSeenAt: project.lastSeenAt } : {}),
+      ...(project.isManual === true ? { isManual: true } : {}),
+      ...(typeof project.customTitle === "string" && project.customTitle.trim()
+        ? { customTitle: project.customTitle.trim() } : {}),
     }];
   });
 }
