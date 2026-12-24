@@ -4,6 +4,14 @@ All notable changes to `skill-flow` will be documented in this file.
 
 ## Unreleased
 
+## v1.8.3 - 2026-12-24
+
+### Fixed
+
+- Fixed manually renamed projects reverting to their directory name across workspace refreshes and restarts by preserving `isManual` and `customTitle` in `normalizeRecentProjects` ([#25](https://github.com/VintLin/skill-flow/pull/25)).
+- Fixed clearing a project's custom display name so the folder basename fallback is no longer persisted into `customTitle` across both `ProjectScopeRegistry.upsertProject` and the macOS desktop project editor (`ProjectEditorDraft.validated()` and folder picker).
+- Fixed v1-to-v2 state migration (`StateMigrationService`) dropping `isManual` and `customTitle` when normalizing `recentProjects`.
+
 ## v1.8.2 - 2026-12-16
 
 ### Added
