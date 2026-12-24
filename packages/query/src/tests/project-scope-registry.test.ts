@@ -1,3 +1,6 @@
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 import { describe, expect, test, vi } from "vitest";
 import type { DraftBinding, PreferencesFile } from "@skill-flow/domain/types";
 import {
@@ -339,5 +342,86 @@ describe("ProjectScopeRegistry", () => {
     );
 
     expect(result.projects).toEqual([]);
+  });
+
+  test("omits customTitle for blank or cleared titles while keeping manual registration", async () => {
+    const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), "sf-registry-"));
+    try {
+      const projectPath = await fs.realpath(tmpRoot);
+      const registry = new ProjectScopeRegistry({
+        probeProjectPath: async () => "usable",
+      });
+
+      const created = await registry.upsertProject(makePreferences(), {
+        projectPath,
+        title: "   ",
+        now: "2026-02-01T00:00:00.000Z",
+      });
+      expect(created.project).toMatchObject({
+        projectPath,
+        title: path.basename(projectPath),
+        isManual: true,
+      });
+      expect(created.project).not.toHaveProperty("customTitle");
+
+      const renamed = await registry.upsertProject(created.preferences, {
+        projectId: created.project.projectId,
+        projectPath,
+        title: "  Moonlit Woods  ",
+        now: "2026-02-01T00:01:00.000Z",
+      });
+      expect(renamed.project).toMatchObject({
+        title: "Moonlit Woods",
+        customTitle: "Moonlit Woods",
+        isManual: true,
+      });
+
+      const cleared = await registry.upsertProject(renamed.preferences, {
+        projectId: renamed.project.projectId,
+        projectPath,
+        now: "2026-02-01T00:02:00.000Z",
+      });
+      expect(cleared.project).toMatchObject({
+        title: path.basename(projectPath),
+        isManual: true,
+      });
+      expect(cleared.project).not.toHaveProperty("customTitle");
+    } finally {
+      await fs.rm(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  test("keeps an unobserved manual project usable and preserves its custom title", async () => {
+    const registry = new ProjectScopeRegistry({
+      probeProjectPath: async () => "usable",
+    });
+    const preferences = makePreferences({
+      recentProjects: [{
+        projectId: "repo-manual",
+        title: "Custom Name",
+        customTitle: "Custom Name",
+        isManual: true,
+        lastActivityAt: "2026-01-01T00:00:00.000Z",
+        projectPath: "/workspace/repo-manual",
+        pathStatus: "usable",
+      }],
+    });
+
+    const result = await registry.reconcile(
+      preferences,
+      discovery([]),
+      new Set(),
+      new Date("2026-02-01T00:00:00.000Z"),
+    );
+
+    expect(result.projects).toEqual([
+      expect.objectContaining({
+        projectId: "repo-manual",
+        title: "Custom Name",
+        customTitle: "Custom Name",
+        isManual: true,
+        pathStatus: "usable",
+      }),
+    ]);
   });
 });

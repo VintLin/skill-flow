@@ -508,6 +508,12 @@ function readRecentProjects(input: unknown): Array<Record<string, unknown>> {
     if (typeof project.lastSeenAt === "string") {
       record.lastSeenAt = project.lastSeenAt;
     }
+    if (project.isManual === true) {
+      record.isManual = true;
+    }
+    if (typeof project.customTitle === "string" && project.customTitle.trim()) {
+      record.customTitle = project.customTitle.trim();
+    }
     return [record];
   });
 }

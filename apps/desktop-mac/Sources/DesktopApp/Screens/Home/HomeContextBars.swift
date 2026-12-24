@@ -14,9 +14,52 @@ enum AgentCopyDialogMode: Equatable {
 }
 
 struct ProjectEditorDraft: Equatable {
+    enum ValidationError: Error, Equatable {
+        case pathRequired
+        case disallowedPath
+        case pathMissing
+
+        var localizationKey: String {
+            switch self {
+            case .pathRequired:
+                return "project_scope.editor.error.path_required"
+            case .disallowedPath:
+                return "project_scope.editor.error.disallowed_path"
+            case .pathMissing:
+                return "project_scope.editor.error.path_missing"
+            }
+        }
+    }
+
     let projectId: String?
     var title: String
     var projectPath: String
+
+    func validated(
+        homeDirectory: String = NSHomeDirectory(),
+        fileManager: FileManager = .default
+    ) -> Result<ProjectEditorDraft, ValidationError> {
+        let trimmed = projectPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            return .failure(.pathRequired)
+        }
+        let standardized = URL(fileURLWithPath: trimmed).standardizedFileURL.path
+        let home = URL(fileURLWithPath: homeDirectory).standardizedFileURL.path
+        if standardized == "/" || standardized == home {
+            return .failure(.disallowedPath)
+        }
+        var isDir: ObjCBool = false
+        guard fileManager.fileExists(atPath: standardized, isDirectory: &isDir), isDir.boolValue else {
+            return .failure(.pathMissing)
+        }
+        return .success(
+            ProjectEditorDraft(
+                projectId: projectId,
+                title: title.trimmingCharacters(in: .whitespacesAndNewlines),
+                projectPath: standardized
+            )
+        )
+    }
 }
 
 struct HomeAgentContextBar: View {
@@ -784,34 +827,18 @@ struct ProjectEditorDialog: View {
         }
         guard panel.runModal() == .OK, let url = panel.url else { return }
         draft.projectPath = url.path
-        if draft.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            draft.title = url.lastPathComponent
-        }
         validationMessage = nil
     }
 
     private func validateAndSave() {
-        let trimmed = draft.projectPath.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else {
-            validationMessage = t("project_scope.editor.error.path_required")
-            return
+        switch draft.validated() {
+        case .success(let validatedDraft):
+            draft = validatedDraft
+            validationMessage = nil
+            onSave()
+        case .failure(let error):
+            validationMessage = t(error.localizationKey)
         }
-        let standardized = URL(fileURLWithPath: trimmed).standardizedFileURL.path
-        let home = URL(fileURLWithPath: NSHomeDirectory()).standardizedFileURL.path
-        if standardized == "/" || standardized == home {
-            validationMessage = t("project_scope.editor.error.disallowed_path")
-            return
-        }
-        var isDir: ObjCBool = false
-        guard FileManager.default.fileExists(atPath: standardized, isDirectory: &isDir), isDir.boolValue else {
-            validationMessage = t("project_scope.editor.error.path_missing")
-            return
-        }
-        draft.projectPath = standardized
-        if draft.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            draft.title = URL(fileURLWithPath: standardized).lastPathComponent
-        }
-        onSave()
     }
 
     private func t(_ key: String, _ arguments: CVarArg...) -> String {

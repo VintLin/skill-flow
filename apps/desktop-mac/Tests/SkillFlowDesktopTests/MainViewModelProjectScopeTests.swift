@@ -30,6 +30,30 @@ final class MainViewModelProjectScopeTests: XCTestCase {
         XCTAssertTrue(model.groupCards[0].skills.first(where: { $0.id == "alpha-b" })?.isEnabled == true)
     }
 
+    func testProjectEditorDraftValidationPreservesClearedTitleInsteadOfBackfillingBasename() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("sf-project-editor-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let clearedDraft = ProjectEditorDraft(
+            projectId: tempDir.path,
+            title: "   ",
+            projectPath: "  \(tempDir.path)  "
+        )
+        let validatedCleared = try clearedDraft.validated().get()
+        XCTAssertEqual(validatedCleared.title, "")
+        XCTAssertEqual(validatedCleared.projectPath, tempDir.standardizedFileURL.path)
+
+        let renamedDraft = ProjectEditorDraft(
+            projectId: tempDir.path,
+            title: "  Moonlit Woods  ",
+            projectPath: tempDir.path
+        )
+        let validatedRenamed = try renamedDraft.validated().get()
+        XCTAssertEqual(validatedRenamed.title, "Moonlit Woods")
+    }
+
     func testRefreshingProjectScopesPublishesNewRecentProjectsImmediately() async {
         let query = ProjectScopeQueryStub()
         let model = MainViewModel(

@@ -843,6 +843,56 @@ describe("state migration service", () => {
     });
   });
 
+  test("preserves manual project flags and trimmed custom titles during v1 migration", async () => {
+    await seedV1BasicState();
+    const now = "2026-06-04T00:00:00.000Z";
+    const preferencesPath = path.join(stateRoot, "preferences.json");
+    const seededPreferences = await readJsonFile<Record<string, unknown>>(preferencesPath, {});
+    await writeJsonFile(preferencesPath, {
+      ...seededPreferences,
+      recentProjects: [
+        {
+          projectId: "project:/tmp/manual-renamed",
+          title: "Renamed",
+          customTitle: "  Renamed  ",
+          isManual: true,
+          lastActivityAt: now,
+          projectPath: "/tmp/manual-renamed",
+        },
+        {
+          projectId: "project:/tmp/manual-blank",
+          title: "manual-blank",
+          customTitle: "   ",
+          isManual: true,
+          lastActivityAt: now,
+          projectPath: "/tmp/manual-blank",
+        },
+      ],
+    });
+
+    const service = new StateMigrationService({ stateRoot });
+    await service.migrate({ to: 2, backup: false });
+
+    const migratedPreferences = await readJsonFile<{
+      recentProjects: Array<Record<string, unknown>>;
+    }>(preferencesPath, { recentProjects: [] });
+
+    expect(migratedPreferences.recentProjects).toEqual([
+      expect.objectContaining({
+        projectId: "project:/tmp/manual-renamed",
+        title: "Renamed",
+        customTitle: "Renamed",
+        isManual: true,
+      }),
+      expect.objectContaining({
+        projectId: "project:/tmp/manual-blank",
+        title: "manual-blank",
+        isManual: true,
+      }),
+    ]);
+    expect(migratedPreferences.recentProjects[1]).not.toHaveProperty("customTitle");
+  });
+
   async function seedV1BasicState() {
     const now = "2026-06-04T00:00:00.000Z";
     await writeJsonFile(path.join(stateRoot, "manifest.json"), {
