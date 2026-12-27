@@ -11,7 +11,7 @@ export function registerApplyCommand(program: Command, getApp: () => SkillFlowAp
     .command("apply")
     .description("Apply fine-grained skill and target bindings for a skills group")
     .argument("<sourceId>", "Skills group id")
-    .option("--draft <fileOrDash>", "JSON file (or '-' for stdin) with { selectedLeafIds, enabledTargets }")
+    .option("--draft <fileOrDash>", "JSON file (or '-' for stdin) with selectedLeafIds, enabledTargets, optional enabledTargetsByLeafId")
     .option("--skill <leafId>", "Select a specific skill leaf id (repeatable)", collectOption, [])
     .option("--all-skills", "Select all skills in the group")
     .option("--target <id>", "Enable a deployment target (repeatable)", collectOption, [])
@@ -113,7 +113,9 @@ export function registerApplyCommand(program: Command, getApp: () => SkillFlowAp
           ? inspected.data.leafs.map((leaf) => leaf.id)
           : options.skill && options.skill.length > 0
             ? options.skill
-            : inspected.data.binding.selectedLeafIds;
+            : inspected.data.summary.source.selectionMode === "all"
+              ? inspected.data.leafs.map(leaf => leaf.id)
+              : inspected.data.binding.selectedLeafIds;
 
         const enabledTargets = options.clearTargets
           ? []
@@ -124,6 +126,8 @@ export function registerApplyCommand(program: Command, getApp: () => SkillFlowAp
         draft = {
           selectedLeafIds,
           enabledTargets,
+          ...(!hasTargetArg && inspected.data.binding.enabledTargetsByLeafId
+            ? { enabledTargetsByLeafId: inspected.data.binding.enabledTargetsByLeafId } : {}),
         };
       }
 

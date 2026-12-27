@@ -1,3 +1,4 @@
+import { resolveDesiredLeafIdsForTarget } from "./effective-binding-resolver.js";
 import fs from "node:fs/promises";
 import path from "node:path";
 import type {
@@ -63,7 +64,7 @@ export class DeploymentPlanner {
 
     const targetPlans = await Promise.all(this.adapters.map(async (adapter) => {
       const detection = await this.detectOnce(adapter);
-      const desiredLeafIds = this.resolveDesiredLeafIds(adapter.target, binding, sourceLock.leafIds);
+      const desiredLeafIds = resolveDesiredLeafIdsForTarget(adapter.target, binding, sourceLock.leafIds);
       return this.planTarget(
         sourceId,
         adapter,
@@ -104,22 +105,6 @@ export class DeploymentPlanner {
     return detection;
   }
 
-  private resolveDesiredLeafIds(
-    target: ChannelAdapter["target"],
-    binding: ManifestFile["bindings"][string] | undefined,
-    sourceLeafIds: SkillLeafId[],
-  ): Set<SkillLeafId> {
-    if (!binding?.enabledTargets.includes(target)) {
-      return new Set();
-    }
-
-    if (binding.selectionMode === "all") {
-      return new Set(sourceLeafIds);
-    }
-
-    return new Set(binding.selectedLeafIds);
-  }
-
   private resolveSourceLeafs(
     sourceLeafIds: SkillLeafId[],
     lockFile: LockFile,
@@ -127,7 +112,7 @@ export class DeploymentPlanner {
     const leafById = new Map(lockFile.leafInventory.map((leaf) => [leaf.id, leaf]));
     return sourceLeafIds
       .map((leafId) => leafById.get(leafId))
-      .filter((leaf): leaf is LeafRecord => Boolean(leaf));
+      .filter((leaf): leaf is LeafRecord => Boolean(leaf?.valid));
   }
 
   private async planTarget(
@@ -162,14 +147,10 @@ export class DeploymentPlanner {
     );
 
     for (const missingLeafId of missingDesiredLeafIds) {
-      const existing = previousByLeafId.get(missingLeafId);
       warnings.push({
         code: "MISSING_LEAF_SELECTION",
         message: `${missingLeafId} no longer exists in source inventory.`,
       });
-      if (existing) {
-        actions.push(this.removeAction(sourceId, existing, "Selected leaf no longer exists in source inventory."));
-      }
     }
 
     const resolvedTargetRootPath = desiredLeafs.length > 0

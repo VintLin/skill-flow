@@ -34,6 +34,177 @@ enum BridgePayloadDecoder {
         )
     }
 
+    static func virtualGroupSourceSummary(from item: [String: Any]) -> VirtualGroupSourceSummary? {
+        guard let sourceId = string(item["sourceId"]) else { return nil }
+        return VirtualGroupSourceSummary(
+            sourceId: sourceId,
+            displayName: string(item["displayName"]) ?? sourceId,
+            locator: string(item["locator"]) ?? "",
+            kind: string(item["kind"]) ?? "unknown",
+            localMode: string(item["localMode"]),
+            availability: string(item["availability"]),
+            totalLeafCount: integer(item["totalLeafCount"]) ?? 0,
+            assignedLeafCount: integer(item["assignedLeafCount"]) ?? 0,
+            isHiddenInHome: boolean(item["isHiddenInHome"]),
+            isWholeSource: boolean(item["isWholeSource"]),
+            checkoutPath: string(item["checkoutPath"])
+        )
+    }
+
+    static func virtualGroupSources(from value: Any?) -> [VirtualGroupSourceSummary] {
+        objects(value).compactMap(virtualGroupSourceSummary(from:))
+    }
+
+    static func virtualGroupMeta(from value: Any?) -> VirtualGroupMeta? {
+        guard let dict = value as? [String: Any] else { return nil }
+        let sources = virtualGroupSources(from: dict["sources"])
+        let missingLeafRefs = objects(dict["missingLeafRefs"]).compactMap { entry -> VirtualGroupLeafRefPayload? in
+            guard let sourceId = string(entry["sourceId"]) else { return nil }
+            return VirtualGroupLeafRefPayload(
+                sourceId: sourceId,
+                leafId: string(entry["leafId"]),
+                relativePath: string(entry["relativePath"])
+            )
+        }
+        return VirtualGroupMeta(
+            memberSourceCount: integer(dict["memberSourceCount"]) ?? sources.count,
+            sources: sources,
+            missingLeafRefs: missingLeafRefs
+        )
+    }
+
+    static func movedOutGroups(from value: Any?) -> [MovedOutGroupSummary] {
+        objects(value).compactMap { entry in
+            guard let groupId = string(entry["groupId"]) else { return nil }
+            return MovedOutGroupSummary(
+                groupId: groupId,
+                displayName: string(entry["displayName"]) ?? groupId,
+                count: integer(entry["count"]) ?? 0
+            )
+        }
+    }
+
+    static func virtualGroupCatalog(from value: Any?) -> VirtualGroupCatalogPayload? {
+        guard let dict = value as? [String: Any] else { return nil }
+        let virtualGroups = objects(dict["virtualGroups"]).compactMap { item -> VirtualGroupRecordPayload? in
+            guard let id = string(item["id"]), let displayName = string(item["displayName"]) else { return nil }
+            return VirtualGroupRecordPayload(
+                id: id,
+                displayName: displayName,
+                createdAt: string(item["createdAt"]) ?? "",
+                updatedAt: string(item["updatedAt"]) ?? ""
+            )
+        }
+        let sources = objects(dict["sources"]).compactMap { item -> VirtualGroupCatalogSource? in
+            guard let sourceId = string(item["sourceId"]) else { return nil }
+            let leafs = objects(item["leafs"]).compactMap { leaf -> VirtualGroupCatalogLeaf? in
+                guard let id = string(leaf["id"]) else { return nil }
+                return VirtualGroupCatalogLeaf(
+                    id: id,
+                    sourceId: string(leaf["sourceId"]) ?? sourceId,
+                    linkName: string(leaf["linkName"]) ?? id,
+                    name: string(leaf["name"]) ?? string(leaf["title"]) ?? string(leaf["linkName"]) ?? id,
+                    title: string(leaf["title"]),
+                    description: (leaf["description"] as? String) ?? "",
+                    relativePath: (leaf["relativePath"] as? String) ?? ".",
+                    ownerGroupId: string(leaf["ownerGroupId"])
+                )
+            }
+            let rule: VirtualGroupOwnershipRulePayload?
+            if let rawRule = item["rule"] as? [String: Any] {
+                var parsedLeafOwners: [String: String?] = [:]
+                if let rawOwners = rawRule["leafOwners"] as? [String: Any] {
+                    for (relPath, ownerVal) in rawOwners {
+                        if ownerVal is NSNull {
+                            parsedLeafOwners[relPath] = .some(nil)
+                        } else if let ownerId = string(ownerVal) {
+                            parsedLeafOwners[relPath] = .some(ownerId)
+                        }
+                    }
+                }
+                rule = VirtualGroupOwnershipRulePayload(
+                    defaultGroupId: string(rawRule["defaultGroupId"]),
+                    leafOwners: parsedLeafOwners
+                )
+            } else {
+                rule = nil
+            }
+            return VirtualGroupCatalogSource(
+                sourceId: sourceId,
+                displayName: string(item["displayName"]) ?? sourceId,
+                kind: string(item["kind"]) ?? "unknown",
+                locator: string(item["locator"]) ?? "",
+                localMode: string(item["localMode"]),
+                availability: string(item["availability"]),
+                checkoutPath: string(item["checkoutPath"]),
+                isHiddenInHome: boolean(item["isHiddenInHome"]),
+                totalLeafCount: integer(item["totalLeafCount"]) ?? leafs.count,
+                assignedLeafCount: integer(item["assignedLeafCount"]) ?? leafs.filter { $0.ownerGroupId != nil }.count,
+                eligible: (item["eligible"] as? Bool) ?? true,
+                leafs: leafs,
+                rule: rule
+            )
+        }
+        let legacyCollections = objects(dict["legacyCollections"]).compactMap { item -> LegacyCollectionCatalogItem? in
+            guard let id = string(item["id"]) else { return nil }
+            let members = objects(item["members"])
+            return LegacyCollectionCatalogItem(
+                id: id,
+                displayName: string(item["displayName"]) ?? id,
+                hiddenSourceIds: strings(item["hiddenSourceIds"]),
+                memberCount: members.count
+            )
+        }
+        return VirtualGroupCatalogPayload(
+            virtualGroups: virtualGroups,
+            sources: sources,
+            legacyCollections: legacyCollections
+        )
+    }
+
+    static func legacyCollectionUpgradePreview(from value: Any?) -> LegacyCollectionUpgradePreview? {
+        guard let dict = value as? [String: Any],
+              let collectionId = string(dict["collectionId"]) else { return nil }
+        let members = objects(dict["members"]).compactMap { item -> LegacyCollectionUpgradeMember? in
+            guard let snapshotLeafId = string(item["snapshotLeafId"]),
+                  let sourceId = string(item["sourceId"]),
+                  let action = string(item["action"]) else { return nil }
+            return LegacyCollectionUpgradeMember(
+                snapshotLeafId: snapshotLeafId,
+                sourceId: sourceId,
+                relativePath: (item["relativePath"] as? String) ?? ".",
+                action: action,
+                leafId: string(item["leafId"])
+            )
+        }
+        let localCopyCount = integer(dict["localCopyCount"]) ?? members.filter { !$0.isLiveReference }.count
+        let liveReferenceCount = integer(dict["liveReferenceCount"]) ?? (members.count - localCopyCount)
+        return LegacyCollectionUpgradePreview(
+            collectionId: collectionId,
+            displayName: string(dict["displayName"]) ?? collectionId,
+            collectionKind: string(dict["collectionKind"]) ?? "create",
+            members: members,
+            liveReferenceCount: liveReferenceCount,
+            localCopyCount: localCopyCount
+        )
+    }
+
+    static func legacyCollectionUpgradeResult(from value: Any?) -> LegacyCollectionUpgradeResult? {
+        guard let dict = value as? [String: Any],
+              let groupDict = dict["group"] as? [String: Any],
+              let id = string(groupDict["id"]),
+              let displayName = string(groupDict["displayName"]) else { return nil }
+        return LegacyCollectionUpgradeResult(
+            group: VirtualGroupRecordPayload(
+                id: id,
+                displayName: displayName,
+                createdAt: string(groupDict["createdAt"]) ?? "",
+                updatedAt: string(groupDict["updatedAt"]) ?? ""
+            ),
+            recoveredSourceIds: strings(dict["recoveredSourceIds"])
+        )
+    }
+
     static func securityScanSummary(from payload: Any?) -> SecurityScanSummaryViewData? {
         guard let item = payload as? [String: Any],
               let status = string(item["status"]),

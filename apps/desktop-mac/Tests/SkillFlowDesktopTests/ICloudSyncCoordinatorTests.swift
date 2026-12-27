@@ -283,7 +283,8 @@ final class ICloudSyncCoordinatorTests: XCTestCase {
         let adapter = ICloudDriveFileAdapter(rootURL: root, hasUbiquityIdentity: { true })
         let empty = try await adapter.readBundle()
         XCTAssertEqual(empty, .empty)
-        var files = ["manifest-meta.json": Data("{}".utf8), "sources/a.json": Data("{}".utf8),
+        var files = ["manifest-meta.json": Data(#"{"schemaVersion":2}"#.utf8), "sources/a.json": Data("{}".utf8),
+                     "virtual-groups.json": Data(#"{"virtualGroups":{},"groupOwnershipBySyncId":{},"deletedVirtualGroups":{}}"#.utf8),
                      "bindings/a.json": Data("{}".utf8), "tombstones.json": Data("[]".utf8)]
         try await adapter.writeBundle(files: files, deletedRelativePaths: [], expectedRemoteToken: nil)
         let expectedToken = ICloudDriveFileAdapter.remoteToken(for: files["manifest-meta.json"])
@@ -294,6 +295,13 @@ final class ICloudSyncCoordinatorTests: XCTestCase {
         try await adapter.writeBundle(files: files, deletedRelativePaths: ["bindings/a.json"], expectedRemoteToken: expectedToken)
         let updated = try await adapter.readBundle()
         XCTAssertEqual(updated, .ready(files: files, remoteToken: expectedToken))
+        do {
+            try await adapter.writeBundle(files: [:], deletedRelativePaths: ["virtual-groups.json"], expectedRemoteToken: expectedToken)
+            XCTFail("Removed a required file from v2")
+        } catch ICloudDriveAdapterError.incompleteBundle {}
+        try await adapter.writeBundle(files: [:], deletedRelativePaths: Array(files.keys), expectedRemoteToken: expectedToken)
+        let cleared = try await adapter.readBundle()
+        XCTAssertEqual(cleared, .empty)
     }
 
     func testICloudAdapterEnforcesOptimisticConcurrencyAndWritesManifestMetaLast() async throws {
@@ -305,22 +313,14 @@ final class ICloudSyncCoordinatorTests: XCTestCase {
             onWriteOperation: { op in recordedOps.append(op) }
         )
 
-        let v1Manifest = Data("{\"revision\":1}".utf8)
-        try await adapter.writeBundle(
-            files: [
-                "manifest-meta.json": v1Manifest,
-                "sources/a.json": Data("{\"id\":\"a\"}".utf8),
-                "bindings/a.json": Data("{\"enabled\":true}".utf8),
-                "preferences.json": Data("{\"v\":1}".utf8),
-            ],
-            deletedRelativePaths: [],
-            expectedRemoteToken: nil
-        )
-        let firstOps = recordedOps.snapshot()
-        XCTAssertEqual(firstOps.last, "manifest-meta.json")
-        XCTAssertTrue(firstOps.dropLast().contains("sources/a.json"))
-        XCTAssertTrue(firstOps.dropLast().contains("bindings/a.json"))
-        XCTAssertTrue(firstOps.dropLast().contains("preferences.json"))
+        // Seed a legacy directory as written by a v1 client.
+        let v1Manifest = Data(#"{"schemaVersion":1,"revision":1}"#.utf8)
+        for folder in ["sources", "bindings"] {
+            try FileManager.default.createDirectory(at: root.appendingPathComponent(folder), withIntermediateDirectories: false)
+        }
+        try Data(#"{"id":"a"}"#.utf8).write(to: root.appendingPathComponent("sources/a.json"))
+        try Data("{}".utf8).write(to: root.appendingPathComponent("bindings/a.json"))
+        try v1Manifest.write(to: root.appendingPathComponent("manifest-meta.json"))
 
         guard case .ready(_, let token1) = try await adapter.readBundle() else {
             return XCTFail("Expected ready bundle")
@@ -348,10 +348,12 @@ final class ICloudSyncCoordinatorTests: XCTestCase {
 
         // Matching token succeeds, writes entities first, deletes removed entities, and commits manifest-meta.json last.
         recordedOps.clear()
-        let v2Manifest = Data("{\"revision\":2}".utf8)
+        let v2Manifest = Data(#"{"schemaVersion":2,"revision":2}"#.utf8)
+        let groups = Data(#"{"virtualGroups":{},"groupOwnershipBySyncId":{},"deletedVirtualGroups":{}}"#.utf8)
         try await adapter.writeBundle(
             files: [
                 "manifest-meta.json": v2Manifest,
+                "virtual-groups.json": groups,
                 "sources/b.json": Data("{\"id\":\"b\"}".utf8),
                 "preferences.json": Data("{\"v\":2}".utf8),
             ],
@@ -363,14 +365,41 @@ final class ICloudSyncCoordinatorTests: XCTestCase {
         let deleteIndex = try XCTUnwrap(secondOps.firstIndex(of: "delete:bindings/a.json"))
         let entityIndex = try XCTUnwrap(secondOps.firstIndex(of: "sources/b.json"))
         let manifestIndex = try XCTUnwrap(secondOps.firstIndex(of: "manifest-meta.json"))
+        XCTAssertLessThan(try XCTUnwrap(secondOps.firstIndex(of: "virtual-groups.json")), manifestIndex)
         XCTAssertLessThan(entityIndex, deleteIndex)
         XCTAssertLessThan(deleteIndex, manifestIndex)
 
-        guard case .ready(_, let token2) = try await adapter.readBundle() else {
+        guard case .ready(let updatedFiles, let token2) = try await adapter.readBundle() else {
             return XCTFail("Expected updated ready bundle")
         }
+        XCTAssertEqual(updatedFiles["virtual-groups.json"], groups)
         XCTAssertNotEqual(token1, token2)
         XCTAssertEqual(token2, ICloudDriveFileAdapter.remoteToken(for: v2Manifest))
+    }
+
+    func testGroupFileRequiredForV2AndFutureVersionsCannotBeOverwritten() async throws {
+        let root = try temporaryRoot()
+        let adapter = ICloudDriveFileAdapter(rootURL: root, hasUbiquityIdentity: { true })
+        let meta = root.appendingPathComponent("manifest-meta.json")
+        let v2 = Data(#"{"schemaVersion":2}"#.utf8)
+        try v2.write(to: meta)
+        let pending = try await adapter.readBundle()
+        XCTAssertEqual(pending, .incomplete(pendingFiles: ["virtual-groups.json"]))
+        let v3 = Data(#"{"schemaVersion":3}"#.utf8)
+        try v3.write(to: meta)
+        do {
+            _ = try await adapter.readBundle()
+            XCTFail("Read a future schema")
+        } catch ICloudDriveAdapterError.unsupportedSchema(3) {}
+        do {
+            try await adapter.writeBundle(
+                files: ["manifest-meta.json": v2, "virtual-groups.json": Data("{}".utf8)],
+                deletedRelativePaths: [], expectedRemoteToken: ICloudDriveFileAdapter.remoteToken(for: v3)
+            )
+            XCTFail("Overwrote a future schema")
+        } catch ICloudDriveAdapterError.unsupportedSchema(3) {}
+        XCTAssertEqual(try Data(contentsOf: meta), v3)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent("virtual-groups.json").path))
     }
 
     func testRejectsTraversalUnexpectedFilesAndSymlinksBeforeMutation() async throws {

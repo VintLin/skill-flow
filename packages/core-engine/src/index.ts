@@ -17,3 +17,5 @@ export * from "./services/workspace-bootstrap-service.js";
 export * from "./services/backup-store.js";
 export * from "./services/source-update-check-service.js";
 export * from "./services/skill-router.js";
+export * from "./services/effective-binding-resolver.js";
+export * from "./services/group-projection-service.js";

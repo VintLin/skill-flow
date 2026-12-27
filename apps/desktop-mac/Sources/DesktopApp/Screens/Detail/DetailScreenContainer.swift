@@ -55,6 +55,12 @@ final class DetailScreenContainer {
     private var cachedDetailSourceId: String?
     private var cachedDetailRevision: String?
     var onRenameGroup: ((String, String, String) -> Void)?
+    var onEditVirtualGroupMembers: ((String) -> Void)?
+    var onUpdateLinkedSource: ((String) async -> Void)?
+    var onRelocateLinkedSource: ((String, String) async -> Void)?
+    var onDeleteLinkedSource: ((String) async -> Void)?
+    var onOpenGroupDetail: ((String) -> Void)?
+    var onUpgradeLegacyCollection: ((String) -> Void)?
     private var cachedDetailViewModel: DetailViewModel?
     private var cachedDocumentsByRenderCacheKey: [String: DocumentTab] = [:]
     private var documentTasksByRenderCacheKey: [String: Task<DocumentTab?, Never>] = [:]
@@ -94,7 +100,13 @@ final class DetailScreenContainer {
         securityScanProvider: @escaping (String, String, Bool) async -> SecurityScanViewState = { _, _, _ in .unavailable },
         saveSkillDocument: @escaping (String, String, String, String, String) async throws -> BridgeResponse = { _, _, _, _, _ in throw BridgeClientError.invalidResponse },
         onPrivateNoteChanged: @escaping () -> Void = {},
-        onRenameGroup: ((String, String, String) -> Void)? = nil
+        onRenameGroup: ((String, String, String) -> Void)? = nil,
+        onEditVirtualGroupMembers: ((String) -> Void)? = nil,
+        onUpdateLinkedSource: ((String) async -> Void)? = nil,
+        onRelocateLinkedSource: ((String, String) async -> Void)? = nil,
+        onDeleteLinkedSource: ((String) async -> Void)? = nil,
+        onOpenGroupDetail: ((String) -> Void)? = nil,
+        onUpgradeLegacyCollection: ((String) -> Void)? = nil
     ) {
         self.state = state
         self.groupTagController = groupTagController
@@ -120,6 +132,12 @@ final class DetailScreenContainer {
         self.saveSkillDocumentAction = saveSkillDocument
         self.onPrivateNoteChanged = onPrivateNoteChanged
         self.onRenameGroup = onRenameGroup
+        self.onEditVirtualGroupMembers = onEditVirtualGroupMembers
+        self.onUpdateLinkedSource = onUpdateLinkedSource
+        self.onRelocateLinkedSource = onRelocateLinkedSource
+        self.onDeleteLinkedSource = onDeleteLinkedSource
+        self.onOpenGroupDetail = onOpenGroupDetail
+        self.onUpgradeLegacyCollection = onUpgradeLegacyCollection
     }
 
     convenience init(

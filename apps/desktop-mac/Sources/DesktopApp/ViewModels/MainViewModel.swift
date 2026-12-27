@@ -106,6 +106,7 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
     enum Page: Equatable {
         case home
         case importPage
+        case virtualGroupOrganizer(selectedGroupId: String? = nil)
         case usage
         case settings
         case detail(sourceId: String)
@@ -126,8 +127,14 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
     private let projectCommanding: any DesktopProjectCommanding
     private let detailEnrichmentQuery: any DesktopDetailEnrichmentQuerying
     private let usageQuery: any DesktopUsageQuerying
+    private let virtualGroupQuery: any DesktopVirtualGroupQuerying
+    private let virtualGroupCommanding: any DesktopVirtualGroupCommanding
     private let syncCoordinator: ICloudSyncCoordinator?
     var onBootstrapPortableSync: (() async -> Void)?
+
+    var virtualGroupCatalog: VirtualGroupCatalogPayload = .empty
+    var isLoadingVirtualGroupCatalog = false
+    var isSavingVirtualGroup = false
 
     @ObservationIgnored weak var routeState: DesktopAppState?
 
@@ -402,6 +409,8 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
         self.projectCommanding = resolvedProjectCommanding
         self.detailEnrichmentQuery = resolvedQueryFacade
         self.usageQuery = resolvedQueryFacade
+        self.virtualGroupQuery = resolvedQueryFacade
+        self.virtualGroupCommanding = resolvedCommandFacade
         self.settingsStore = settingsStore
         let workspaceMemoryStore = DesktopWorkspaceMemoryStore.makeShared()
         self.workspaceMemoryStore = workspaceMemoryStore
@@ -430,6 +439,7 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
         groupConfiguration.onResponse = { [weak self] response in
             self?.onProtectedOperationStateChanged?()
             guard let data = response.data?.value as? [String: Any] else { return }
+            self?.sourceManagement.applyUpdatedSummaryPayload(data["summary"])
             self?.applyProjectScopeState(data)
         }
         groupConfiguration.onFailure = { [weak self] error in
@@ -611,11 +621,19 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
 
     func collectionMemberSourceIds(for sourceId: String) -> [String] {
         guard let summary = sourceManagement.summary(for: sourceId),
-              Self.isCollectionSourceKind(summary.sourceKind) else {
+              Self.isCollectionSourceKind(summary.sourceKind) || Self.isVirtualGroupSourceKind(summary.sourceKind) else {
             return []
         }
         var memberSourceIds: [String] = []
         var seen = Set<String>()
+        if let virtualSources = summary.virtualGroupMeta?.sources {
+            for source in virtualSources {
+                let trimmed = source.sourceId.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty, seen.insert(trimmed).inserted {
+                    memberSourceIds.append(trimmed)
+                }
+            }
+        }
         for leafSourceId in summary.leafs.compactMap(\.sourceId) {
             let trimmed = leafSourceId.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty, seen.insert(trimmed).inserted else {
@@ -624,6 +642,10 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
             memberSourceIds.append(trimmed)
         }
         return memberSourceIds
+    }
+
+    var virtualGroupSummaries: [SourceManagement.WorkflowSummary] {
+        sourceManagement.summaries().filter(\.isVirtualGroup)
     }
 
     var currentRoute: DesktopRoute {
@@ -852,10 +874,14 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
         value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "collection"
     }
 
+    static func isVirtualGroupSourceKind(_ value: String) -> Bool {
+        value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "virtual-group"
+    }
+
     private static func homeSourceType(for card: GroupCardModel) -> String {
         let kind = card.sourceKind.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let locator = card.sourceLocator.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        if kind == "collection" { return "collection" }
+        if kind == "collection" || kind == "virtual-group" { return "collection" }
         if kind == "local" { return "local" }
         if ["git", "clawhub"].contains(kind) { return "remote" }
         if locator.hasPrefix("~/") || locator.hasPrefix("/") || locator.hasPrefix("file://") { return "local" }
@@ -884,7 +910,8 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
         let pinnedSet = Set(pinnedSourceIds)
         let recentlyUpdatedSet = sourceManagement.recentlyUpdatedSourceIds(scope: scope)
         let needsSourceTitles = rows.contains {
-            $0.kind.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "collection"
+            let normalized = $0.kind.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            return normalized == "collection" || normalized == "virtual-group"
         }
         let sourceTitlesById: [String: String] = needsSourceTitles
             ? Dictionary(uniqueKeysWithValues: sourceManagement.summaries().map { ($0.sourceId, $0.sourceDisplayName) })
@@ -897,27 +924,52 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
             }
             let draft = configState.configuration
             let enabledLeafIds = Set(draft.selectedLeafIds)
-            let enabledTargets = Set(draft.enabledTargets)
             let isExternal = summary.ownership == "external"
+            let normalizedKind = row.kind.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let isVirtualGroup = normalizedKind == "virtual-group"
             let metadata = groupCardMetadata(sourceId: row.id, summary: summary, row: row)
             let payload = detailEnrichmentPayloadBySourceId[row.id] ?? [:]
             let cachedGroupPath = (payload["groupPath"] as? String)?.nonEmpty
             let summaryPayload = payload["summary"] as? [String: Any] ?? [:]
             let lockPayload = summaryPayload["lock"] as? [String: Any] ?? [:]
             let leafPayloads = payload["leafs"] as? [[String: Any]] ?? []
-            let groupPath = cachedGroupPath ?? preferredGroupPath(lockPayload: lockPayload, leafPayloads: leafPayloads)
-            let showsSkillSourceTitles = row.kind.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "collection"
+            let groupPath = isVirtualGroup
+                ? nil
+                : (cachedGroupPath ?? preferredGroupPath(lockPayload: lockPayload, leafPayloads: leafPayloads))
+            let showsSkillSourceTitles = normalizedKind == "collection" || isVirtualGroup
 
             let allLeafIds = summary.leafs.map(\.id)
             let skillSelection = getParentSelectionState(
                 TreeSelectionState(allLeafIds: allLeafIds, selectedLeafIds: draft.selectedLeafIds)
             )
+            let cardTargets: [GroupCardTarget] = isExternal ? [] : visibleTargetTemplates.map { target in
+                let resolvedState = resolvedTargetSelectionState(
+                    for: target.id,
+                    draft: draft,
+                    summary: summary,
+                    scope: scope
+                )
+                return GroupCardTarget(
+                    id: target.id,
+                    label: target.label,
+                    shortLabel: target.shortLabel,
+                    isEnabled: resolvedState != .none,
+                    selectionState: resolvedState
+                )
+            }
             let targetSelection: SelectionState
-            if isExternal || resolvedVisibleTargetIds.isEmpty {
+            if isExternal || cardTargets.isEmpty {
                 targetSelection = .empty
             } else {
-                let selectedVisibleTargets = resolvedVisibleTargetIds.filter { enabledTargets.contains($0) }
-                targetSelection = selectionState(allIds: resolvedVisibleTargetIds, selectedIds: selectedVisibleTargets)
+                let allCount = cardTargets.filter { $0.selectionState == .all }.count
+                let partialCount = cardTargets.filter { $0.selectionState == .partial }.count
+                if allCount == cardTargets.count {
+                    targetSelection = .full
+                } else if allCount == 0 && partialCount == 0 {
+                    targetSelection = .empty
+                } else {
+                    targetSelection = .partial
+                }
             }
 
             return GroupCardModel(
@@ -937,7 +989,9 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
                 updateStatus: sourceManagement.updateStatus(for: row.id),
                 skillSelection: skillSelection,
                 targetSelection: targetSelection,
-                stats: metadata.stats,
+                stats: isVirtualGroup
+                    ? GroupCardStats(downloadCount: nil, starCount: nil, githubURL: nil, localPath: nil)
+                    : metadata.stats,
                 skillsLoading: false,
                 targetsLoading: false,
                 skills: sortedGroupCardSkills(summary.leafs.map { leaf in
@@ -963,19 +1017,17 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
                         privateNote: privateNote(forSkillId: leaf.id, sourceId: summary.sourceId)
                     )
                 }),
-                targets: isExternal ? [] : visibleTargetTemplates.map { target in
-                    GroupCardTarget(
-                        id: target.id,
-                        label: target.label,
-                        shortLabel: target.shortLabel,
-                        isEnabled: enabledTargets.contains(target.id)
-                    )
-                },
+                targets: cardTargets,
                 saveState: SaveState(groupConfigurationPhase: configState.phase, detail: configState.detail),
                 privateNote: privateNote(forSourceId: row.id),
                 localMode: summary.localMode,
                 availability: summary.availability,
-                duplicateLeafs: summary.duplicateLeafs ?? []
+                duplicateLeafs: summary.duplicateLeafs ?? [],
+                virtualGroupMeta: summary.virtualGroupMeta,
+                movedOutLeafCount: summary.movedOutLeafCount,
+                movedOutGroups: summary.movedOutGroups,
+                legacyFrozenCollection: summary.legacyFrozenCollection,
+                isExternalOwnership: isExternal
             )
         }
     }
@@ -994,10 +1046,7 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
               let configuration = groupConfiguration.configuration(for: sourceId, scope: currentProjectScope()) else {
             return nil
         }
-        return GroupConfiguration.Configuration(
-            selectedLeafIds: configuration.selectedLeafIds,
-            enabledTargets: configuration.enabledTargets
-        )
+        return configuration
     }
 
     private func detailInput(for sourceId: String) -> DetailLogic.DetailInput? {
@@ -1038,8 +1087,10 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
             skillSelection: skillSelectionState(sourceId: sourceId),
             targetSelection: targetSelectionState(sourceId: sourceId),
             projectedNamesByLeafId: projectionNameMap(for: sourceId),
-            fallbackGroupPath: preferredGroupPath(lockPayload: lockPayload, leafPayloads: leafPayloads),
-            gitHubRepoContext: gitHubRepoContext(locator: locator, lockPayload: lockPayload),
+            fallbackGroupPath: summary.isVirtualGroup
+                ? nil
+                : preferredGroupPath(lockPayload: lockPayload, leafPayloads: leafPayloads),
+            gitHubRepoContext: summary.isVirtualGroup ? nil : gitHubRepoContext(locator: locator, lockPayload: lockPayload),
             updatedRelative: relativeUpdateLabel(updatedAt)
         )
     }
@@ -1407,13 +1458,48 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
         return getParentSelectionState(treeState)
     }
 
+    private func resolvedTargetSelectionState(
+        for targetId: String,
+        draft: GroupConfiguration.Configuration,
+        summary: SourceManagement.WorkflowSummary?,
+        scope: ProjectScopeSelection
+    ) -> TargetSelectionTriState {
+        let leafIds = summary?.leafs.map(\.id) ?? []
+        if draft.enabledTargetsByLeafId != nil || scope != .global {
+            return draft.targetSelectionState(for: targetId, leafIds: leafIds)
+        }
+        guard draft.enabledTargets.contains(targetId) else {
+            return .none
+        }
+        if summary?.targetSelectionStateByTarget[targetId] == TargetSelectionTriState.partial.rawValue {
+            return .partial
+        }
+        return .all
+    }
+
     func targetSelectionState(sourceId: String? = nil) -> SelectionState {
         if sourceManagement.summary(for: sourceId)?.ownership == "external" { return .empty }
-        guard let sourceId = resolveSourceId(sourceId) else { return .empty }
+        guard let sourceId = resolveSourceId(sourceId),
+              let draft = draft(for: sourceId) else { return .empty }
         let targetIds = visibleTargetIds()
         guard !targetIds.isEmpty else { return .empty }
-        let selectedTargets = visibleEnabledTargets(for: sourceId, within: targetIds)
-        return selectionState(allIds: targetIds, selectedIds: selectedTargets)
+        let summary = sourceManagement.summary(for: sourceId)
+        let scope = currentProjectScope()
+        var allCount = 0
+        var partialCount = 0
+        for targetId in targetIds {
+            switch resolvedTargetSelectionState(for: targetId, draft: draft, summary: summary, scope: scope) {
+            case .all:
+                allCount += 1
+            case .partial:
+                partialCount += 1
+            case .none:
+                break
+            }
+        }
+        if allCount == targetIds.count { return .full }
+        if allCount == 0 && partialCount == 0 { return .empty }
+        return .partial
     }
 
     func isSkillEnabled(_ leafId: String, sourceId: String? = nil) -> Bool {
@@ -1483,11 +1569,59 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
 
         let targetIds = visibleTargetIds()
         guard !targetIds.isEmpty else { return }
-        let visibleEnabledTargets = visibleEnabledTargets(for: sourceId, within: targetIds)
-        let hiddenTargets = draft.enabledTargets.filter { !targetIds.contains($0) }
-        let nextVisibleTargets = visibleEnabledTargets.count == targetIds.count ? [] : targetIds
-        draft.enabledTargets = normalizedTargets(hiddenTargets + nextVisibleTargets)
-        submitGroupConfiguration(sourceId: sourceId, scope: scope, configuration: draft)
+        let summary = sourceManagement.summary(for: sourceId)
+        let currentSelection = targetSelectionState(sourceId: sourceId)
+        let turnOn = currentSelection != .full
+        let hasPartial = targetIds.contains {
+            resolvedTargetSelectionState(for: $0, draft: draft, summary: summary, scope: scope) == .partial
+        }
+        let visibleSet = Set(targetIds)
+        var nextOverrides: [String: [String]]? = nil
+        if let existingOverrides = draft.enabledTargetsByLeafId,
+           !existingOverrides.isEmpty,
+           let leafs = summary?.leafs,
+           !leafs.isEmpty {
+            var perLeaf: [String: [String]] = [:]
+            var unionTargets = Set<String>()
+            for leaf in leafs {
+                var leafTargets = Set(existingOverrides[leaf.id] ?? draft.enabledTargets)
+                if turnOn {
+                    leafTargets.formUnion(visibleSet)
+                } else {
+                    leafTargets.subtract(visibleSet)
+                }
+                let sorted = Array(leafTargets).sorted()
+                perLeaf[leaf.id] = sorted
+                unionTargets.formUnion(sorted)
+            }
+            let sortedUnion = normalizedTargets(Array(unionTargets))
+            let compacted = perLeaf.filter { $0.value != sortedUnion }
+            draft.enabledTargets = sortedUnion
+            nextOverrides = compacted.isEmpty ? nil : compacted
+        } else {
+            let hiddenTargets = draft.enabledTargets.filter { !visibleSet.contains($0) }
+            let nextVisibleTargets = turnOn ? targetIds : []
+            draft.enabledTargets = normalizedTargets(hiddenTargets + nextVisibleTargets)
+        }
+        if scope == .global {
+            for targetId in targetIds {
+                sourceManagement.setTargetSelectionState(
+                    sourceId: sourceId,
+                    targetId: targetId,
+                    state: turnOn ? TargetSelectionTriState.all.rawValue : TargetSelectionTriState.none.rawValue
+                )
+            }
+        }
+        groupConfiguration.edit(
+            sourceId: sourceId,
+            scope: scope,
+            intent: .replace(.init(
+                selectedLeafIds: draft.selectedLeafIds,
+                enabledTargets: draft.enabledTargets,
+                enabledTargetsByLeafId: nextOverrides
+            )),
+            forceCommit: turnOn && hasPartial
+        )
         await groupConfiguration.waitForSettled(sourceId: sourceId, scope: scope)
         presentGroupConfigurationOutcome(sourceId: sourceId, scope: scope)
     }
@@ -1502,10 +1636,40 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
         let scope = currentProjectScope()
         guard let groupId = resolveSourceId(sourceId), let draft = draft(for: groupId) else { return }
 
-        let currentlyEnabled = draft.enabledTargets.contains(target)
+        let summary = sourceManagement.summary(for: groupId)
+        let currentTriState = resolvedTargetSelectionState(for: target, draft: draft, summary: summary, scope: scope)
+        let isPartial = currentTriState == .partial
+
+        if isPartial {
+            if scope == .global {
+                sourceManagement.setTargetSelectionState(
+                    sourceId: groupId,
+                    targetId: target,
+                    state: enabled ? TargetSelectionTriState.all.rawValue : TargetSelectionTriState.none.rawValue
+                )
+            }
+            groupConfiguration.edit(
+                sourceId: groupId,
+                scope: scope,
+                intent: .setTarget(identifier: target, enabled: enabled),
+                forceCommit: true
+            )
+            await groupConfiguration.waitForSettled(sourceId: groupId, scope: scope)
+            presentGroupConfigurationOutcome(sourceId: groupId, scope: scope)
+            return
+        }
+
+        let currentlyEnabled = currentTriState != .none
         if let expectedCurrentEnabled, currentlyEnabled != expectedCurrentEnabled { return }
         guard currentlyEnabled != enabled else { return }
 
+        if scope == .global {
+            sourceManagement.setTargetSelectionState(
+                sourceId: groupId,
+                targetId: target,
+                state: enabled ? TargetSelectionTriState.all.rawValue : TargetSelectionTriState.none.rawValue
+            )
+        }
         groupConfiguration.edit(
             sourceId: groupId,
             scope: scope,
@@ -1526,7 +1690,8 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
             scope: scope,
             intent: .replace(.init(
                 selectedLeafIds: configuration.selectedLeafIds,
-                enabledTargets: configuration.enabledTargets
+                enabledTargets: configuration.enabledTargets,
+                enabledTargetsByLeafId: configuration.enabledTargetsByLeafId
             ))
         )
     }
@@ -2377,9 +2542,200 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
         switch page {
         case .home: return .home
         case .importPage: return .importPage
+        case .virtualGroupOrganizer(let selectedGroupId):
+            return .virtualGroupOrganizer(selectedGroupId: selectedGroupId)
         case .usage: return .usage
         case .settings: return .settings
         case .detail(let sourceId): return .detail(sourceId: sourceId)
+        }
+    }
+
+    // MARK: - Virtual Skill Groups & Legacy Collection Upgrade
+
+    @discardableResult
+    func loadVirtualGroupCatalog() async -> VirtualGroupCatalogPayload? {
+        isLoadingVirtualGroupCatalog = true
+        defer { isLoadingVirtualGroupCatalog = false }
+        do {
+            let response = try await virtualGroupQuery.virtualGroupCatalog()
+            guard response.ok,
+                  let catalog = BridgePayloadDecoder.virtualGroupCatalog(from: response.data?.value) else {
+                showBridgeCommandFailure(response)
+                return nil
+            }
+            virtualGroupCatalog = catalog
+            return catalog
+        } catch {
+            showOperationFailureToast(
+                fallbackKey: "toast.virtual_group.load_failed",
+                fallbackArgument: firstErrorLine(from: error),
+                error: error
+            )
+            return nil
+        }
+    }
+
+    func upsertVirtualGroup(_ input: VirtualGroupUpsertInput) async -> VirtualGroupRecordPayload? {
+        guard !isSavingVirtualGroup else { return nil }
+        isSavingVirtualGroup = true
+        defer { isSavingVirtualGroup = false }
+        do {
+            let response = try await virtualGroupCommanding.upsertVirtualGroup(input)
+            guard response.ok else {
+                showBridgeCommandFailure(response)
+                return nil
+            }
+            let rawGroup = (response.data?.value as? [String: Any])?["group"] as? [String: Any]
+            let group = rawGroup.flatMap { dict -> VirtualGroupRecordPayload? in
+                guard let id = dict["id"] as? String, let displayName = dict["displayName"] as? String else { return nil }
+                return VirtualGroupRecordPayload(
+                    id: id,
+                    displayName: displayName,
+                    createdAt: dict["createdAt"] as? String ?? "",
+                    updatedAt: dict["updatedAt"] as? String ?? ""
+                )
+            }
+            await refreshList()
+            _ = await loadVirtualGroupCatalog()
+            externalStateWatcher?.recordCurrentFingerprint()
+            notifyLocalAuthorityChangedIfSyncEnabled()
+            showToast(
+                style: .success,
+                text: localizedText(
+                    input.groupId == nil ? "toast.virtual_group.created" : "toast.virtual_group.saved",
+                    group?.displayName ?? input.displayName ?? ""
+                )
+            )
+            return group
+        } catch {
+            showOperationFailureToast(
+                fallbackKey: "toast.virtual_group.save_failed",
+                fallbackArgument: firstErrorLine(from: error),
+                error: error
+            )
+            return nil
+        }
+    }
+
+    func assignSourceToVirtualGroup(
+        groupId: String,
+        sourceId: String,
+        includeExceptions: Bool = false
+    ) async -> Bool {
+        guard !isSavingVirtualGroup else { return false }
+        isSavingVirtualGroup = true
+        defer { isSavingVirtualGroup = false }
+        do {
+            let response = try await virtualGroupCommanding.assignToVirtualGroup(
+                groupId: groupId,
+                sourceId: sourceId,
+                leafId: nil,
+                relativePath: nil,
+                wholeSourceIds: nil,
+                leafRefs: nil,
+                explicitOriginLeafRefs: nil,
+                includeExceptions: includeExceptions
+            )
+            guard response.ok else {
+                showBridgeCommandFailure(response)
+                return false
+            }
+            await refreshList()
+            externalStateWatcher?.recordCurrentFingerprint()
+            notifyLocalAuthorityChangedIfSyncEnabled()
+            let groupName = virtualGroupSummaries.first(where: { $0.sourceId == groupId })?.sourceDisplayName ?? groupId
+            showToast(style: .success, text: localizedText("toast.virtual_group.assigned", groupName))
+            return true
+        } catch {
+            showOperationFailureToast(
+                fallbackKey: "toast.virtual_group.save_failed",
+                fallbackArgument: firstErrorLine(from: error),
+                error: error
+            )
+            return false
+        }
+    }
+
+    func dissolveVirtualGroup(groupId: String) async -> Bool {
+        guard !isSavingVirtualGroup else { return false }
+        isSavingVirtualGroup = true
+        defer { isSavingVirtualGroup = false }
+        do {
+            let response = try await virtualGroupCommanding.dissolveVirtualGroup(groupId: groupId)
+            guard response.ok else {
+                showBridgeCommandFailure(response)
+                return false
+            }
+            removeDetailState(for: groupId)
+            if selectedSourceId == groupId {
+                stateManager.selectSource(nil)
+            }
+            if case .detail(let activeId) = currentRoute, activeId == groupId {
+                requestPage(.home)
+            }
+            await refreshList()
+            _ = await loadVirtualGroupCatalog()
+            externalStateWatcher?.recordCurrentFingerprint()
+            notifyLocalAuthorityChangedIfSyncEnabled()
+            showToast(style: .success, text: localizedText("toast.virtual_group.dissolved"))
+            return true
+        } catch {
+            showOperationFailureToast(
+                fallbackKey: "toast.virtual_group.dissolve_failed",
+                fallbackArgument: firstErrorLine(from: error),
+                error: error
+            )
+            return false
+        }
+    }
+
+    func previewLegacyCollectionUpgrade(collectionId: String) async -> LegacyCollectionUpgradePreview? {
+        do {
+            let response = try await virtualGroupQuery.previewLegacyCollectionUpgrade(collectionId: collectionId)
+            guard response.ok,
+                  let preview = BridgePayloadDecoder.legacyCollectionUpgradePreview(from: response.data?.value) else {
+                showBridgeCommandFailure(response)
+                return nil
+            }
+            return preview
+        } catch {
+            showOperationFailureToast(
+                fallbackKey: "toast.virtual_group.upgrade_preview_failed",
+                fallbackArgument: firstErrorLine(from: error),
+                error: error
+            )
+            return nil
+        }
+    }
+
+    func upgradeLegacyCollection(collectionId: String) async -> LegacyCollectionUpgradeResult? {
+        guard !isSavingVirtualGroup else { return nil }
+        isSavingVirtualGroup = true
+        defer { isSavingVirtualGroup = false }
+        do {
+            let response = try await virtualGroupCommanding.upgradeLegacyCollection(collectionId: collectionId)
+            guard response.ok,
+                  let result = BridgePayloadDecoder.legacyCollectionUpgradeResult(from: response.data?.value) else {
+                showBridgeCommandFailure(response)
+                return nil
+            }
+            removeDetailState(for: collectionId)
+            await refreshList()
+            _ = await loadVirtualGroupCatalog()
+            externalStateWatcher?.recordCurrentFingerprint()
+            notifyLocalAuthorityChangedIfSyncEnabled()
+            showToast(
+                style: .success,
+                text: localizedText("toast.virtual_group.upgraded", result.group.displayName)
+            )
+            return result
+        } catch {
+            showOperationFailureToast(
+                fallbackKey: "toast.virtual_group.upgrade_failed",
+                fallbackArgument: firstErrorLine(from: error),
+                error: error
+            )
+            return nil
         }
     }
 
@@ -3225,6 +3581,15 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
     }
 
     func groupCardMetadata(sourceId: String, summary: SourceManagement.WorkflowSummary, row: SourceRow) -> (byline: String?, stats: GroupCardStats) {
+        if summary.isVirtualGroup {
+            let sourceCount = summary.virtualGroupMeta?.memberSourceCount ?? summary.virtualGroupMeta?.sources.count ?? 0
+            let byline = L10n.string(
+                "virtual_group.card.subtitle",
+                locale: Self.presentationLocale,
+                arguments: [sourceCount]
+            )
+            return (byline, GroupCardStats(downloadCount: nil, starCount: nil, githubURL: nil, localPath: nil))
+        }
         let payload = detailEnrichmentPayloadBySourceId[sourceId] ?? [:]
         let sourceSnapshot = parsedSourceSnapshotBySourceId[sourceId]
             ?? BridgePayloadDecoder.sourceSnapshot(from: payload["sourceSnapshot"] as? [String: Any])

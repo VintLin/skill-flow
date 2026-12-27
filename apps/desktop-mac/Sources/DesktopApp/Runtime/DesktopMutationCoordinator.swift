@@ -67,11 +67,30 @@ final class DesktopMutationCoordinator: DesktopSourceApplying {
         enabledTargets: [String],
         expectedUpdatedAt: String?
     ) async throws -> BridgeResponse {
+        try await apply(
+            sourceId: sourceId,
+            scope: scope,
+            selectedLeafIds: selectedLeafIds,
+            enabledTargets: enabledTargets,
+            enabledTargetsByLeafId: nil,
+            expectedUpdatedAt: expectedUpdatedAt
+        )
+    }
+
+    func apply(
+        sourceId: String,
+        scope: ProjectScopeSelection,
+        selectedLeafIds: [String],
+        enabledTargets: [String],
+        enabledTargetsByLeafId: [String: [String]]?,
+        expectedUpdatedAt: String?
+    ) async throws -> BridgeResponse {
         let response = try await commandFacade.apply(
             sourceId: sourceId,
             scope: scope,
             selectedLeafIds: selectedLeafIds,
             enabledTargets: enabledTargets,
+            enabledTargetsByLeafId: enabledTargetsByLeafId,
             expectedUpdatedAt: expectedUpdatedAt
         )
         guard response.ok else {

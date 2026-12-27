@@ -44,6 +44,12 @@ final class DetailViewModel {
         let localMode: String?
         let availability: String?
         let duplicateLeafs: [DuplicateLeafPayload]
+        let sourceKind: String
+        let virtualGroupSources: [VirtualGroupSourceSummary]
+        let missingLeafRefs: [VirtualGroupLeafRefPayload]
+        let movedOutGroups: [MovedOutGroupSummary]
+        let movedOutLeafCount: Int
+        let legacyFrozenCollection: Bool
 
         init(
             sourceId: String,
@@ -79,7 +85,13 @@ final class DetailViewModel {
             skills: [DetailSkill],
             localMode: String? = nil,
             availability: String? = nil,
-            duplicateLeafs: [DuplicateLeafPayload] = []
+            duplicateLeafs: [DuplicateLeafPayload] = [],
+            sourceKind: String = "unknown",
+            virtualGroupSources: [VirtualGroupSourceSummary] = [],
+            missingLeafRefs: [VirtualGroupLeafRefPayload] = [],
+            movedOutGroups: [MovedOutGroupSummary] = [],
+            movedOutLeafCount: Int = 0,
+            legacyFrozenCollection: Bool = false
         ) {
             self.sourceId = sourceId
             self.revision = revision
@@ -115,6 +127,12 @@ final class DetailViewModel {
             self.localMode = localMode
             self.availability = availability
             self.duplicateLeafs = duplicateLeafs
+            self.sourceKind = sourceKind
+            self.virtualGroupSources = virtualGroupSources
+            self.missingLeafRefs = missingLeafRefs
+            self.movedOutGroups = movedOutGroups
+            self.movedOutLeafCount = movedOutLeafCount
+            self.legacyFrozenCollection = legacyFrozenCollection
         }
 
         var hasCustomDisplayName: Bool {
@@ -156,6 +174,12 @@ final class DetailViewModel {
     let localMode: String?
     let availability: String?
     let duplicateLeafs: [DuplicateLeafPayload]
+    let sourceKind: String
+    let virtualGroupSources: [VirtualGroupSourceSummary]
+    let missingLeafRefs: [VirtualGroupLeafRefPayload]
+    let movedOutGroups: [MovedOutGroupSummary]
+    let movedOutLeafCount: Int
+    let legacyFrozenCollection: Bool
 
     var isLiveLocalSource: Bool {
         localMode?.lowercased() == "live"
@@ -163,6 +187,14 @@ final class DetailViewModel {
 
     var isMissingAvailability: Bool {
         availability?.lowercased() == "missing"
+    }
+
+    var isVirtualGroup: Bool {
+        sourceKind.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "virtual-group"
+    }
+
+    var isLegacyFrozenCollection: Bool {
+        legacyFrozenCollection || sourceKind.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "collection"
     }
 
     var hasCustomDisplayName: Bool {
@@ -204,6 +236,12 @@ final class DetailViewModel {
         localMode = snapshot.localMode
         availability = snapshot.availability
         duplicateLeafs = snapshot.duplicateLeafs
+        sourceKind = snapshot.sourceKind
+        virtualGroupSources = snapshot.virtualGroupSources
+        missingLeafRefs = snapshot.missingLeafRefs
+        movedOutGroups = snapshot.movedOutGroups
+        movedOutLeafCount = snapshot.movedOutLeafCount
+        legacyFrozenCollection = snapshot.legacyFrozenCollection
     }
 }
 
@@ -241,7 +279,13 @@ extension DetailViewModel.Snapshot {
         skills: [DetailSkill],
         localMode: String? = nil,
         availability: String? = nil,
-        duplicateLeafs: [DuplicateLeafPayload] = []
+        duplicateLeafs: [DuplicateLeafPayload] = [],
+        sourceKind: String = "unknown",
+        virtualGroupSources: [VirtualGroupSourceSummary] = [],
+        missingLeafRefs: [VirtualGroupLeafRefPayload] = [],
+        movedOutGroups: [MovedOutGroupSummary] = [],
+        movedOutLeafCount: Int = 0,
+        legacyFrozenCollection: Bool = false
     ) {
         let resolvedOriginalDisplayName = originalDisplayName ?? title
         self.init(
@@ -279,7 +323,13 @@ extension DetailViewModel.Snapshot {
                 skills: skills,
                 localMode: localMode,
                 availability: availability,
-                duplicateLeafs: duplicateLeafs
+                duplicateLeafs: duplicateLeafs,
+                sourceKind: sourceKind,
+                virtualGroupSources: virtualGroupSources,
+                missingLeafRefs: missingLeafRefs,
+                movedOutGroups: movedOutGroups,
+                movedOutLeafCount: movedOutLeafCount,
+                legacyFrozenCollection: legacyFrozenCollection
             ),
             title: title,
             originalDisplayName: resolvedOriginalDisplayName,
@@ -312,7 +362,13 @@ extension DetailViewModel.Snapshot {
             skills: skills,
             localMode: localMode,
             availability: availability,
-            duplicateLeafs: duplicateLeafs
+            duplicateLeafs: duplicateLeafs,
+            sourceKind: sourceKind,
+            virtualGroupSources: virtualGroupSources,
+            missingLeafRefs: missingLeafRefs,
+            movedOutGroups: movedOutGroups,
+            movedOutLeafCount: movedOutLeafCount,
+            legacyFrozenCollection: legacyFrozenCollection
         )
     }
 
@@ -351,7 +407,13 @@ extension DetailViewModel.Snapshot {
             skills: detail.skills,
             localMode: detail.localMode,
             availability: detail.availability,
-            duplicateLeafs: detail.duplicateLeafs
+            duplicateLeafs: detail.duplicateLeafs,
+            sourceKind: detail.sourceKind,
+            virtualGroupSources: detail.virtualGroupSources,
+            missingLeafRefs: detail.missingLeafRefs,
+            movedOutGroups: detail.movedOutGroups,
+            movedOutLeafCount: detail.movedOutLeafCount,
+            legacyFrozenCollection: detail.legacyFrozenCollection
         )
     }
 

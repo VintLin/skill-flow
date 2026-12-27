@@ -8,7 +8,7 @@ import type {
   TargetStrategyOverride,
 } from "./types.js";
 
-export const PORTABLE_STATE_SCHEMA_VERSION = 1 as const;
+export const PORTABLE_STATE_SCHEMA_VERSION = 2 as const;
 export const LOCAL_SYNC_STATE_SCHEMA_VERSION = 1 as const;
 export const DEFAULT_TOMBSTONE_RETENTION_DAYS = 90;
 
@@ -77,6 +77,8 @@ export type PortableSyncBindingV1 = {
   selectionMode: "all" | "selected";
   selectedRelativePaths: string[];
   enabledTargets: DeploymentTargetId[];
+  enabledTargetsByRelativePath?: Record<string, DeploymentTargetId[]>;
+  enabledTargetsByRelativePathUpdatedAt?: Record<string, string>;
   directRelativePathsByTarget?: Partial<Record<DeploymentTargetId, string[]>>;
   fieldsUpdatedAt: PortableSyncBindingFieldsUpdatedAt;
   updatedByDeviceId: string;
@@ -104,25 +106,53 @@ export type PortableSyncPreferencesV1 = {
   fieldsUpdatedAt: Record<string, string>;
 };
 
+export type PortableSyncVirtualGroupV2 = {
+  id: string;
+  displayName: string;
+  createdAt: string;
+  updatedAt: string;
+  updatedByDeviceId: string;
+};
+
+export type PortableSyncLeafOwnerV2 = {
+  groupId: string | null;
+  updatedAt: string;
+  updatedByDeviceId: string;
+};
+
+export type PortableSyncSourceOwnershipV2 = {
+  defaultGroupId?: string | null;
+  defaultGroupUpdatedAt?: string;
+  defaultGroupUpdatedByDeviceId?: string;
+  leafOwners?: Record<string, PortableSyncLeafOwnerV2>;
+};
+
+export type VirtualGroupTombstone = Omit<PortableSyncTombstoneV1, "entityKind"> & { entityKind: "virtual-group" };
+
+export type PortableVirtualGroupsV2 = {
+  virtualGroups: Record<string, PortableSyncVirtualGroupV2>;
+  groupOwnershipBySyncId: Record<string, PortableSyncSourceOwnershipV2>;
+  deletedVirtualGroups: Record<string, VirtualGroupTombstone>;
+};
+
 export type PortableStateManifestMetaV1 = {
-  schemaVersion: typeof PORTABLE_STATE_SCHEMA_VERSION;
+  schemaVersion: 1 | typeof PORTABLE_STATE_SCHEMA_VERSION;
   deviceId: string;
   revision: number;
   exportedAt: string;
   contentDigest: string;
 };
 
-export type PortableStateEnvelopeV1 = {
-  schemaVersion: typeof PORTABLE_STATE_SCHEMA_VERSION;
-  deviceId: string;
-  revision: number;
-  exportedAt: string;
-  contentDigest: string;
+type PortableStatePayload = PortableStateManifestMetaV1 & {
   sources: Record<string, PortableSyncSourceV1>;
   bindings: Record<string, PortableSyncBindingV1>;
   tombstones: Record<string, PortableSyncTombstoneV1>;
   preferences: PortableSyncPreferencesV1;
 };
+
+export type PortableStateEnvelopeV1 = PortableStatePayload & { schemaVersion: 1 };
+export type PortableStateEnvelopeV2 = PortableStatePayload & PortableVirtualGroupsV2 & { schemaVersion: 2 };
+export type PortableStateEnvelope = PortableStateEnvelopeV1 | PortableStateEnvelopeV2;
 
 export type LocalSyncStateFile = {
   schemaVersion: typeof LOCAL_SYNC_STATE_SCHEMA_VERSION;
@@ -134,8 +164,8 @@ export type LocalSyncStateFile = {
   syncIdBySourceId: Record<string, string>;
   sourceIdBySyncId: Record<string, string>;
   localPathOverridesBySyncId: Record<string, string>;
-  baseSnapshot?: PortableStateEnvelopeV1;
-  pendingBaseSnapshot?: PortableStateEnvelopeV1;
+  baseSnapshot?: PortableStateEnvelope;
+  pendingBaseSnapshot?: PortableStateEnvelope;
 };
 
 export type PortableLocatorSanitizeResult =
@@ -540,15 +570,14 @@ function sortValueForCanonicalJson(value: unknown): unknown {
 }
 
 export type PortableDigestInput = Pick<
-  PortableStateEnvelopeV1,
+  PortableStatePayload,
   "schemaVersion" | "sources" | "bindings" | "tombstones" | "preferences"
->;
+> & Partial<PortableVirtualGroupsV2>;
 
 /**
  * Computes a deterministic SHA-256 content digest over the semantic portable state payload,
- * excluding transient transport/sync timestamps and device IDs (`exportedAt`, `deviceId`,
- * `revision`, `contentDigest`, `updatedAt`, `updatedByDeviceId`, `fieldsUpdatedAt`) so
- * self-write watcher suppression and cross-device convergence checks never trigger loops.
+ * excluding transport metadata and legacy source, binding and preference clocks.
+ * v2 includes the full virtual-groups.json payload, including stable per-owner clocks.
  */
 export function computePortableContentDigest(input: PortableDigestInput): string {
   const semanticSources: Record<string, Record<string, unknown>> = {};
@@ -563,7 +592,7 @@ export function computePortableContentDigest(input: PortableDigestInput): string
   for (const syncId of Object.keys(input.bindings).sort()) {
     const binding = input.bindings[syncId];
     if (!binding) continue;
-    const { fieldsUpdatedAt: _f, updatedByDeviceId: _d, ...semantic } = binding;
+    const { fieldsUpdatedAt: _f, updatedByDeviceId: _d, enabledTargetsByRelativePathUpdatedAt: _paths, ...semantic } = binding;
     semanticBindings[syncId] = semantic;
   }
 
@@ -596,6 +625,12 @@ export function computePortableContentDigest(input: PortableDigestInput): string
 
   const canonicalPayload = canonicalizePortableJson({
     schemaVersion: input.schemaVersion,
+    // Group clocks and deletion records are part of the split file's integrity contract.
+    ...(input.schemaVersion === 2 ? {
+      virtualGroups: input.virtualGroups ?? {},
+      groupOwnershipBySyncId: input.groupOwnershipBySyncId ?? {},
+      deletedVirtualGroups: input.deletedVirtualGroups ?? {},
+    } : {}),
     sources: semanticSources,
     bindings: semanticBindings,
     tombstones: semanticTombstones,
@@ -616,7 +651,7 @@ export function assertPortableStateManifestMetaV1(
     throw new PortableSyncValidationError("PORTABLE_SYNC_INVALID", `${fieldPath} must be an object.`, fieldPath);
   }
   assertNoForbiddenKeys(value, fieldPath);
-  if (value.schemaVersion !== PORTABLE_STATE_SCHEMA_VERSION) {
+  if (value.schemaVersion !== 1 && value.schemaVersion !== PORTABLE_STATE_SCHEMA_VERSION) {
     throw new PortableSyncValidationError(
       "PORTABLE_SYNC_SCHEMA_UNSUPPORTED",
       `Unsupported portable state schemaVersion '${String(value.schemaVersion)}'.`,
@@ -728,6 +763,18 @@ export function assertPortableSyncBindingV1(
       if (paths !== undefined) {
         assertStringArray(paths, `${fieldPath}.directRelativePathsByTarget.${target}`);
       }
+    }
+  }
+  for (const [key, map] of [
+    ["enabledTargetsByRelativePath", value.enabledTargetsByRelativePath],
+    ["enabledTargetsByRelativePathUpdatedAt", value.enabledTargetsByRelativePathUpdatedAt],
+  ] as const) {
+    if (map === undefined) continue;
+    assertMap(map, key);
+    for (const [relativePath, entry] of Object.entries(map)) {
+      assertNormalizedPath(relativePath);
+      if (key === "enabledTargetsByRelativePath") assertStringArray(entry, key);
+      else assertTimestamp(entry, key);
     }
   }
   if (!isRecord(value.fieldsUpdatedAt)) {
@@ -888,10 +935,89 @@ export function assertPortableSyncPreferencesV1(
   }
 }
 
+function invalid(field: string): never {
+  throw new PortableSyncValidationError("PORTABLE_SYNC_INVALID", "Invalid portable field " + field, field);
+}
+
+function assertMap(value: unknown, field: string, keys?: string): asserts value is Record<string, unknown> {
+  if (!isRecord(value)) invalid(field);
+  if (keys) {
+    assertNoForbiddenKeys(value, field);
+    for (const key of Object.keys(value)) if (!keys.split(" ").includes(key)) invalid(field + "." + key);
+  }
+}
+
+function assertTimestamp(value: unknown, field: string) {
+  assertNonEmptyString(value, field);
+  if (!Number.isFinite(Date.parse(value))) invalid(field);
+}
+
+function assertNormalizedPath(key: string) {
+  if (normalizePortableRelativePath(key) !== key || CONTROL_CHAR_PATTERN.test(key)
+    || key.split("/").includes("..") || /^[A-Za-z]:/.test(key)
+    || Object.hasOwn(Object.prototype, key) || key === "prototype") invalid(key);
+}
+
+function assertGroupId(id: unknown) {
+  assertSafeSyncId(id);
+  if (!id.startsWith("vg_") || id.length <= 3) invalid(id);
+}
+
+export function assertPortableVirtualGroups(value: unknown): asserts value is PortableVirtualGroupsV2 {
+  assertMap(value, "virtual-groups", "virtualGroups groupOwnershipBySyncId deletedVirtualGroups");
+  assertMap(value.virtualGroups, "virtualGroups");
+  assertMap(value.deletedVirtualGroups, "deletedVirtualGroups");
+  assertMap(value.groupOwnershipBySyncId, "groupOwnershipBySyncId");
+  for (const [id, group] of Object.entries(value.virtualGroups)) {
+    assertGroupId(id);
+    assertMap(group, id, "id displayName createdAt updatedAt updatedByDeviceId");
+    if (group.id !== id || Object.hasOwn(value.deletedVirtualGroups, id)) invalid(id);
+    assertNonEmptyString(group.displayName, "displayName");
+    assertTimestamp(group.createdAt, "createdAt");
+    assertTimestamp(group.updatedAt, "updatedAt");
+    assertNonEmptyString(group.updatedByDeviceId, "updatedByDeviceId");
+  }
+  for (const [id, tombstone] of Object.entries(value.deletedVirtualGroups)) {
+    assertGroupId(id);
+    assertMap(tombstone, id, "syncId entityKind version deletedAt deletedByDeviceId");
+    if (tombstone.syncId !== id || tombstone.entityKind !== "virtual-group"
+      || typeof tombstone.version !== "number" || !Number.isSafeInteger(tombstone.version) || tombstone.version < 1) invalid(id);
+    assertTimestamp(tombstone.deletedAt, "deletedAt");
+    assertNonEmptyString(tombstone.deletedByDeviceId, "deletedByDeviceId");
+  }
+  for (const [id, rule] of Object.entries(value.groupOwnershipBySyncId)) {
+    assertSafeSyncId(id);
+    assertMap(rule, id, "defaultGroupId defaultGroupUpdatedAt defaultGroupUpdatedByDeviceId leafOwners");
+    if (rule.defaultGroupId != null) assertGroupId(rule.defaultGroupId);
+    if (rule.defaultGroupUpdatedAt !== undefined) assertTimestamp(rule.defaultGroupUpdatedAt, "defaultGroupUpdatedAt");
+    if (rule.defaultGroupUpdatedByDeviceId !== undefined) assertNonEmptyString(rule.defaultGroupUpdatedByDeviceId, "defaultGroupUpdatedByDeviceId");
+    if (rule.leafOwners === undefined) continue;
+    assertMap(rule.leafOwners, "leafOwners");
+    for (const [key, owner] of Object.entries(rule.leafOwners)) {
+      assertNormalizedPath(key);
+      assertMap(owner, key, "groupId updatedAt updatedByDeviceId");
+      if (owner.groupId !== null) assertGroupId(owner.groupId);
+      assertTimestamp(owner.updatedAt, "updatedAt");
+      assertNonEmptyString(owner.updatedByDeviceId, "updatedByDeviceId");
+    }
+  }
+}
+
+/** Only call after checking a transported v1 digest against its original payload. */
+export function upgradePortableState(input: PortableStateEnvelope): PortableStateEnvelopeV2 {
+  if (input.schemaVersion === 2) return input;
+  assertPortableStateManifestMetaV1(input);
+  const upgraded: PortableStateEnvelopeV2 = {
+    ...input, schemaVersion: 2, virtualGroups: {}, groupOwnershipBySyncId: {}, deletedVirtualGroups: {},
+  };
+  upgraded.contentDigest = computePortableContentDigest(upgraded);
+  return upgraded;
+}
+
 export function assertPortableStateEnvelopeV1(
   value: unknown,
   fieldPath = "envelope",
-): asserts value is PortableStateEnvelopeV1 {
+): asserts value is PortableStateEnvelope {
   assertPortableStateManifestMetaV1(value, fieldPath);
   const record = value as Record<string, unknown>;
   if (!isRecord(record.sources)) {
@@ -951,6 +1077,18 @@ export function assertPortableStateEnvelopeV1(
     }
   }
 
+  if (value.schemaVersion === 2) {
+    const { virtualGroups, groupOwnershipBySyncId, deletedVirtualGroups } = record;
+    const groups = { virtualGroups, groupOwnershipBySyncId, deletedVirtualGroups };
+    assertPortableVirtualGroups(groups);
+    for (const id of Object.keys(groups.groupOwnershipBySyncId)) {
+      if (!Object.hasOwn(record.sources, id)) invalid("groupOwnershipBySyncId." + id);
+    }
+  } else if (["virtualGroups", "groupOwnershipBySyncId", "deletedVirtualGroups"].some(key => key in record)
+    || Object.values(record.bindings).some(binding => isRecord(binding)
+      && ("enabledTargetsByRelativePath" in binding || "enabledTargetsByRelativePathUpdatedAt" in binding))) {
+    invalid("v2 fields in v1 state");
+  }
   assertPortableSyncPreferencesV1(record.preferences, `${fieldPath}.preferences`);
 }
 

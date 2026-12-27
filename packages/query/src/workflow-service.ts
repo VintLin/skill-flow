@@ -11,6 +11,8 @@ import type {
   SourceSummaryRecord,
   WorkflowSummary,
 } from "@skill-flow/domain/types";
+import { projectWorkspaceGroups } from "@skill-flow/core-engine/services/group-projection-service";
+import { projectedBindings } from "./virtual-groups.js";
 import { deriveDisplayName } from "@skill-flow/integration/utils/source-id";
 
 type NormalizedSourceBinding = {
@@ -25,6 +27,7 @@ export class WorkflowService {
     lockFile: LockFile,
     audit: DoctorReport | undefined,
     collections: CollectionsFile,
+    includeHiddenId?: string,
   ): WorkflowSummary[] {
     const sourceTitlesById = new Map<string, string>();
     for (const item of manifest.sources) {
@@ -64,7 +67,7 @@ export class WorkflowService {
       }
     }
 
-    return manifest.sources.map((source) => {
+    const base = manifest.sources.map((source): WorkflowSummary => {
       const lock = lockFile.sources[source.id];
       const sourceBinding = manifest.bindings[source.id];
       const bindings = this.sourceBindingToSummaryBinding(sourceBinding, lock?.leafIds ?? []);
@@ -90,6 +93,7 @@ export class WorkflowService {
 
       return {
         source: summarySource,
+        ...(source.kind === "collection" ? { legacyFrozenCollection: true } : {}),
         lock: lock ? this.sourceLockToSummaryLock(lock, source, lockFile) : undefined,
         leafs,
         bindings,
@@ -111,6 +115,44 @@ export class WorkflowService {
             : issueCounts.warning > 0
               ? { healthReason: "audit warnings detected" }
               : {}),
+      };
+    });
+    if (!manifest.virtualGroups && !Object.values(manifest.bindings).some(binding => binding.enabledTargetsByLeafId)) return base;
+    const byId = new Map(base.map(summary => [summary.source.id, summary]));
+    return projectWorkspaceGroups(manifest, lockFile, collections, includeHiddenId).map(group => {
+      const original = byId.get(group.id);
+      if (original && (group.kind === "collection" ||
+          (!group.movedOutGroups.length && !manifest.bindings[group.id]?.enabledTargetsByLeafId))) return original;
+      const leafs = group.leafs.map(leaf => this.leafToSummaryLeaf(leaf, sourceTitlesById.get(leaf.sourceId)));
+      const bindings = projectedBindings(manifest, group);
+      const activeTargetCount = Object.values(bindings.targets).filter(target => target?.enabled).length;
+      const selectionMode = bindings.resolvedSelectedLeafCount === leafs.length ? "all" as const : "selected" as const;
+      if (original) {
+        return {
+          ...original, source: { ...original.source, selectionMode },
+          lock: original.lock && { ...original.lock, leafIds: leafs.map(leaf => leaf.id) },
+          leafs, bindings, activeTargetCount,
+          health: this.resolveHealth(original.lock?.invalidLeafs.length ?? 0,
+            leafs.reduce((sum, leaf) => sum + leaf.metadataWarnings.length, 0), activeTargetCount,
+            Boolean(original.lock), original.issueCounts, false, original.lock?.availability),
+          ...(group.movedOutGroups.length ? {
+            movedOutGroups: group.movedOutGroups,
+            movedOutLeafCount: group.movedOutGroups.reduce((sum, entry) => sum + entry.count, 0),
+          } : {}),
+        };
+      }
+      const record = manifest.virtualGroups![group.id]!;
+      const unavailable = group.sources.filter(source => source.availability === "missing" || source.availability === "blocked");
+      const blocked = !leafs.length || unavailable.length === group.sources.length;
+      const partial = group.missingLeafRefs.length > 0 || unavailable.length > 0;
+      return {
+        source: { id: group.id, locator: `virtual-group:${group.id}`, kind: "virtual-group",
+          displayName: group.displayName, originalDisplayName: group.displayName, addedAt: record.createdAt, selectionMode },
+        lock: undefined, leafs, bindings, activeTargetCount,
+        health: blocked ? "BLOCKED" : partial ? "PARTIAL" : activeTargetCount ? "ACTIVE" : "INACTIVE",
+        ...(blocked || partial ? { healthReason: "Group members unavailable" } : {}),
+        virtualGroupMeta: { memberSourceCount: group.sources.length, sources: group.sources,
+          ...(group.missingLeafRefs.length ? { missingLeafRefs: group.missingLeafRefs } : {}) },
       };
     });
   }

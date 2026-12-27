@@ -43,6 +43,9 @@ final class HomeScreenContainer {
             showImportPage: { [weak state] in
                 state?.view.currentRoute = .importPage
             },
+            showVirtualGroupOrganizer: { [weak state] selectedGroupId in
+                state?.view.currentRoute = .virtualGroupOrganizer(selectedGroupId: selectedGroupId)
+            },
             showUsage: { [weak state] in
                 state?.view.currentRoute = .usage
             },

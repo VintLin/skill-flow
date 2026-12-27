@@ -21,6 +21,12 @@ enum BridgeCommand: String, Codable, Sendable, CaseIterable {
     case createCollection = "create-collection"
     case mergeGroups = "merge-groups"
     case restoreCollectionSources = "restore-collection-sources"
+    case virtualGroupCatalog = "virtual-group-catalog"
+    case upsertVirtualGroup = "upsert-virtual-group"
+    case assignToVirtualGroup = "assign-to-virtual-group"
+    case dissolveVirtualGroup = "dissolve-virtual-group"
+    case previewLegacyCollectionUpgrade = "preview-legacy-collection-upgrade"
+    case upgradeLegacyCollection = "upgrade-legacy-collection"
     case doctor
     case adoptExternalSource = "adopt-external-source"
     case migrateExternalSkill = "migrate-external-skill"
@@ -72,7 +78,8 @@ enum BridgeHelperTerminationRole: Sendable, Equatable {
 extension BridgeCommand {
     var helperTerminationRole: BridgeHelperTerminationRole {
         switch self {
-        case .commitImportSource,
+        case .upsertVirtualGroup, .assignToVirtualGroup, .dissolveVirtualGroup, .upgradeLegacyCollection,
+             .commitImportSource,
              .importSource,
              .migrateExternalSkill,
              .absorbLocalScanSkill,
@@ -90,7 +97,8 @@ extension BridgeCommand {
             return .durableMutation
         case .prepareImportSource:
             return .preparation
-        case .searchImportGroups,
+        case .virtualGroupCatalog, .previewLegacyCollectionUpgrade,
+             .searchImportGroups,
              .scanLocalImportGroups,
              .inspectSkillSecurity,
              .previewImportSource,
@@ -139,6 +147,12 @@ extension BridgeCommand {
              .createCollection,
              .mergeGroups,
              .restoreCollectionSources,
+             .virtualGroupCatalog,
+             .upsertVirtualGroup,
+             .assignToVirtualGroup,
+             .dissolveVirtualGroup,
+             .previewLegacyCollectionUpgrade,
+             .upgradeLegacyCollection,
              .renameSource,
              .togglePin,
              .doctor,
@@ -452,4 +466,225 @@ struct PortableSyncReconcilePayload: Decodable, Sendable {
     let summary: String
     let warnings: [BridgeIssue]?
     let workspace: AnyCodable?
+}
+
+// MARK: - Virtual Skill Groups & Legacy Collection Upgrade
+
+enum TargetSelectionTriState: String, Codable, Equatable, Hashable, Sendable {
+    case all
+    case partial
+    case none
+
+    var isEnabled: Bool {
+        self != .none
+    }
+
+    var isPartial: Bool {
+        self == .partial
+    }
+
+    static func from(rawValue: String?, fallbackEnabled: Bool) -> TargetSelectionTriState {
+        if let rawValue, let parsed = TargetSelectionTriState(rawValue: rawValue) {
+            return parsed
+        }
+        return fallbackEnabled ? .all : .none
+    }
+}
+
+struct VirtualGroupRecordPayload: Codable, Equatable, Identifiable, Sendable {
+    let id: String
+    let displayName: String
+    let createdAt: String
+    let updatedAt: String
+}
+
+struct VirtualGroupLeafRefPayload: Codable, Equatable, Hashable, Sendable {
+    let sourceId: String
+    let leafId: String?
+    let relativePath: String?
+
+    init(sourceId: String, leafId: String? = nil, relativePath: String? = nil) {
+        self.sourceId = sourceId
+        self.leafId = leafId
+        self.relativePath = relativePath
+    }
+
+    var bridgePayload: [String: Any] {
+        var dict: [String: Any] = ["sourceId": sourceId]
+        if let leafId, !leafId.isEmpty { dict["leafId"] = leafId }
+        if let relativePath, !relativePath.isEmpty { dict["relativePath"] = relativePath }
+        return dict
+    }
+}
+
+struct VirtualGroupSourceSummary: Codable, Equatable, Identifiable, Sendable {
+    var id: String { sourceId }
+    let sourceId: String
+    let displayName: String
+    let locator: String
+    let kind: String
+    let localMode: String?
+    let availability: String?
+    let totalLeafCount: Int
+    let assignedLeafCount: Int
+    let isHiddenInHome: Bool
+    let isWholeSource: Bool
+    let checkoutPath: String?
+
+    var isLiveLocalSource: Bool {
+        localMode?.lowercased() == "live"
+    }
+
+    var isMissingAvailability: Bool {
+        availability?.lowercased() == "missing"
+    }
+}
+
+struct VirtualGroupMeta: Equatable, Sendable {
+    let memberSourceCount: Int
+    let sources: [VirtualGroupSourceSummary]
+    let missingLeafRefs: [VirtualGroupLeafRefPayload]
+}
+
+struct MovedOutGroupSummary: Codable, Equatable, Identifiable, Sendable {
+    var id: String { groupId }
+    let groupId: String
+    let displayName: String
+    let count: Int
+}
+
+struct VirtualGroupOwnershipRulePayload: Equatable, Sendable {
+    let defaultGroupId: String?
+    /// Maps normalized relativePath -> groupId (nil means explicitly kept at origin source).
+    let leafOwners: [String: String?]
+}
+
+struct VirtualGroupCatalogLeaf: Equatable, Identifiable, Sendable {
+    let id: String
+    let sourceId: String
+    let linkName: String
+    let name: String
+    let title: String?
+    let description: String
+    let relativePath: String
+    let ownerGroupId: String?
+
+    var displayTitle: String {
+        let preferred = title?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let preferred, !preferred.isEmpty { return preferred }
+        let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedName.isEmpty { return trimmedName }
+        return linkName
+    }
+}
+
+struct VirtualGroupCatalogSource: Equatable, Identifiable, Sendable {
+    var id: String { sourceId }
+    let sourceId: String
+    let displayName: String
+    let kind: String
+    let locator: String
+    let localMode: String?
+    let availability: String?
+    let checkoutPath: String?
+    let isHiddenInHome: Bool
+    let totalLeafCount: Int
+    let assignedLeafCount: Int
+    let eligible: Bool
+    let leafs: [VirtualGroupCatalogLeaf]
+    let rule: VirtualGroupOwnershipRulePayload?
+
+    var isLiveLocalSource: Bool {
+        localMode?.lowercased() == "live"
+    }
+
+    var isMissingAvailability: Bool {
+        availability?.lowercased() == "missing"
+    }
+}
+
+struct LegacyCollectionCatalogItem: Equatable, Identifiable, Sendable {
+    let id: String
+    let displayName: String
+    let hiddenSourceIds: [String]
+    let memberCount: Int
+}
+
+struct VirtualGroupCatalogPayload: Equatable, Sendable {
+    let virtualGroups: [VirtualGroupRecordPayload]
+    let sources: [VirtualGroupCatalogSource]
+    let legacyCollections: [LegacyCollectionCatalogItem]
+
+    static let empty = VirtualGroupCatalogPayload(
+        virtualGroups: [],
+        sources: [],
+        legacyCollections: []
+    )
+}
+
+struct VirtualGroupUpsertInput: Equatable, Sendable {
+    let groupId: String?
+    let displayName: String?
+    let wholeSourceIds: [String]?
+    let leafRefs: [VirtualGroupLeafRefPayload]?
+    let explicitOriginLeafRefs: [VirtualGroupLeafRefPayload]?
+    let includeExceptions: Bool?
+
+    init(
+        groupId: String? = nil,
+        displayName: String? = nil,
+        wholeSourceIds: [String]? = nil,
+        leafRefs: [VirtualGroupLeafRefPayload]? = nil,
+        explicitOriginLeafRefs: [VirtualGroupLeafRefPayload]? = nil,
+        includeExceptions: Bool? = nil
+    ) {
+        self.groupId = groupId
+        self.displayName = displayName
+        self.wholeSourceIds = wholeSourceIds
+        self.leafRefs = leafRefs
+        self.explicitOriginLeafRefs = explicitOriginLeafRefs
+        self.includeExceptions = includeExceptions
+    }
+
+    var bridgePayload: [String: AnyCodable] {
+        var payload: [String: AnyCodable] = [:]
+        if let groupId, !groupId.isEmpty { payload["groupId"] = AnyCodable(groupId) }
+        if let displayName, !displayName.isEmpty { payload["displayName"] = AnyCodable(displayName) }
+        if let wholeSourceIds { payload["wholeSourceIds"] = AnyCodable(wholeSourceIds) }
+        if let leafRefs { payload["leafRefs"] = AnyCodable(leafRefs.map(\.bridgePayload)) }
+        if let explicitOriginLeafRefs {
+            payload["explicitOriginLeafRefs"] = AnyCodable(explicitOriginLeafRefs.map(\.bridgePayload))
+        }
+        if let includeExceptions { payload["includeExceptions"] = AnyCodable(includeExceptions) }
+        return payload
+    }
+}
+
+struct LegacyCollectionUpgradeMember: Codable, Equatable, Identifiable, Sendable {
+    var id: String { "\(snapshotLeafId):\(sourceId):\(relativePath)" }
+    let snapshotLeafId: String
+    let sourceId: String
+    let relativePath: String
+    /// "live-reference" | "local-copy"
+    let action: String
+    let leafId: String?
+
+    var isLiveReference: Bool {
+        action == "live-reference"
+    }
+}
+
+struct LegacyCollectionUpgradePreview: Codable, Equatable, Sendable {
+    let collectionId: String
+    let displayName: String
+    /// "merge" | "create"
+    let collectionKind: String
+    let members: [LegacyCollectionUpgradeMember]
+    let liveReferenceCount: Int
+    let localCopyCount: Int
+}
+
+struct LegacyCollectionUpgradeResult: Codable, Equatable, Sendable {
+    let group: VirtualGroupRecordPayload
+    let recoveredSourceIds: [String]
 }

@@ -6,6 +6,7 @@ import {
   type BridgeResponse,
   isJsonObject,
   parseLocalMode,
+  parseVirtualGroupInput,
   parseRemoteFiles,
   parseAbsorbLocalScanSkill,
   parseSyncConfirmation,
@@ -292,6 +293,40 @@ const bridgeCommandHandlers = {
     const sourceId = expectString(payload.sourceId, "sourceId", "rename-source");
     const displayName = expectPossiblyEmptyString(payload.displayName, "displayName", "rename-source");
     return runBridgeResult(request, () => app.renameSource(sourceId, displayName));
+  },
+  "virtual-group-catalog": (app, request) => runBridgeResult(request, () => app.listVirtualGroupCatalog()),
+  "upsert-virtual-group": (app, request) => {
+    const input = parseVirtualGroupInput(request.payload);
+    return runBridgeResult(request, () => app.upsertVirtualGroup(input));
+  },
+  "assign-to-virtual-group": (app, request) => {
+    const payload = expectObjectPayload(request.payload, request.command);
+    const input = parseVirtualGroupInput(payload);
+    const groupId = expectString(payload.groupId, "groupId", request.command);
+    const sourceId = expectOptionalString(payload.sourceId, "sourceId", request.command);
+    const leafId = expectOptionalString(payload.leafId, "leafId", request.command);
+    const relativePath = expectOptionalString(payload.relativePath, "relativePath", request.command);
+    if (!sourceId && !input.wholeSourceIds?.length && !input.leafRefs?.length && !input.explicitOriginLeafRefs?.length) {
+      throw new Error("Specify a source or skill to assign.");
+    }
+    if (leafId === "" || relativePath === "") throw new Error("Empty skill reference.");
+    return runBridgeResult(request, () => app.assignToVirtualGroup({ ...input, groupId,
+      ...(sourceId ? { sourceId } : {}), ...(leafId ? { leafId } : {}), ...(relativePath ? { relativePath } : {}) }));
+  },
+  "dissolve-virtual-group": (app, request) => {
+    const payload = expectObjectPayload(request.payload, request.command);
+    const id = expectString(payload.groupId, "groupId", request.command);
+    return runBridgeResult(request, () => app.dissolveVirtualGroup(id));
+  },
+  "preview-legacy-collection-upgrade": (app, request) => {
+    const payload = expectObjectPayload(request.payload, request.command);
+    const id = expectString(payload.collectionId, "collectionId", request.command);
+    return runBridgeResult(request, () => app.previewLegacyCollectionUpgrade(id));
+  },
+  "upgrade-legacy-collection": (app, request) => {
+    const payload = expectObjectPayload(request.payload, request.command);
+    const id = expectString(payload.collectionId, "collectionId", request.command);
+    return runBridgeResult(request, () => app.upgradeLegacyCollection(id));
   },
   "create-collection": async (app, request) => {
     const payload = expectObjectPayload(request.payload, "create-collection");
@@ -922,6 +957,7 @@ function expectDraftBinding(value: JsonValue | undefined): DraftBinding {
     throw new Error("Field 'draft.selectedLeafIds' must be a string array.");
   }
   const enabledTargets = parseOptionalStringArray(value.enabledTargets, "draft.enabledTargets") ?? [];
+  const enabledTargetsByLeafId = parseOptionalStringArrayMap(value.enabledTargetsByLeafId, "draft.enabledTargetsByLeafId");
   const directLeafIdsByTarget = parseOptionalStringArrayMap(
     value.directLeafIdsByTarget,
     "draft.directLeafIdsByTarget",
@@ -932,6 +968,7 @@ function expectDraftBinding(value: JsonValue | undefined): DraftBinding {
   return {
     selectedLeafIds,
     enabledTargets: enabledTargets as DraftBinding["enabledTargets"],
+    ...(enabledTargetsByLeafId ? { enabledTargetsByLeafId } : {}),
     ...(directLeafIdsByTarget ? { directLeafIdsByTarget } : {}),
     ...(expectedUpdatedAt ? { expectedUpdatedAt } : {}),
   };

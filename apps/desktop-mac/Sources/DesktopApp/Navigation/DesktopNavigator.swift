@@ -35,6 +35,10 @@ final class DesktopNavigator {
         currentRoute = .importPage
     }
 
+    func showVirtualGroupOrganizer(selectedGroupId: String? = nil) {
+        currentRoute = .virtualGroupOrganizer(selectedGroupId: selectedGroupId)
+    }
+
     func showUsage() {
         currentRoute = .usage
     }

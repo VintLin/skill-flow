@@ -12,6 +12,7 @@ func usageColorIndex(for value: String) -> Int {
 enum Page: Equatable {
     case home
     case importPage
+    case virtualGroupOrganizer(selectedGroupId: String? = nil)
     case usage
     case settings
     case detail(sourceId: String)
@@ -534,6 +535,21 @@ struct GroupCardTarget: Identifiable, Equatable {
     let label: String
     let shortLabel: String
     let isEnabled: Bool
+    let selectionState: TargetSelectionTriState
+
+    init(
+        id: String,
+        label: String,
+        shortLabel: String,
+        isEnabled: Bool,
+        selectionState: TargetSelectionTriState? = nil
+    ) {
+        self.id = id
+        self.label = label
+        self.shortLabel = shortLabel
+        self.isEnabled = isEnabled
+        self.selectionState = selectionState ?? (isEnabled ? .all : .none)
+    }
 }
 
 struct GroupCardStats: Equatable {
@@ -570,6 +586,11 @@ struct GroupCardModel: Identifiable, Equatable {
     let localMode: String?
     let availability: String?
     let duplicateLeafs: [DuplicateLeafPayload]
+    let virtualGroupMeta: VirtualGroupMeta?
+    let movedOutLeafCount: Int
+    let movedOutGroups: [MovedOutGroupSummary]
+    let legacyFrozenCollection: Bool
+    let isExternalOwnership: Bool
 
     init(
         id: String,
@@ -597,7 +618,12 @@ struct GroupCardModel: Identifiable, Equatable {
         privateNote: String? = nil,
         localMode: String? = nil,
         availability: String? = nil,
-        duplicateLeafs: [DuplicateLeafPayload] = []
+        duplicateLeafs: [DuplicateLeafPayload] = [],
+        virtualGroupMeta: VirtualGroupMeta? = nil,
+        movedOutLeafCount: Int = 0,
+        movedOutGroups: [MovedOutGroupSummary] = [],
+        legacyFrozenCollection: Bool = false,
+        isExternalOwnership: Bool = false
     ) {
         self.id = id
         self.title = title
@@ -625,6 +651,11 @@ struct GroupCardModel: Identifiable, Equatable {
         self.localMode = localMode
         self.availability = availability
         self.duplicateLeafs = duplicateLeafs
+        self.virtualGroupMeta = virtualGroupMeta
+        self.movedOutLeafCount = movedOutLeafCount
+        self.movedOutGroups = movedOutGroups
+        self.legacyFrozenCollection = legacyFrozenCollection
+        self.isExternalOwnership = isExternalOwnership
     }
 
     var isLiveLocalSource: Bool {
@@ -633,6 +664,18 @@ struct GroupCardModel: Identifiable, Equatable {
 
     var isMissingAvailability: Bool {
         availability?.lowercased() == "missing"
+    }
+
+    var isVirtualGroup: Bool {
+        sourceKind.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "virtual-group"
+    }
+
+    var isLegacyFrozenCollection: Bool {
+        legacyFrozenCollection || sourceKind.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "collection"
+    }
+
+    var canJoinVirtualGroup: Bool {
+        !isVirtualGroup && !isLegacyFrozenCollection && !isExternalOwnership
     }
 
     var hasCustomDisplayName: Bool {
@@ -659,6 +702,44 @@ struct DetailSkill: Identifiable, Equatable, Sendable {
     let documentContent: String
     let isEnabled: Bool
     let warningCount: Int
+    let sourceTitle: String?
+    let memberSourceId: String?
+
+    init(
+        id: String,
+        title: String,
+        summary: String,
+        version: String?,
+        author: String,
+        originLabel: String,
+        starCount: Int?,
+        folderPath: String?,
+        relativeFolderPath: String?,
+        documents: [DocumentTab],
+        detailLines: [String],
+        documentContent: String,
+        isEnabled: Bool,
+        warningCount: Int,
+        sourceTitle: String? = nil,
+        memberSourceId: String? = nil
+    ) {
+        self.id = id
+        self.title = title
+        self.summary = summary
+        self.version = version
+        self.author = author
+        self.originLabel = originLabel
+        self.starCount = starCount
+        self.folderPath = folderPath
+        self.relativeFolderPath = relativeFolderPath
+        self.documents = documents
+        self.detailLines = detailLines
+        self.documentContent = documentContent
+        self.isEnabled = isEnabled
+        self.warningCount = warningCount
+        self.sourceTitle = sourceTitle
+        self.memberSourceId = memberSourceId
+    }
 }
 
 struct MetadataEntry: Identifiable, Equatable, Sendable {
@@ -776,6 +857,21 @@ struct DetailTarget: Identifiable, Equatable, Sendable {
     let label: String
     let shortLabel: String
     let isEnabled: Bool
+    let selectionState: TargetSelectionTriState
+
+    init(
+        id: String,
+        label: String,
+        shortLabel: String,
+        isEnabled: Bool,
+        selectionState: TargetSelectionTriState? = nil
+    ) {
+        self.id = id
+        self.label = label
+        self.shortLabel = shortLabel
+        self.isEnabled = isEnabled
+        self.selectionState = selectionState ?? (isEnabled ? .all : .none)
+    }
 }
 
 struct FileTreeItem: Identifiable, Equatable, Sendable {
@@ -899,6 +995,12 @@ struct DetailViewData {
     let localMode: String?
     let availability: String?
     let duplicateLeafs: [DuplicateLeafPayload]
+    let sourceKind: String
+    let virtualGroupSources: [VirtualGroupSourceSummary]
+    let missingLeafRefs: [VirtualGroupLeafRefPayload]
+    let movedOutGroups: [MovedOutGroupSummary]
+    let movedOutLeafCount: Int
+    let legacyFrozenCollection: Bool
 
     init(
         sourceId: String,
@@ -934,7 +1036,13 @@ struct DetailViewData {
         skills: [DetailSkill],
         localMode: String? = nil,
         availability: String? = nil,
-        duplicateLeafs: [DuplicateLeafPayload] = []
+        duplicateLeafs: [DuplicateLeafPayload] = [],
+        sourceKind: String = "unknown",
+        virtualGroupSources: [VirtualGroupSourceSummary] = [],
+        missingLeafRefs: [VirtualGroupLeafRefPayload] = [],
+        movedOutGroups: [MovedOutGroupSummary] = [],
+        movedOutLeafCount: Int = 0,
+        legacyFrozenCollection: Bool = false
     ) {
         self.sourceId = sourceId
         self.revision = revision
@@ -970,6 +1078,12 @@ struct DetailViewData {
         self.localMode = localMode
         self.availability = availability
         self.duplicateLeafs = duplicateLeafs
+        self.sourceKind = sourceKind
+        self.virtualGroupSources = virtualGroupSources
+        self.missingLeafRefs = missingLeafRefs
+        self.movedOutGroups = movedOutGroups
+        self.movedOutLeafCount = movedOutLeafCount
+        self.legacyFrozenCollection = legacyFrozenCollection
     }
 
     var hasCustomDisplayName: Bool {

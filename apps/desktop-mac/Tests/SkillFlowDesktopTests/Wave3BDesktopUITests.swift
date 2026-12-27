@@ -215,16 +215,16 @@ final class Wave3BDesktopUITests: XCTestCase {
 
     // MARK: - Home Top Bar, Relocate Local Source & Legacy Collection Unpack
 
-    func testHomeTopBarFixedControlsWidthReflectsFourButtonsAfterRetiringGroupEditor() {
+    func testHomeTopBarFixedControlsWidthReflectsFiveButtonsWithGroupOrganizer() {
         let withoutIndicator = MainView.fixedHomeMainHeaderControlsWidth(
             reservedHorizontalPadding: MainView.homeMainHeaderHorizontalPadding,
             includesSidebarToggle: false,
             includesUpdateIndicator: false
         )
-        let expectedWithoutIndicator = (MainView.toolbarButtonSize * 4)
+        let expectedWithoutIndicator = (MainView.toolbarButtonSize * 5)
             + MainView.homeMainHeaderBrandWidth
             + MainView.homeMainHeaderHorizontalPadding
-            + (MainView.homeMainHeaderItemSpacing * 6)
+            + (MainView.homeMainHeaderItemSpacing * 7)
         XCTAssertEqual(withoutIndicator, expectedWithoutIndicator)
 
         let withIndicator = MainView.fixedHomeMainHeaderControlsWidth(

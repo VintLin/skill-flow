@@ -17,12 +17,42 @@ final class GroupConfiguration {
     struct Configuration: Equatable {
         var selectedLeafIds: [String]
         var enabledTargets: [String]
+        var enabledTargetsByLeafId: [String: [String]]?
         var expectedUpdatedAt: String?
 
-        init(selectedLeafIds: [String], enabledTargets: [String], expectedUpdatedAt: String? = nil) {
+        init(
+            selectedLeafIds: [String],
+            enabledTargets: [String],
+            enabledTargetsByLeafId: [String: [String]]? = nil,
+            expectedUpdatedAt: String? = nil
+        ) {
             self.selectedLeafIds = selectedLeafIds
             self.enabledTargets = enabledTargets
+            self.enabledTargetsByLeafId = enabledTargetsByLeafId
             self.expectedUpdatedAt = expectedUpdatedAt
+        }
+
+        func effectiveTargets(for leafId: String) -> [String] {
+            enabledTargetsByLeafId?[leafId] ?? enabledTargets
+        }
+
+        func targetSelectionState(for targetId: String, leafIds: [String]) -> TargetSelectionTriState {
+            guard !leafIds.isEmpty else {
+                return enabledTargets.contains(targetId) ? .all : .none
+            }
+            guard let overrides = enabledTargetsByLeafId, !overrides.isEmpty else {
+                return enabledTargets.contains(targetId) ? .all : .none
+            }
+            var enabledCount = 0
+            for leafId in leafIds {
+                let targets = overrides[leafId] ?? enabledTargets
+                if targets.contains(targetId) {
+                    enabledCount += 1
+                }
+            }
+            if enabledCount == 0 { return .none }
+            if enabledCount == leafIds.count { return .all }
+            return .partial
         }
     }
 
@@ -44,6 +74,7 @@ final class GroupConfiguration {
         let selectedLeafIds: [String]
         let enabledTargets: [String]
         let targetLeafIdsByTarget: [String: [String]]
+        let enabledTargetsByLeafId: [String: [String]]?
 
         init(
             sourceId: String,
@@ -52,7 +83,8 @@ final class GroupConfiguration {
             leafs: [Leaf],
             selectedLeafIds: [String],
             enabledTargets: [String],
-            targetLeafIdsByTarget: [String: [String]]
+            targetLeafIdsByTarget: [String: [String]],
+            enabledTargetsByLeafId: [String: [String]]? = nil
         ) {
             self.sourceId = sourceId
             self.ownership = ownership
@@ -61,6 +93,7 @@ final class GroupConfiguration {
             self.selectedLeafIds = selectedLeafIds
             self.enabledTargets = enabledTargets
             self.targetLeafIdsByTarget = targetLeafIdsByTarget
+            self.enabledTargetsByLeafId = enabledTargetsByLeafId
         }
     }
 
@@ -266,7 +299,8 @@ final class GroupConfiguration {
     func edit(
         sourceId: String,
         scope: ProjectScopeSelection,
-        intent: EditIntent
+        intent: EditIntent,
+        forceCommit: Bool = false
     ) {
         guard let entry = entry(for: sourceId, scope: scope) else { return }
         guard entry.snapshot.ownership != "external" else {
@@ -281,7 +315,7 @@ final class GroupConfiguration {
         }
 
         let normalized = normalize(nextConfiguration)
-        guard normalized != entry.desired else { return }
+        guard forceCommit || normalized != entry.desired else { return }
         entry.desired = normalized
         entry.detail = nil
         entry.failureResponse = nil
@@ -378,6 +412,7 @@ final class GroupConfiguration {
                     scope: key.scope,
                     selectedLeafIds: submitted.selectedLeafIds,
                     enabledTargets: submitted.enabledTargets,
+                    enabledTargetsByLeafId: submitted.enabledTargetsByLeafId,
                     expectedUpdatedAt: submitted.expectedUpdatedAt
                 )
                 self.finishSave(for: key, entry: entry, submitted: submitted, response: response)
@@ -405,6 +440,7 @@ final class GroupConfiguration {
         let hasPendingUserChanges =
             entry.desired.selectedLeafIds != submitted.selectedLeafIds
             || entry.desired.enabledTargets != submitted.enabledTargets
+            || entry.desired.enabledTargetsByLeafId != submitted.enabledTargetsByLeafId
         entry.desired.expectedUpdatedAt = acknowledged.expectedUpdatedAt
         onResponse?(response)
         onWarnings?(response.warnings)
@@ -451,6 +487,7 @@ final class GroupConfiguration {
             return Configuration(
                 selectedLeafIds: configuration.selectedLeafIds,
                 enabledTargets: configuration.enabledTargets,
+                enabledTargetsByLeafId: configuration.enabledTargetsByLeafId,
                 expectedUpdatedAt: configuration.expectedUpdatedAt ?? entry.desired.expectedUpdatedAt
             )
         case .setSkill(let identifier, let enabled):
@@ -464,6 +501,7 @@ final class GroupConfiguration {
             return Configuration(
                 selectedLeafIds: Array(selected),
                 enabledTargets: entry.desired.enabledTargets,
+                enabledTargetsByLeafId: entry.desired.enabledTargetsByLeafId,
                 expectedUpdatedAt: entry.desired.expectedUpdatedAt
             )
         case .setTarget(let identifier, let enabled):
@@ -477,6 +515,31 @@ final class GroupConfiguration {
                       !availableTargetIds.contains(identifier) {
                 return nil
             }
+            if let existingOverrides = entry.desired.enabledTargetsByLeafId,
+               !existingOverrides.isEmpty,
+               !entry.snapshot.leafs.isEmpty {
+                var perLeaf: [String: [String]] = [:]
+                var unionTargets = Set<String>()
+                for leaf in entry.snapshot.leafs {
+                    var leafTargets = Set(existingOverrides[leaf.id] ?? entry.desired.enabledTargets)
+                    if enabled {
+                        leafTargets.insert(identifier)
+                    } else {
+                        leafTargets.remove(identifier)
+                    }
+                    let sortedLeafTargets = Array(leafTargets).sorted()
+                    perLeaf[leaf.id] = sortedLeafTargets
+                    unionTargets.formUnion(sortedLeafTargets)
+                }
+                let sortedUnion = Array(unionTargets).sorted()
+                let compacted = perLeaf.filter { $0.value != sortedUnion }
+                return Configuration(
+                    selectedLeafIds: entry.desired.selectedLeafIds,
+                    enabledTargets: sortedUnion,
+                    enabledTargetsByLeafId: compacted.isEmpty ? nil : compacted,
+                    expectedUpdatedAt: entry.desired.expectedUpdatedAt
+                )
+            }
             var targets = Set(entry.desired.enabledTargets)
             if enabled {
                 targets.insert(identifier)
@@ -486,6 +549,7 @@ final class GroupConfiguration {
             return Configuration(
                 selectedLeafIds: entry.desired.selectedLeafIds,
                 enabledTargets: Array(targets),
+                enabledTargetsByLeafId: nil,
                 expectedUpdatedAt: entry.desired.expectedUpdatedAt
             )
         }
@@ -533,7 +597,8 @@ final class GroupConfiguration {
 
         return normalize(Configuration(
             selectedLeafIds: selectedLeafIds,
-            enabledTargets: snapshot.enabledTargets
+            enabledTargets: snapshot.enabledTargets,
+            enabledTargetsByLeafId: snapshot.enabledTargetsByLeafId
         ))
     }
 
@@ -549,6 +614,19 @@ final class GroupConfiguration {
         guard let data = response.data?.value as? [String: Any] else { return fallback }
         let summary = data["summary"] as? [String: Any] ?? data
         let responseDraft = data["draft"] as? [String: Any]
+        let responseOverrides: [String: [String]]? = {
+            if let map = responseDraft?["enabledTargetsByLeafId"] as? [String: [String]] {
+                return map
+            }
+            if let map = summary["enabledTargetsByLeafId"] as? [String: [String]] {
+                return map
+            }
+            if let bindings = summary["bindings"] as? [String: Any],
+               let map = bindings["enabledTargetsByLeafId"] as? [String: [String]] {
+                return map
+            }
+            return fallback.enabledTargetsByLeafId
+        }()
         return normalize(Configuration(
             selectedLeafIds: summary["selectedLeafIds"] as? [String]
                 ?? responseDraft?["selectedLeafIds"] as? [String]
@@ -556,6 +634,7 @@ final class GroupConfiguration {
             enabledTargets: summary["enabledTargets"] as? [String]
                 ?? responseDraft?["enabledTargets"] as? [String]
                 ?? fallback.enabledTargets,
+            enabledTargetsByLeafId: responseOverrides,
             expectedUpdatedAt: summary["expectedUpdatedAt"] as? String
                 ?? responseDraft?["expectedUpdatedAt"] as? String
                 ?? fallback.expectedUpdatedAt
@@ -563,9 +642,15 @@ final class GroupConfiguration {
     }
 
     private func normalize(_ configuration: Configuration) -> Configuration {
-        Configuration(
+        let normalizedTargets = Array(Set(configuration.enabledTargets)).sorted()
+        let normalizedOverrides: [String: [String]]? = configuration.enabledTargetsByLeafId.flatMap { raw in
+            let cleaned = raw.mapValues { Array(Set($0)).sorted() }
+            return cleaned.isEmpty ? nil : cleaned
+        }
+        return Configuration(
             selectedLeafIds: Array(Set(configuration.selectedLeafIds)).sorted(),
-            enabledTargets: Array(Set(configuration.enabledTargets)).sorted(),
+            enabledTargets: normalizedTargets,
+            enabledTargetsByLeafId: normalizedOverrides,
             expectedUpdatedAt: configuration.expectedUpdatedAt
         )
     }
@@ -580,7 +665,8 @@ extension GroupConfiguration.SourceSnapshot {
             leafs: summary.leafs.map { .init(id: $0.id, linkName: $0.linkName) },
             selectedLeafIds: summary.selectedLeafIds,
             enabledTargets: summary.enabledTargets,
-            targetLeafIdsByTarget: summary.targetLeafIdsByTarget
+            targetLeafIdsByTarget: summary.targetLeafIdsByTarget,
+            enabledTargetsByLeafId: summary.enabledTargetsByLeafId
         )
     }
 }

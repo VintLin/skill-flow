@@ -1,15 +1,18 @@
 import {
   assertPortableStateEnvelopeV1, assertPortableStateManifestMetaV1, assertSafeSyncId,
-  computePortableContentDigest, normalizeSkillRouterName, type PortableStateEnvelopeV1,
+  computePortableContentDigest, normalizeSkillRouterName, assertPortableVirtualGroups, upgradePortableState,
+  type PortableStateEnvelope, type PortableStateEnvelopeV2,
 } from "@skill-flow/domain";
 
 export type PortableBundleFiles = Record<string, string>;
 
-export function serializePortableBundle(envelope: PortableStateEnvelopeV1): PortableBundleFiles {
-  const { sources, bindings, tombstones, preferences, ...meta } = envelope;
+export function serializePortableBundle(envelope: PortableStateEnvelope): PortableBundleFiles {
+  assertPortableStateEnvelopeV1(envelope);
+  const { sources, bindings, tombstones, preferences, virtualGroups, groupOwnershipBySyncId,
+    deletedVirtualGroups, ...meta } = upgradePortableState(envelope);
   const json = (value: unknown) => JSON.stringify(value, null, 2) + "\n";
   const files: PortableBundleFiles = {
-    "manifest-meta.json": json(meta),
+    "virtual-groups.json": json({ virtualGroups, groupOwnershipBySyncId, deletedVirtualGroups }),
     "tombstones.json": json(tombstones),
     "preferences.json": json(preferences),
   };
@@ -19,6 +22,9 @@ export function serializePortableBundle(envelope: PortableStateEnvelopeV1): Port
       files[`${directory}/${id}.json`] = json(value);
     }
   }
+  files["manifest-meta.json"] = json(meta);
+  // Apply the same allowlist and integrity checks in both directions.
+  parsePortableBundle(files);
   return files;
 }
 
@@ -36,7 +42,7 @@ function checkPath(value: string) {
 }
 
 /** Validate the transport boundary before merge, network access or authority initialization. */
-export function parsePortableBundle(files: PortableBundleFiles): PortableStateEnvelopeV1 {
+export function parsePortableBundle(files: PortableBundleFiles): PortableStateEnvelopeV2 {
   if (!files || typeof files !== "object" || Array.isArray(files)) throw new Error("Expected portable bundle files.");
   const read = (name: string): unknown => {
     const raw = files[name];
@@ -49,9 +55,12 @@ export function parsePortableBundle(files: PortableBundleFiles): PortableStateEn
   const meta = read("manifest-meta.json");
   assertPortableStateManifestMetaV1(meta);
   fields(meta, "schemaVersion deviceId revision exportedAt contentDigest");
+  const groups = meta.schemaVersion === 2 ? read("virtual-groups.json") : undefined;
+  if (groups !== undefined) assertPortableVirtualGroups(groups);
   const entities: Record<string, Record<string, unknown>> = { sources: {}, bindings: {} };
   for (const name of Object.keys(files)) {
     if (["manifest-meta.json", "tombstones.json", "preferences.json"].includes(name)) continue;
+    if (groups && name === "virtual-groups.json") continue;
     const match = /^(sources|bindings)\/([^/]+)\.json$/.exec(name);
     if (!match || match[0] !== name) throw new Error(`Unsafe portable bundle path '${name}'.`);
     const id = match[2];
@@ -59,7 +68,7 @@ export function parsePortableBundle(files: PortableBundleFiles): PortableStateEn
     if (Object.hasOwn(Object.prototype, id)) throw new Error("Unsafe syncId.");
     entities[match[1]!]![id] = read(name);
   }
-  const envelope: unknown = { ...meta, ...entities, tombstones: read("tombstones.json"), preferences: read("preferences.json") };
+  const envelope: unknown = { ...meta, ...entities, ...groups, tombstones: read("tombstones.json"), preferences: read("preferences.json") };
   assertPortableStateEnvelopeV1(envelope);
   for (const source of Object.values(envelope.sources)) {
     fields(source, "syncId kind localMode canonicalLocator displayName enabled requestedPath originBranch pinnedVersion updatedAt updatedByDeviceId");
@@ -70,7 +79,7 @@ export function parsePortableBundle(files: PortableBundleFiles): PortableStateEn
       || source.originBranch?.startsWith("-")) throw new Error("Unsafe portable source locator.");
   }
   for (const binding of Object.values(envelope.bindings)) {
-    fields(binding, "syncId selectionMode selectedRelativePaths enabledTargets directRelativePathsByTarget fieldsUpdatedAt updatedByDeviceId");
+    fields(binding, "syncId selectionMode selectedRelativePaths enabledTargets enabledTargetsByRelativePath enabledTargetsByRelativePathUpdatedAt directRelativePathsByTarget fieldsUpdatedAt updatedByDeviceId");
     fields(binding.fieldsUpdatedAt, "selectionMode selectedRelativePaths enabledTargets directRelativePathsByTarget");
     binding.selectedRelativePaths.forEach(checkPath);
     for (const paths of Object.values(binding.directRelativePathsByTarget ?? {})) paths?.forEach(checkPath);
@@ -111,5 +120,5 @@ export function parsePortableBundle(files: PortableBundleFiles): PortableStateEn
     fields(override, "strategy reason updatedAt");
   }
   if (computePortableContentDigest(envelope) !== meta.contentDigest) throw new Error("Portable bundle digest mismatch.");
-  return envelope;
+  return upgradePortableState(envelope);
 }

@@ -32,7 +32,13 @@ enum DetailRevision {
         skills: [DetailSkill],
         localMode: String? = nil,
         availability: String? = nil,
-        duplicateLeafs: [DuplicateLeafPayload] = []
+        duplicateLeafs: [DuplicateLeafPayload] = [],
+        sourceKind: String = "unknown",
+        virtualGroupSources: [VirtualGroupSourceSummary] = [],
+        missingLeafRefs: [VirtualGroupLeafRefPayload] = [],
+        movedOutGroups: [MovedOutGroupSummary] = [],
+        movedOutLeafCount: Int = 0,
+        legacyFrozenCollection: Bool = false
     ) -> String {
         let components: [String] = [
             sourceId,
@@ -68,6 +74,12 @@ enum DetailRevision {
             localMode ?? "",
             availability ?? "",
             signature(duplicateLeafs),
+            sourceKind,
+            signature(virtualGroupSources),
+            signature(missingLeafRefs),
+            signature(movedOutGroups),
+            String(movedOutLeafCount),
+            legacyFrozenCollection ? "1" : "0",
         ]
         return components.joined(separator: "\u{1e}")
     }

@@ -54,10 +54,20 @@ final class SourceManagement {
         let selectedLeafIds: [String]
         let enabledTargets: [String]
         let targetLeafIdsByTarget: [String: [String]]
+        let targetSelectionStateByTarget: [String: String]
+        let enabledTargetsByLeafId: [String: [String]]?
+        let virtualGroupMeta: VirtualGroupMeta?
+        let movedOutLeafCount: Int
+        let movedOutGroups: [MovedOutGroupSummary]
+        let legacyFrozenCollection: Bool
         let health: String
         let warningCount: Int
         let errorCount: Int
         let updatedAt: String
+
+        var isVirtualGroup: Bool {
+            sourceKind.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "virtual-group"
+        }
 
         init(
             sourceId: String,
@@ -72,6 +82,12 @@ final class SourceManagement {
             selectedLeafIds: [String],
             enabledTargets: [String],
             targetLeafIdsByTarget: [String: [String]],
+            targetSelectionStateByTarget: [String: String] = [:],
+            enabledTargetsByLeafId: [String: [String]]? = nil,
+            virtualGroupMeta: VirtualGroupMeta? = nil,
+            movedOutLeafCount: Int = 0,
+            movedOutGroups: [MovedOutGroupSummary] = [],
+            legacyFrozenCollection: Bool = false,
             health: String,
             warningCount: Int,
             errorCount: Int,
@@ -91,6 +107,12 @@ final class SourceManagement {
             self.selectedLeafIds = selectedLeafIds
             self.enabledTargets = enabledTargets
             self.targetLeafIdsByTarget = targetLeafIdsByTarget
+            self.targetSelectionStateByTarget = targetSelectionStateByTarget
+            self.enabledTargetsByLeafId = enabledTargetsByLeafId
+            self.virtualGroupMeta = virtualGroupMeta
+            self.movedOutLeafCount = movedOutLeafCount
+            self.movedOutGroups = movedOutGroups
+            self.legacyFrozenCollection = legacyFrozenCollection
             self.health = health
             self.warningCount = warningCount
             self.errorCount = errorCount
@@ -111,6 +133,42 @@ final class SourceManagement {
                 selectedLeafIds: selectedLeafIds,
                 enabledTargets: enabledTargets,
                 targetLeafIdsByTarget: targetLeafIdsByTarget,
+                targetSelectionStateByTarget: targetSelectionStateByTarget,
+                enabledTargetsByLeafId: enabledTargetsByLeafId,
+                virtualGroupMeta: virtualGroupMeta,
+                movedOutLeafCount: movedOutLeafCount,
+                movedOutGroups: movedOutGroups,
+                legacyFrozenCollection: legacyFrozenCollection,
+                health: health,
+                warningCount: warningCount,
+                errorCount: errorCount,
+                updatedAt: updatedAt,
+                sourceMetadata: sourceMetadata
+            )
+        }
+
+        func withTargetSelectionState(_ targetId: String, state: String) -> WorkflowSummary {
+            var updatedMap = targetSelectionStateByTarget
+            updatedMap[targetId] = state
+            return WorkflowSummary(
+                sourceId: sourceId,
+                sourceKind: sourceKind,
+                ownership: ownership,
+                sourceDisplayName: sourceDisplayName,
+                sourceOriginalDisplayName: sourceOriginalDisplayName,
+                sourceLocator: sourceLocator,
+                sourceCanonicalRepo: sourceCanonicalRepo,
+                selectionMode: selectionMode,
+                leafs: leafs,
+                selectedLeafIds: selectedLeafIds,
+                enabledTargets: enabledTargets,
+                targetLeafIdsByTarget: targetLeafIdsByTarget,
+                targetSelectionStateByTarget: updatedMap,
+                enabledTargetsByLeafId: enabledTargetsByLeafId,
+                virtualGroupMeta: virtualGroupMeta,
+                movedOutLeafCount: movedOutLeafCount,
+                movedOutGroups: movedOutGroups,
+                legacyFrozenCollection: legacyFrozenCollection,
                 health: health,
                 warningCount: warningCount,
                 errorCount: errorCount,
@@ -354,6 +412,27 @@ final class SourceManagement {
         }
     }
 
+    func applyUpdatedSummaryPayload(_ rawSummary: Any?) {
+        guard let summaryDict = rawSummary as? [String: Any],
+              let parsed = parseSummaryPayload(summaryDict) else {
+            return
+        }
+        if let index = allSummaries.firstIndex(where: { $0.sourceId == parsed.sourceId }) {
+            allSummaries[index] = parsed
+            summariesById[parsed.sourceId] = parsed
+        }
+    }
+
+    func setTargetSelectionState(sourceId: String, targetId: String, state: String) {
+        guard let existing = summary(for: sourceId),
+              let index = allSummaries.firstIndex(where: { $0.sourceId == sourceId }) else {
+            return
+        }
+        let updated = existing.withTargetSelectionState(targetId, state: state)
+        allSummaries[index] = updated
+        summariesById[sourceId] = updated
+    }
+
     func pruneStateMaps(allowedSourceIds: Set<String>) {
         let removedInspectSourceIds = Set(
             inspectRequestTasksBySourceId.keys
@@ -425,6 +504,21 @@ final class SourceManagement {
         return normalized
     }
 
+    private func parseStringArrayMap(_ value: Any?) -> [String: [String]]? {
+        guard let rawMap = value as? [String: Any], !rawMap.isEmpty else {
+            return nil
+        }
+        var result: [String: [String]] = [:]
+        for (key, rawTargets) in rawMap {
+            let trimmedKey = key.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmedKey.isEmpty, let targets = rawTargets as? [String] else {
+                continue
+            }
+            result[trimmedKey] = normalizedTargets(targets)
+        }
+        return result.isEmpty ? nil : result
+    }
+
     private func parseBootstrapData(_ value: Any?) {
         parseWorkspaceState(value)
         guard let data = value as? [String: Any] else { return }
@@ -455,9 +549,11 @@ final class SourceManagement {
                 guard let draftObject = rawDraft as? [String: Any] else { continue }
                 let selectedLeafIds = uniqueSorted(draftObject["selectedLeafIds"] as? [String] ?? [])
                 let enabledTargets = normalizedTargets(draftObject["enabledTargets"] as? [String] ?? [])
+                let enabledTargetsByLeafId = parseStringArrayMap(draftObject["enabledTargetsByLeafId"])
                 globalConfigurations[sourceId] = GroupConfiguration.Configuration(
                     selectedLeafIds: selectedLeafIds,
-                    enabledTargets: enabledTargets
+                    enabledTargets: enabledTargets,
+                    enabledTargetsByLeafId: enabledTargetsByLeafId
                 )
             }
         }
@@ -469,9 +565,11 @@ final class SourceManagement {
                     guard let draftObject = rawDraft as? [String: Any] else { continue }
                     let selectedLeafIds = uniqueSorted(draftObject["selectedLeafIds"] as? [String] ?? [])
                     let enabledTargets = normalizedTargets(draftObject["enabledTargets"] as? [String] ?? [])
+                    let enabledTargetsByLeafId = parseStringArrayMap(draftObject["enabledTargetsByLeafId"])
                     projectConfigurations[projectId, default: [:]][sourceId] = GroupConfiguration.Configuration(
                         selectedLeafIds: selectedLeafIds,
                         enabledTargets: enabledTargets,
+                        enabledTargetsByLeafId: enabledTargetsByLeafId,
                         expectedUpdatedAt: draftObject["expectedUpdatedAt"] as? String
                     )
                 }
@@ -840,15 +938,31 @@ final class SourceManagement {
 
             var enabledTargets: [String] = []
             var targetLeafIdsByTarget: [String: [String]] = [:]
+            var targetSelectionStateByTarget: [String: String] = [:]
 
             for (targetId, rawBinding) in targets {
                 guard let binding = rawBinding as? [String: Any] else { continue }
                 let leafIds = uniqueSorted(binding["leafIds"] as? [String] ?? [])
                 targetLeafIdsByTarget[targetId] = leafIds
-                if (binding["enabled"] as? Bool) == true {
+                let enabled = (binding["enabled"] as? Bool) == true
+                if enabled {
                     enabledTargets.append(targetId)
                 }
+                if let selectionState = binding["selectionState"] as? String {
+                    targetSelectionStateByTarget[targetId] = selectionState
+                } else {
+                    targetSelectionStateByTarget[targetId] = enabled ? "all" : "none"
+                }
             }
+
+            let enabledTargetsByLeafId = parseStringArrayMap(bindings["enabledTargetsByLeafId"])
+
+            let virtualGroupMeta = BridgePayloadDecoder.virtualGroupMeta(from: summary["virtualGroupMeta"])
+            let movedOutGroups = BridgePayloadDecoder.movedOutGroups(from: summary["movedOutGroups"])
+            let movedOutLeafCount = (summary["movedOutLeafCount"] as? Int)
+                ?? movedOutGroups.reduce(0) { $0 + $1.count }
+            let legacyFrozenCollection = (summary["legacyFrozenCollection"] as? Bool)
+                ?? (kind.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "collection")
 
             let issueCounts = summary["issueCounts"] as? [String: Int] ?? [:]
             let warningCount = issueCounts["warning"] ?? 0
@@ -867,6 +981,12 @@ final class SourceManagement {
                 selectedLeafIds: selectedLeafIds,
                 enabledTargets: normalizedTargets(enabledTargets),
                 targetLeafIdsByTarget: targetLeafIdsByTarget,
+                targetSelectionStateByTarget: targetSelectionStateByTarget,
+                enabledTargetsByLeafId: enabledTargetsByLeafId,
+                virtualGroupMeta: virtualGroupMeta,
+                movedOutLeafCount: movedOutLeafCount,
+                movedOutGroups: movedOutGroups,
+                legacyFrozenCollection: legacyFrozenCollection,
                 health: summary["health"] as? String ?? "UNKNOWN",
                 warningCount: warningCount,
                 errorCount: errorCount,

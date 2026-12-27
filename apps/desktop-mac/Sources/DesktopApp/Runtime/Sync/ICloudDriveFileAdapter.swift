@@ -9,6 +9,17 @@ actor ICloudDriveFileAdapter: ICloudDriveStorageAdapter {
         case pendingDownload
     }
 
+    private struct ManifestVersion: Decodable {
+        let schemaVersion: Int
+    }
+
+    private static func version(_ data: Data) throws -> Int {
+        let version = try JSONDecoder().decode(ManifestVersion.self, from: data).schemaVersion
+        guard version == 1 || version == 2 else { throw ICloudDriveAdapterError.unsupportedSchema(version) }
+        return version
+    }
+
+    static let groupsRelativePath = "virtual-groups.json"
     static let manifestMetaRelativePath = "manifest-meta.json"
 
     private let root: URL
@@ -82,6 +93,16 @@ actor ICloudDriveFileAdapter: ICloudDriveStorageAdapter {
             if files.isEmpty {
                 return .empty
             }
+            guard let meta = files[Self.manifestMetaRelativePath] else {
+                return .incomplete(pendingFiles: [Self.manifestMetaRelativePath])
+            }
+            let version = try Self.version(meta)
+            if version == 2, files[Self.groupsRelativePath] == nil {
+                return .incomplete(pendingFiles: [Self.groupsRelativePath])
+            }
+            if version == 1, files[Self.groupsRelativePath] != nil {
+                throw ICloudDriveAdapterError.incompleteBundle
+            }
             return .ready(
                 files: files,
                 remoteToken: Self.remoteToken(for: files[Self.manifestMetaRelativePath])
@@ -110,9 +131,20 @@ actor ICloudDriveFileAdapter: ICloudDriveStorageAdapter {
         let manifestMetaURL = root.appendingPathComponent(Self.manifestMetaRelativePath, isDirectory: false)
         // Optimistic concurrency pre-check before mutating any entity files.
         try coordinate(manifestMetaURL, .read) { target in
-            let currentToken = try readCurrentRemoteToken(at: target)
+            let current = try readCurrentManifest(at: target)
+            let currentToken = Self.remoteToken(for: current)
             guard currentToken == expectedRemoteToken else {
                 throw ICloudDriveAdapterError.remoteConflict
+            }
+            if let current { _ = try Self.version(current) }
+            // The coordinator supplies only changed files. Check the resulting directory before mutation.
+            let remaining = Set(index.paths).union(files.keys).subtracting(deletions)
+            if !remaining.isEmpty {
+                guard remaining.contains(Self.manifestMetaRelativePath),
+                      let meta = files[Self.manifestMetaRelativePath] ?? current,
+                      try Self.version(meta) == 2, remaining.contains(Self.groupsRelativePath) else {
+                    throw ICloudDriveAdapterError.incompleteBundle
+                }
             }
         }
 
@@ -150,7 +182,8 @@ actor ICloudDriveFileAdapter: ICloudDriveStorageAdapter {
 
         // Verify optimistic concurrency and commit manifest-meta.json LAST via atomic replace.
         try coordinate(manifestMetaURL, .write(.forReplacing)) { target in
-            let currentToken = try readCurrentRemoteToken(at: target)
+            let current = try readCurrentManifest(at: target)
+            let currentToken = Self.remoteToken(for: current)
             guard currentToken == expectedRemoteToken else {
                 throw ICloudDriveAdapterError.remoteConflict
             }
@@ -167,7 +200,7 @@ actor ICloudDriveFileAdapter: ICloudDriveStorageAdapter {
         }
     }
 
-    private func readCurrentRemoteToken(at url: URL) throws -> String? {
+    private func readCurrentManifest(at url: URL) throws -> Data? {
         try validateParents(of: url)
         let parent = url.deletingLastPathComponent()
         for name in [".\(url.lastPathComponent).icloud", "\(url.lastPathComponent).icloud"] {
@@ -178,7 +211,7 @@ actor ICloudDriveFileAdapter: ICloudDriveStorageAdapter {
         guard let type = try itemType(url) else { return nil }
         guard type == .typeRegular else { throw BundleError.invalidPath(url.lastPathComponent) }
         guard try isDownloaded(url) else { throw BundleError.pendingDownload }
-        return Self.remoteToken(for: try Data(contentsOf: url))
+        return try Data(contentsOf: url)
     }
 
     private func inventory() throws -> (paths: [String], pending: [String]) {
@@ -231,7 +264,7 @@ actor ICloudDriveFileAdapter: ICloudDriveStorageAdapter {
     }
 
     private static func validate(_ path: String) throws {
-        if ["manifest-meta.json", "tombstones.json", "preferences.json"].contains(path) { return }
+        if [manifestMetaRelativePath, groupsRelativePath, "tombstones.json", "preferences.json"].contains(path) { return }
         let parts = path.split(separator: "/", omittingEmptySubsequences: false)
         guard parts.count == 2, parts[0] == "sources" || parts[0] == "bindings",
               parts[1].hasSuffix(".json"), !parts[1].hasPrefix("."),

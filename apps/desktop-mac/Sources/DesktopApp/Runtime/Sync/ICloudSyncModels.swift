@@ -17,9 +17,15 @@ enum ICloudUnavailableReason: String, Error, Sendable, Equatable, Codable {
 
 enum ICloudDriveAdapterError: Error, LocalizedError, Sendable, Equatable {
     case remoteConflict
+    case unsupportedSchema(Int)
+    case incompleteBundle
 
     var errorDescription: String? {
         switch self {
+        case .unsupportedSchema(let version):
+            return "Unsupported iCloud sync schema version \(version)."
+        case .incompleteBundle:
+            return "Incomplete iCloud sync bundle."
         case .remoteConflict:
             return "iCloud sync bundle changed remotely."
         }

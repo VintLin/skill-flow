@@ -29,6 +29,7 @@ import {
   projectRecordFields,
   toCompactListItem,
 } from "./views/agent-views.js";
+import { registerVirtualGroupCommands } from "./commands/virtual-groups.js";
 import { registerMetaCommands } from "./commands/meta.js";
 import { registerInspectCommand } from "./commands/inspect.js";
 import { registerApplyCommand } from "./commands/apply.js";
@@ -55,6 +56,7 @@ program
   .version(packageJson.version);
 
 registerMetaCommands(program);
+registerVirtualGroupCommands(program, getApp);
 registerInspectCommand(program, getApp);
 registerApplyCommand(program, getApp);
 registerImportCommand(program, getApp);

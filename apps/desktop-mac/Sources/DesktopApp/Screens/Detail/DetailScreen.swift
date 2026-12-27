@@ -150,6 +150,7 @@ struct DetailScreen: View {
     @State private var isEditingTags = false
     @State private var noteDraft = ""
     @State private var noteKey = ""
+    @State private var linkedSourceToUninstall: VirtualGroupSourceSummary?
 
     private let detailHeaderMinHeight: CGFloat = DetailSidebarLayout.headerMinHeight
     private let detailToggleWidth: CGFloat = 34
@@ -268,6 +269,7 @@ struct DetailScreen: View {
                                 detailSkillListRow(
                                     groupId: groupId,
                                     skill: skill,
+                                    showsSourceSubtitle: detail?.isVirtualGroup == true || detail?.isLegacyFrozenCollection == true,
                                     isConfigurationReadOnly: isConfigurationReadOnly
                                 )
                             }
@@ -444,11 +446,45 @@ struct DetailScreen: View {
         }
         .task(id: "\(groupId):\(selectedSkill?.id ?? "group")") {
             if showingGroupOverview {
+                guard detail?.isVirtualGroup != true else { return }
                 let leafIds = detail?.skills.map(\.id) ?? []
                 guard !leafIds.isEmpty else { return }
                 await container.inspectGroupSecurity(sourceId: groupId, leafIds: leafIds)
             } else if let selectedSkill {
-                await container.inspectSkillSecurity(sourceId: groupId, leafId: selectedSkill.id)
+                await container.inspectSkillSecurity(
+                    sourceId: selectedSkill.memberSourceId ?? groupId,
+                    leafId: selectedSkill.id
+                )
+            }
+        }
+        .confirmationDialog(
+            t("virtual_group.linked_source.uninstall.confirm_title"),
+            isPresented: Binding(
+                get: { linkedSourceToUninstall != nil },
+                set: { if !$0 { linkedSourceToUninstall = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            Button(t("group_card.action.delete"), role: .destructive) {
+                guard let target = linkedSourceToUninstall else { return }
+                linkedSourceToUninstall = nil
+                Task {
+                    await container.onDeleteLinkedSource?(target.sourceId)
+                }
+            }
+            Button(t("settings.action.cancel"), role: .cancel) {
+                linkedSourceToUninstall = nil
+            }
+        } message: {
+            if let target = linkedSourceToUninstall {
+                Text(
+                    t(
+                        "virtual_group.linked_source.uninstall.confirm_message",
+                        target.displayName,
+                        detail?.title ?? groupId,
+                        target.assignedLeafCount
+                    )
+                )
             }
         }
         .confirmationDialog(
@@ -535,7 +571,10 @@ struct DetailScreen: View {
         VStack(alignment: .leading, spacing: 12) {
             detailTagRail(groupId: groupId)
             detailNoteSection(sourceId: groupId)
-            if let detail, !detail.skills.isEmpty {
+            if let detail, !detail.isVirtualGroup, !detail.movedOutGroups.isEmpty {
+                detailMovedOutGroupsBanner(detail: detail)
+            }
+            if let detail, !detail.skills.isEmpty, !detail.isVirtualGroup {
                 detailGroupSecuritySummaryRow(groupId: groupId, detail: detail)
             }
             detailAgentRail(
@@ -545,11 +584,276 @@ struct DetailScreen: View {
                 isConfigurationReadOnly: isConfigurationReadOnly
             )
 
+            if let detail, detail.isVirtualGroup {
+                detailLinkedSourcesSection(detail: detail)
+            }
+
             if let detail, !detail.groupDocuments.isEmpty {
                 detailGroupDocuments(detail, groupId: groupId)
             } else {
                 detailGroupDocumentsLoadingPlaceholder()
             }
+        }
+    }
+
+    private func detailMovedOutGroupsBanner(detail: DetailViewModel) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Image(systemName: "square.stack.3d.up")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(AppTheme.brand(for: accent, in: theme))
+                Text(t("virtual_group.detail.moved_out_banner", detail.movedOutLeafCount))
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(AppTheme.textPrimary(for: theme))
+            }
+
+            WrappingHStack(horizontalSpacing: 6, verticalSpacing: 6) {
+                ForEach(detail.movedOutGroups) { group in
+                    Button {
+                        container.onOpenGroupDetail?(group.groupId)
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text(group.displayName)
+                                .font(.system(size: 11, weight: .semibold))
+                            Text("(\(group.count))")
+                                .font(.system(size: 10.5, design: .monospaced))
+                            Image(systemName: "arrow.right")
+                                .font(.system(size: 9, weight: .semibold))
+                        }
+                        .foregroundStyle(AppTheme.brand(for: accent, in: theme))
+                        .padding(.horizontal, 9)
+                        .frame(height: 24)
+                        .background(AppTheme.brand(for: accent, in: theme).opacity(theme == .dark ? 0.16 : 0.10))
+                        .clipShape(RoundedRectangle(cornerRadius: 6))
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 6)
+                                .stroke(AppTheme.brand(for: accent, in: theme).opacity(0.28), lineWidth: 0.5)
+                        }
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(AppTheme.documentBlock(for: theme))
+        .clipShape(RoundedRectangle(cornerRadius: 10))
+        .overlay {
+            RoundedRectangle(cornerRadius: 10)
+                .stroke(AppTheme.cardBorder(for: theme), lineWidth: 0.5)
+        }
+    }
+
+    private func detailLinkedSourcesSection(detail: DetailViewModel) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Text(t("virtual_group.detail.linked_sources"))
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(AppTheme.textMuted(for: theme))
+                    .textCase(.uppercase)
+                Text("\(detail.virtualGroupSources.count)")
+                    .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(AppTheme.textMuted(for: theme))
+            }
+
+            if detail.virtualGroupSources.isEmpty {
+                Text(t("virtual_group.detail.linked_sources_empty"))
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(AppTheme.textMuted(for: theme))
+                    .padding(12)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(AppTheme.documentBlock(for: theme))
+                    .clipShape(RoundedRectangle(cornerRadius: 10))
+            } else {
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(detail.virtualGroupSources) { source in
+                        detailLinkedSourceRow(source)
+                    }
+                }
+            }
+        }
+    }
+
+    private func detailLinkedSourceRow(_ source: VirtualGroupSourceSummary) -> some View {
+        let repoURL = resolvedRepoURL(from: source.locator)
+
+        return HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 6) {
+                    Text(source.displayName)
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(AppTheme.textPrimary(for: theme))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+
+                    if source.isLiveLocalSource {
+                        detailPillBadge("LIVE", color: AppTheme.brand(for: accent, in: theme))
+                    } else {
+                        detailPillBadge(source.kind.uppercased(), color: AppTheme.textMuted(for: theme))
+                    }
+
+                    if source.isWholeSource {
+                        detailPillBadge(
+                            t("virtual_group.detail.whole_source_included"),
+                            color: AppTheme.brand(for: accent, in: theme)
+                        )
+                    }
+
+                    if source.isMissingAvailability {
+                        detailPillBadge(
+                            t("group_card.status.folder_missing"),
+                            color: AppTheme.statusWarning(for: theme)
+                        )
+                    }
+                }
+
+                Text(
+                    t(
+                        "virtual_group.detail.linked_source_count",
+                        source.assignedLeafCount,
+                        source.totalLeafCount
+                    )
+                )
+                .font(.system(size: 11))
+                .foregroundStyle(AppTheme.textMuted(for: theme))
+            }
+
+            Spacer(minLength: 8)
+
+            HStack(spacing: 6) {
+                if let repoURL {
+                    linkedSourceActionButton(
+                        title: t("virtual_group.linked_source.open_repo"),
+                        systemName: "arrow.up.right.square",
+                        color: AppTheme.textPrimary(for: theme)
+                    ) {
+                        openExternalURL(repoURL)
+                    }
+                }
+
+                if let checkoutPath = source.checkoutPath, !checkoutPath.isEmpty {
+                    linkedSourceActionButton(
+                        title: t("detail.live.reveal_in_finder"),
+                        systemName: "folder",
+                        color: AppTheme.textPrimary(for: theme)
+                    ) {
+                        openPath(checkoutPath)
+                    }
+                }
+
+                if source.isMissingAvailability, container.onRelocateLinkedSource != nil {
+                    linkedSourceActionButton(
+                        title: t("group_card.action.locate_folder"),
+                        systemName: "folder.badge.questionmark",
+                        color: AppTheme.statusWarning(for: theme)
+                    ) {
+                        presentRelocateLinkedSourcePanel(sourceId: source.sourceId)
+                    }
+                }
+
+                if container.onUpdateLinkedSource != nil {
+                    linkedSourceActionButton(
+                        title: t("group_card.action.update"),
+                        systemName: "arrow.clockwise",
+                        color: AppTheme.brand(for: accent, in: theme)
+                    ) {
+                        Task {
+                            await container.onUpdateLinkedSource?(source.sourceId)
+                        }
+                    }
+                }
+
+                if container.onDeleteLinkedSource != nil {
+                    linkedSourceActionButton(
+                        title: t("group_card.action.delete"),
+                        systemName: "trash",
+                        color: AppTheme.statusError(for: theme)
+                    ) {
+                        linkedSourceToUninstall = source
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .background(AppTheme.documentBlock(for: theme))
+        .clipShape(RoundedRectangle(cornerRadius: 10))
+        .overlay {
+            RoundedRectangle(cornerRadius: 10)
+                .stroke(AppTheme.cardBorder(for: theme), lineWidth: 0.5)
+        }
+    }
+
+    private func linkedSourceActionButton(
+        title: String,
+        systemName: String,
+        color: Color,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            HStack(spacing: 4) {
+                Image(systemName: systemName)
+                    .font(.system(size: 10.5, weight: .semibold))
+                Text(title)
+                    .font(.system(size: 10.5, weight: .medium))
+                    .lineLimit(1)
+            }
+            .foregroundStyle(color)
+            .padding(.horizontal, 8)
+            .frame(height: 26)
+            .background(AppTheme.pageBackground(for: theme))
+            .clipShape(RoundedRectangle(cornerRadius: 6))
+            .overlay {
+                RoundedRectangle(cornerRadius: 6)
+                    .stroke(AppTheme.cardBorder(for: theme), lineWidth: 0.5)
+            }
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func detailPillBadge(_ text: String, color: Color) -> some View {
+        Text(text)
+            .font(.system(size: 9.5, weight: .semibold))
+            .foregroundStyle(color)
+            .padding(.horizontal, 5)
+            .padding(.vertical, 1)
+            .background(color.opacity(theme == .dark ? 0.18 : 0.12))
+            .clipShape(RoundedRectangle(cornerRadius: 4))
+            .overlay {
+                RoundedRectangle(cornerRadius: 4)
+                    .stroke(color.opacity(0.30), lineWidth: 0.5)
+            }
+            .fixedSize()
+    }
+
+    private func resolvedRepoURL(from locator: String) -> String? {
+        let trimmed = locator.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.hasPrefix("https://") || trimmed.hasPrefix("http://") {
+            return trimmed
+        }
+        if trimmed.hasPrefix("git@github.com:") {
+            let repo = trimmed
+                .replacingOccurrences(of: "git@github.com:", with: "")
+                .replacingOccurrences(of: ".git", with: "")
+            return "https://github.com/\(repo)"
+        }
+        return nil
+    }
+
+    private func presentRelocateLinkedSourcePanel(sourceId: String) {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.canCreateDirectories = false
+        panel.prompt = t("group_card.action.locate_folder.panel_prompt")
+
+        guard panel.runModal() == .OK, let path = panel.url?.path else {
+            return
+        }
+
+        Task {
+            await container.onRelocateLinkedSource?(sourceId, path)
         }
     }
 
@@ -790,6 +1094,7 @@ struct DetailScreen: View {
 
                 detailHeaderActionButtons(
                     sourceId: container.sourceId,
+                    detail: detail,
                     title: detail?.title ?? fallbackTitle,
                     originalDisplayName: detail?.originalDisplayName ?? fallbackTitle,
                     isUpdating: isUpdating
@@ -810,11 +1115,58 @@ struct DetailScreen: View {
 
     private func detailHeaderActionButtons(
         sourceId: String?,
+        detail: DetailViewModel?,
         title: String,
         originalDisplayName: String,
         isUpdating: Bool
     ) -> some View {
         HStack(spacing: 8) {
+            if let sourceId, detail?.isVirtualGroup == true, let onEdit = container.onEditVirtualGroupMembers {
+                Button {
+                    onEdit(sourceId)
+                } label: {
+                    HStack(spacing: 5) {
+                        actionIcon(.groupEditor, size: 12)
+                            .foregroundStyle(AppTheme.brand(for: accent, in: theme))
+                        Text(t("virtual_group.detail.edit_members"))
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(AppTheme.brand(for: accent, in: theme))
+                            .lineLimit(1)
+                    }
+                    .padding(.horizontal, 10)
+                    .frame(height: 32)
+                    .background(AppTheme.brand(for: accent, in: theme).opacity(theme == .dark ? 0.18 : 0.11))
+                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 8)
+                            .stroke(AppTheme.brand(for: accent, in: theme).opacity(0.32), lineWidth: 0.5)
+                    }
+                }
+                .buttonStyle(.plain)
+            } else if let sourceId, detail?.isLegacyFrozenCollection == true, let onUpgrade = container.onUpgradeLegacyCollection {
+                Button {
+                    onUpgrade(sourceId)
+                } label: {
+                    HStack(spacing: 5) {
+                        actionIcon(.groupEditor, size: 12)
+                            .foregroundStyle(AppTheme.statusWarning(for: theme))
+                        Text(t("virtual_group.action.upgrade_legacy"))
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(AppTheme.statusWarning(for: theme))
+                            .lineLimit(1)
+                    }
+                    .padding(.horizontal, 10)
+                    .frame(height: 32)
+                    .background(AppTheme.statusWarning(for: theme).opacity(theme == .dark ? 0.18 : 0.11))
+                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 8)
+                            .stroke(AppTheme.statusWarning(for: theme).opacity(0.32), lineWidth: 0.5)
+                    }
+                }
+                .buttonStyle(.plain)
+            }
+
             if container.onRenameGroup != nil, let sourceId {
                 detailHeaderIconButton(systemName: "pencil", help: t("group_card.action.rename")) {
                     container.onRenameGroup?(sourceId, title, originalDisplayName)
@@ -822,7 +1174,9 @@ struct DetailScreen: View {
             }
 
             detailHeaderIconButton(actionIcon: .update,
-                help: t("group_card.action.update"),
+                help: detail?.isVirtualGroup == true
+                    ? t("virtual_group.action.update_linked_sources")
+                    : t("group_card.action.update"),
                 isUpdating: isUpdating
             ) {
                 Task { await container.updateCurrentGroup() }
@@ -924,7 +1278,11 @@ struct DetailScreen: View {
 
     private func detailHeaderMetadataRow(stats: GroupCardStats, skillCount: Int?) -> some View {
         HStack(spacing: 10) {
-            if container.viewModel?.isLiveLocalSource == true {
+            if container.viewModel?.isVirtualGroup == true {
+                detailPillBadge(t("virtual_group.badge"), color: AppTheme.brand(for: accent, in: theme))
+            } else if container.viewModel?.isLegacyFrozenCollection == true {
+                detailPillBadge(t("virtual_group.legacy.badge"), color: AppTheme.statusWarning(for: theme))
+            } else if container.viewModel?.isLiveLocalSource == true {
                 Text("LIVE")
                     .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
                     .foregroundStyle(AppTheme.brand(for: accent, in: theme))
@@ -1036,6 +1394,7 @@ struct DetailScreen: View {
     private func detailSkillListRow(
         groupId: String,
         skill: DetailViewModel.DetailSkill,
+        showsSourceSubtitle: Bool = false,
         isConfigurationReadOnly: Bool
     ) -> some View {
         let isPending = screenState.pendingDetailSkillIdByGroup[groupId] == skill.id
@@ -1064,7 +1423,15 @@ struct DetailScreen: View {
                     }
                 }
 
-                detailInfoRow(version: skill.version, documentContent: skill.documentContent, fontSize: detailSidebarMetaSize)
+                if showsSourceSubtitle, let sourceTitle = skill.sourceTitle, !sourceTitle.isEmpty {
+                    Text(sourceTitle)
+                        .font(.system(size: detailSidebarMetaSize, weight: .regular))
+                        .foregroundStyle(AppTheme.textMuted(for: theme))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                } else {
+                    detailInfoRow(version: skill.version, documentContent: skill.documentContent, fontSize: detailSidebarMetaSize)
+                }
             }
             .frame(maxHeight: .infinity, alignment: .center)
 
@@ -1248,18 +1615,21 @@ struct DetailScreen: View {
                     }
 
                     ForEach(detail?.targets ?? []) { target in
+                        let isPartial = target.selectionState == .partial
+                        let isFullyOn = target.selectionState == .all
+                        let isActive = target.selectionState != .none
                         Button {
                             Task {
                                 await container.setTargetEnabled(
                                     target.id,
-                                    enabled: !target.isEnabled,
-                                    expectedCurrentEnabled: target.isEnabled,
+                                    enabled: !isFullyOn,
+                                    expectedCurrentEnabled: isFullyOn,
                                     sourceId: groupId
                                 )
                             }
                         } label: {
-                            HStack(spacing: 10) {
-                                let foreground = agentIconForeground(isEnabled: target.isEnabled)
+                            HStack(spacing: 8) {
+                                let foreground = agentIconForeground(isEnabled: isActive)
                                 if let asset = AgentIconLibrary.renderAsset(
                                     for: target.id,
                                     foreground: foreground,
@@ -1282,20 +1652,42 @@ struct DetailScreen: View {
                                     .font(.system(size: 11, weight: .semibold))
                                     .foregroundStyle(AppTheme.textPrimary(for: theme))
                                     .lineLimit(1)
+
+                                if isPartial {
+                                    Circle()
+                                        .fill(AppTheme.statusWarning(for: theme))
+                                        .frame(width: 6, height: 6)
+                                }
                             }
                             .padding(.horizontal, 14)
                             .frame(height: detailAgentItemHeight)
-                            .background(target.isEnabled ? AppTheme.brand(for: accent, in: theme).opacity(0.18) : AppTheme.documentBlock(for: theme))
+                            .background(
+                                isFullyOn
+                                    ? AppTheme.brand(for: accent, in: theme).opacity(0.18)
+                                    : (isPartial
+                                        ? AppTheme.statusWarning(for: theme).opacity(theme == .dark ? 0.22 : 0.16)
+                                        : AppTheme.documentBlock(for: theme))
+                            )
                             .clipShape(RoundedRectangle(cornerRadius: 10))
+                            .overlay {
+                                if isPartial {
+                                    RoundedRectangle(cornerRadius: 10)
+                                        .stroke(
+                                            AppTheme.statusWarning(for: theme).opacity(0.55),
+                                            style: StrokeStyle(lineWidth: 1, dash: [3, 2])
+                                        )
+                                }
+                            }
                         }
                         .buttonStyle(.plain)
                         .disabled(isConfigurationReadOnly)
+                        .help(isPartial ? t("virtual_group.agent.partial_tooltip", target.label) : target.label)
                         .desktopMotionChip(
                             kind: .pill,
                             theme: theme,
                             accent: accent,
                             isEnabled: !isConfigurationReadOnly,
-                            isSelected: target.isEnabled
+                            isSelected: isFullyOn
                         )
                     }
 

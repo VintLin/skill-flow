@@ -38,6 +38,36 @@ export const CLI_COMMAND_MANIFEST: readonly CliCommandSpec[] = [
     options: ["--ids", "--warnings", "--compact", "--status <health>", "--target <id>", "--kind <kind>", "--fields <list>", "--limit <n>", "--json"],
   },
   {
+    command: "virtual-group-catalog",
+    summary: "List virtual groups, real sources and frozen collections",
+    effect: "pure-read", supportsJson: true, options: ["--json"],
+  },
+  {
+    command: "upsert-virtual-group",
+    summary: "Create or replace group membership from a JSON payload",
+    effect: "state-write", supportsJson: true, options: ["--input <file|->", "--json"],
+  },
+  {
+    command: "assign-to-virtual-group",
+    summary: "Move a source or skill to a group from a JSON payload",
+    effect: "state-write", supportsJson: true, options: ["--input <file|->", "--json"],
+  },
+  {
+    command: "dissolve-virtual-group",
+    summary: "Return members to their original sources without changing deployments",
+    effect: "state-write", supportsJson: true, options: ["--json"],
+  },
+  {
+    command: "preview-legacy-collection-upgrade",
+    summary: "Preview live references and required Local Copies",
+    effect: "pure-read", supportsJson: true, options: ["--json"],
+  },
+  {
+    command: "upgrade-legacy-collection",
+    summary: "Upgrade a frozen collection and retire its verified snapshot",
+    effect: "state-write", supportsJson: true, options: ["--json"],
+  },
+  {
     command: "inspect",
     summary: "Inspect one skills group, its skills, bindings, projections, and router status",
     effect: "pure-read",

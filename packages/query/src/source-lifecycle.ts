@@ -1,3 +1,5 @@
+import { normalizedRelativePath, resolveLeafGroupOwner } from "@skill-flow/core-engine/services/group-projection-service";
+import type { SkillRouterPlan } from "@skill-flow/core-engine/services/skill-router";
 import path from "node:path";
 import type {
   ChannelAdapter,
@@ -440,13 +442,22 @@ export class SourceLifecycle {
 
               const state = await stateStore.readState();
               const manifest = cloneAuthorityManifest(state.manifest);
+              // Retain a repairable placeholder even when the removed path was inherited from a whole-source rule.
+              const rule = manifest.groupOwnershipBySourceId?.[sourceId];
+              if (rule?.defaultGroupId) {
+                for (const diff of sourceUpdate?.diffs ?? []) {
+                  if ((diff.kind !== "removed" && diff.kind !== "invalidated") || !diff.relativePath) continue;
+                  const owner = resolveLeafGroupOwner(sourceId, diff.relativePath, manifest);
+                  if (owner) rule.leafOwners = { ...rule.leafOwners, [normalizedRelativePath(diff.relativePath)]: owner };
+                }
+              }
               const lockFile = cloneLockFile(state.lockFile);
               const adapters = createAdaptersForPreferences(state.preferences);
               const planned = await deploymentReconciler.plan({
                 manifest,
                 lockFile,
                 sourceIds: [sourceId],
-                adapters,
+                adapters, preferences: state.preferences,
               });
               appendWarnings(planned.warnings);
               if (!planned.ok) return fail<SourceUpdateResultItem[]>(planned.errors, planned.warnings);
@@ -455,6 +466,9 @@ export class SourceLifecycle {
                 lockFile,
                 actions: planned.data.actions,
                 adapters,
+                ...(planned.data.routerPlan ? {
+                  routerPlan: planned.data.routerPlan as SkillRouterPlan,
+                } : {}),
               });
               appendWarnings(applied.warnings);
               if (!applied.ok) return fail<SourceUpdateResultItem[]>(applied.errors, applied.warnings);

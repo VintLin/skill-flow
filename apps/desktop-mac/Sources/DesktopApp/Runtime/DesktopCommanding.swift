@@ -35,6 +35,7 @@ protocol DesktopSourceMutationCommanding: DesktopSourceApplying {
 
 protocol DesktopSourceApplying: Sendable {
     func apply(sourceId: String, scope: ProjectScopeSelection, selectedLeafIds: [String], enabledTargets: [String], expectedUpdatedAt: String?) async throws -> BridgeResponse
+    func apply(sourceId: String, scope: ProjectScopeSelection, selectedLeafIds: [String], enabledTargets: [String], enabledTargetsByLeafId: [String: [String]]?, expectedUpdatedAt: String?) async throws -> BridgeResponse
     func apply(sourceId: String, scope: ProjectScopeSelection, selectedLeafIds: [String], enabledTargets: [String], directLeafIdsByTarget: [String: [String]]?, expectedUpdatedAt: String?) async throws -> BridgeResponse
 }
 
@@ -71,9 +72,25 @@ protocol DesktopCollectionCommanding: Sendable {
     func restoreCollectionSources(collectionId: String, force: Bool) async throws -> BridgeResponse
 }
 
+protocol DesktopVirtualGroupCommanding: Sendable {
+    func upsertVirtualGroup(_ input: VirtualGroupUpsertInput) async throws -> BridgeResponse
+    func assignToVirtualGroup(
+        groupId: String,
+        sourceId: String?,
+        leafId: String?,
+        relativePath: String?,
+        wholeSourceIds: [String]?,
+        leafRefs: [VirtualGroupLeafRefPayload]?,
+        explicitOriginLeafRefs: [VirtualGroupLeafRefPayload]?,
+        includeExceptions: Bool?
+    ) async throws -> BridgeResponse
+    func dissolveVirtualGroup(groupId: String) async throws -> BridgeResponse
+    func upgradeLegacyCollection(collectionId: String) async throws -> BridgeResponse
+}
+
 /// Composition-root transport. Feature modules depend only on their own
 /// command interface above.
-protocol DesktopCommandTransporting: DesktopSettingsCommanding, DesktopSourceMutationCommanding, DesktopSourceApplying, DesktopSkillDocumentCommanding, DesktopProjectCommanding, DesktopImportCommanding, DesktopCollectionCommanding {}
+protocol DesktopCommandTransporting: DesktopSettingsCommanding, DesktopSourceMutationCommanding, DesktopSourceApplying, DesktopSkillDocumentCommanding, DesktopProjectCommanding, DesktopImportCommanding, DesktopCollectionCommanding, DesktopVirtualGroupCommanding {}
 
 extension DesktopSettingsCommanding {
     func saveSettings(customTargets: [[String: String]], agentDisplayOrder: [String]) async throws -> BridgeResponse {
@@ -123,6 +140,9 @@ extension DesktopSourceMutationCommanding {
 extension DesktopSourceApplying {
     func apply(sourceId: String, scope: ProjectScopeSelection, selectedLeafIds: [String], enabledTargets: [String], expectedUpdatedAt: String?) async throws -> BridgeResponse {
         throw BridgeClientError.invalidResponse
+    }
+    func apply(sourceId: String, scope: ProjectScopeSelection, selectedLeafIds: [String], enabledTargets: [String], enabledTargetsByLeafId: [String: [String]]?, expectedUpdatedAt: String?) async throws -> BridgeResponse {
+        try await apply(sourceId: sourceId, scope: scope, selectedLeafIds: selectedLeafIds, enabledTargets: enabledTargets, expectedUpdatedAt: expectedUpdatedAt)
     }
     func apply(sourceId: String, scope: ProjectScopeSelection, selectedLeafIds: [String], enabledTargets: [String], directLeafIdsByTarget: [String: [String]]?, expectedUpdatedAt: String?) async throws -> BridgeResponse {
         try await apply(sourceId: sourceId, scope: scope, selectedLeafIds: selectedLeafIds, enabledTargets: enabledTargets, expectedUpdatedAt: expectedUpdatedAt)
@@ -196,5 +216,29 @@ extension DesktopCollectionCommanding {
     }
     func restoreCollectionSources(collectionId: String, force: Bool) async throws -> BridgeResponse {
         try await restoreCollectionSources(collectionId: collectionId)
+    }
+}
+
+extension DesktopVirtualGroupCommanding {
+    func upsertVirtualGroup(_ input: VirtualGroupUpsertInput) async throws -> BridgeResponse {
+        throw BridgeClientError.invalidResponse
+    }
+    func assignToVirtualGroup(
+        groupId: String,
+        sourceId: String?,
+        leafId: String?,
+        relativePath: String?,
+        wholeSourceIds: [String]?,
+        leafRefs: [VirtualGroupLeafRefPayload]?,
+        explicitOriginLeafRefs: [VirtualGroupLeafRefPayload]?,
+        includeExceptions: Bool?
+    ) async throws -> BridgeResponse {
+        throw BridgeClientError.invalidResponse
+    }
+    func dissolveVirtualGroup(groupId: String) async throws -> BridgeResponse {
+        throw BridgeClientError.invalidResponse
+    }
+    func upgradeLegacyCollection(collectionId: String) async throws -> BridgeResponse {
+        throw BridgeClientError.invalidResponse
     }
 }

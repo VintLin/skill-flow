@@ -406,6 +406,15 @@ export class SourceAuthorityService {
       removed.push(sourceId);
     }
 
+    const ownershipRules = state.manifest.groupOwnershipBySourceId;
+    const affectedGroups = new Set<string>();
+    for (const id of removed) {
+      const rule = ownershipRules?.[id];
+      if (!rule || !ownershipRules) continue;
+      if (rule.defaultGroupId) affectedGroups.add(rule.defaultGroupId);
+      for (const owner of Object.values(rule.leafOwners ?? {})) if (owner) affectedGroups.add(owner);
+      delete ownershipRules[id];
+    }
     await this.options.stateStore.writeState({
       ...state,
       manifest: {
@@ -422,6 +431,11 @@ export class SourceAuthorityService {
     });
 
     const warnings: Warning[] = [];
+    for (const id of affectedGroups) {
+      if (!Object.values(ownershipRules ?? {}).some(rule => rule.defaultGroupId === id || Object.values(rule.leafOwners ?? {}).includes(id))) {
+        warnings.push({ code: "VIRTUAL_GROUP_EMPTY", message: `Virtual group '${id}' has no remaining sources.` });
+      }
+    }
     for (const checkoutPath of checkoutsToRemove) {
       try {
         await removePath(checkoutPath);
@@ -1131,7 +1145,7 @@ export class SourceAuthorityService {
     }
   }
 
-  private mapSourceKind(kind: PreparedSourceCheckout["kind"]): SourceKind {
+  private mapSourceKind(kind: PreparedSourceCheckout["kind"]): SourceManifestRecord["kind"] {
     return kind;
   }
 
@@ -1321,7 +1335,7 @@ function formatStateWriteRollbackFailure(error: {
 }
 
 function createSourceRevision(
-  provider: SourceKind,
+  provider: SourceManifestRecord["kind"],
   commit: string | undefined,
   capturedAt: string,
 ): SourceRevision {

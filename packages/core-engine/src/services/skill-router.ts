@@ -1,3 +1,5 @@
+import { resolveProjectedSkillNames } from "@skill-flow/integration/utils/naming";
+import { resolveDesiredLeafIdsForTarget } from "./effective-binding-resolver.js";
 import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -97,6 +99,12 @@ export class SkillRouterPlanner {
         leaf,
         leafId: leaf.id,
       }));
+      const names = resolveProjectedSkillNames(entries.map(({ leaf, name }) => ({
+        leafId: leaf.id, groupId: leaf.sourceId, skillName: name,
+        groupName: input.manifest.sources.find(source => source.id === leaf.sourceId)?.displayName ?? leaf.sourceId,
+        groupAuthor: undefined,
+      })));
+      for (const entry of entries) entry.name = names.get(entry.leafId) ?? entry.name;
       const budgetResult = buildRouterBudgetResult({
         entries,
         budget,
@@ -199,8 +207,8 @@ export class SkillRouterPlanner {
       if (source.ownership === "external") continue;
       const binding = manifest.bindings[source.id];
       const sourceLock = lockFile.sources[source.id];
-      if (!binding?.enabledTargets.includes(target) || !sourceLock) continue;
-      const leafIds = binding.selectionMode === "all" ? sourceLock.leafIds : binding.selectedLeafIds;
+      if (!sourceLock) continue;
+      const leafIds = resolveDesiredLeafIdsForTarget(target, binding, sourceLock.leafIds);
       for (const leafId of leafIds) {
         const leaf = leafById.get(leafId);
         if (leaf?.valid && leaf.sourceId === source.id) result.set(leafId, leaf);

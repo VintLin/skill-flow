@@ -7,19 +7,12 @@ import {
   assertLocalSyncStateFile,
   assertPortableStateEnvelopeV1,
   assertPortableStateManifestMetaV1,
-  assertPortableSyncBindingV1,
-  assertPortableSyncPreferencesV1,
-  assertPortableSyncSourceV1,
-  assertPortableSyncTombstoneV1,
-  assertSafeSyncId,
   isSafeSyncId,
   type LocalSyncStateFile,
-  type PortableStateEnvelopeV1,
-  type PortableStateManifestMetaV1,
-  type PortableSyncBindingV1,
-  type PortableSyncSourceV1,
-  type PortableSyncTombstoneV1,
+  type PortableStateEnvelope,
+  type PortableStateEnvelopeV2,
 } from "@skill-flow/domain";
+import { parsePortableBundle, serializePortableBundle } from "./portable-bundle-files.js";
 import { getStateRoot } from "@skill-flow/integration/utils/constants";
 import { withFileLock } from "@skill-flow/integration/utils/fs";
 
@@ -239,164 +232,76 @@ export class SyncStateStore {
 }
 
 /**
- * Writes a PortableStateEnvelopeV1 in the split-file bundle layout:
+ * Writes a v2 portable envelope in the split-file bundle layout:
  * - manifest-meta.json
  * - sources/<syncId>.json
  * - bindings/<syncId>.json
  * - tombstones.json
  * - preferences.json
+ * - virtual-groups.json
  *
  * Every syncId is strictly validated against path traversal before resolving file paths,
  * and every file is written atomically via temp-file + rename.
  */
 export async function writePortableBundle(
   bundleDir: string,
-  envelope: PortableStateEnvelopeV1,
+  envelope: PortableStateEnvelope,
 ): Promise<void> {
-  try {
-    assertPortableStateEnvelopeV1(envelope, "envelope");
-  } catch (error) {
-    if (error instanceof PortableSyncValidationError) {
-      throw new SyncStateStoreError(
-        error.code === "PORTABLE_SYNC_UNSAFE_ID"
-          ? "PORTABLE_BUNDLE_PATH_UNSAFE"
-          : "PORTABLE_BUNDLE_INVALID",
-        error.message,
-        bundleDir,
-      );
-    }
-    throw error;
-  }
-
-  const resolvedBundleDir = path.resolve(bundleDir);
-  const sourcesDir = path.join(resolvedBundleDir, BUNDLE_SOURCES_DIR);
-  const bindingsDir = path.join(resolvedBundleDir, BUNDLE_BINDINGS_DIR);
-
-  await fs.mkdir(sourcesDir, { recursive: true });
-  await fs.mkdir(bindingsDir, { recursive: true });
-
-  const writtenSourceFiles = new Set<string>();
-  for (const syncId of Object.keys(envelope.sources).sort()) {
-    const filePath = resolveContainedBundleEntityPath(sourcesDir, syncId);
-    await writeJsonAtomic(filePath, envelope.sources[syncId]);
-    writtenSourceFiles.add(`${syncId}.json`);
-  }
-
-  const writtenBindingFiles = new Set<string>();
-  for (const syncId of Object.keys(envelope.bindings).sort()) {
-    const filePath = resolveContainedBundleEntityPath(bindingsDir, syncId);
-    await writeJsonAtomic(filePath, envelope.bindings[syncId]);
-    writtenBindingFiles.add(`${syncId}.json`);
-  }
-
-  await removeStaleBundleEntityFiles(sourcesDir, writtenSourceFiles);
-  await removeStaleBundleEntityFiles(bindingsDir, writtenBindingFiles);
-
-  await writeJsonAtomic(
-    path.join(resolvedBundleDir, BUNDLE_TOMBSTONES_FILE),
-    sortRecordByKeys(envelope.tombstones),
-  );
-  await writeJsonAtomic(
-    path.join(resolvedBundleDir, BUNDLE_PREFERENCES_FILE),
-    envelope.preferences,
-  );
-
-  const meta: PortableStateManifestMetaV1 = {
-    schemaVersion: envelope.schemaVersion,
-    deviceId: envelope.deviceId,
-    revision: envelope.revision,
-    exportedAt: envelope.exportedAt,
-    contentDigest: envelope.contentDigest,
-  };
-  await writeJsonAtomic(path.join(resolvedBundleDir, BUNDLE_MANIFEST_META_FILE), meta);
-}
-
-/**
- * Reads and validates a split-file portable bundle from `bundleDir`.
- * Returns `undefined` when `manifest-meta.json` does not yet exist.
- */
-export async function readPortableBundle(
-  bundleDir: string,
-): Promise<PortableStateEnvelopeV1 | undefined> {
+  validateBundlePart(bundleDir, () => assertPortableStateEnvelopeV1(envelope));
   const resolvedBundleDir = path.resolve(bundleDir);
   const metaPath = path.join(resolvedBundleDir, BUNDLE_MANIFEST_META_FILE);
-
-  const rawMeta = await readBundleJsonFile(metaPath, { allowMissing: true });
-  if (rawMeta === undefined) {
-    return undefined;
-  }
-  validateBundlePart(metaPath, () => assertPortableStateManifestMetaV1(rawMeta, "manifestMeta"));
-  const meta = rawMeta as PortableStateManifestMetaV1;
-
-  const sourcesDir = path.join(resolvedBundleDir, BUNDLE_SOURCES_DIR);
-  const bindingsDir = path.join(resolvedBundleDir, BUNDLE_BINDINGS_DIR);
-  const tombstonesPath = path.join(resolvedBundleDir, BUNDLE_TOMBSTONES_FILE);
-  const preferencesPath = path.join(resolvedBundleDir, BUNDLE_PREFERENCES_FILE);
-
-  const sources = await readBundleEntityDirectory<PortableSyncSourceV1>(
-    sourcesDir,
-    "source",
-    (parsed, entityPath) => {
-      validateBundlePart(entityPath, () => assertPortableSyncSourceV1(parsed, "source"));
-      return parsed as PortableSyncSourceV1;
-    },
-  );
-
-  const bindings = await readBundleEntityDirectory<PortableSyncBindingV1>(
-    bindingsDir,
-    "binding",
-    (parsed, entityPath) => {
-      validateBundlePart(entityPath, () => assertPortableSyncBindingV1(parsed, "binding"));
-      return parsed as PortableSyncBindingV1;
-    },
-  );
-
-  const rawTombstones = await readBundleJsonFile(tombstonesPath, { allowMissing: true });
-  const tombstones: Record<string, PortableSyncTombstoneV1> = {};
-  if (rawTombstones !== undefined) {
-    if (!isRecord(rawTombstones)) {
-      throw new SyncStateStoreError(
-        "PORTABLE_BUNDLE_INVALID",
-        "tombstones.json must contain a JSON object.",
-        tombstonesPath,
-      );
+  const previous = await readBundleText(metaPath, { allowMissing: true });
+  if (previous !== undefined) validateBundlePart(metaPath, () => assertPortableStateManifestMetaV1(JSON.parse(previous)));
+  const files = serializePortableBundle(envelope);
+  for (const directory of [BUNDLE_SOURCES_DIR, BUNDLE_BINDINGS_DIR]) {
+    const dir = path.join(resolvedBundleDir, directory);
+    await fs.mkdir(dir, { recursive: true });
+    const written = new Set<string>();
+    for (const [relativePath, data] of Object.entries(files)) {
+      if (!relativePath.startsWith(directory + "/")) continue;
+      const name = path.basename(relativePath);
+      await writeTextAtomic(resolveContainedBundleEntityPath(dir, name.slice(0, -5)), data);
+      written.add(name);
     }
-    for (const [syncId, entry] of Object.entries(rawTombstones)) {
-      validateBundlePart(tombstonesPath, () => {
-        assertSafeSyncId(syncId, `tombstones.${syncId}`);
-        assertPortableSyncTombstoneV1(entry, `tombstones.${syncId}`);
-        if (entry.syncId !== syncId) {
-          throw new PortableSyncValidationError(
-            "PORTABLE_SYNC_INVALID",
-            `tombstones.${syncId}.syncId must match map key '${syncId}'.`,
-          );
-        }
-      });
-      tombstones[syncId] = entry as PortableSyncTombstoneV1;
+    await removeStaleBundleEntityFiles(dir, written);
+  }
+  for (const name of [BUNDLE_TOMBSTONES_FILE, BUNDLE_PREFERENCES_FILE, "virtual-groups.json", BUNDLE_MANIFEST_META_FILE]) {
+    await writeTextAtomic(path.join(resolvedBundleDir, name), files[name]!);
+  }
+}
+
+/** A missing manifest means no committed bundle. Validate all files before upgrading v1. */
+export async function readPortableBundle(bundleDir: string): Promise<PortableStateEnvelopeV2 | undefined> {
+  const root = path.resolve(bundleDir);
+  const metaPath = path.join(root, BUNDLE_MANIFEST_META_FILE);
+  const meta = await readBundleText(metaPath, { allowMissing: true });
+  if (meta === undefined) return undefined;
+  validateBundlePart(metaPath, () => assertPortableStateManifestMetaV1(JSON.parse(meta)));
+  const files: Record<string, string> = { [BUNDLE_MANIFEST_META_FILE]: meta };
+  for (const directory of [BUNDLE_SOURCES_DIR, BUNDLE_BINDINGS_DIR]) {
+    const dir = path.join(root, directory);
+    let entries;
+    try {
+      entries = await fs.readdir(dir, { withFileTypes: true });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
+      throw error;
+    }
+    for (const { name } of entries) {
+      if (name.startsWith(".") || !name.endsWith(".json")) continue;
+      const file = resolveContainedBundleEntityPath(dir, name.slice(0, -5));
+      files[directory + "/" + name] = (await readBundleText(file, { allowMissing: false }))!;
     }
   }
-
-  const rawPreferences = await readBundleJsonFile(preferencesPath, { allowMissing: false });
-  validateBundlePart(preferencesPath, () =>
-    assertPortableSyncPreferencesV1(rawPreferences, "preferences"),
-  );
-
-  const envelope: PortableStateEnvelopeV1 = {
-    schemaVersion: meta.schemaVersion,
-    deviceId: meta.deviceId,
-    revision: meta.revision,
-    exportedAt: meta.exportedAt,
-    contentDigest: meta.contentDigest,
-    sources,
-    bindings,
-    tombstones,
-    preferences: rawPreferences as PortableStateEnvelopeV1["preferences"],
-  };
-
-  validateBundlePart(resolvedBundleDir, () =>
-    assertPortableStateEnvelopeV1(envelope, "envelope"),
-  );
-  return envelope;
+  for (const name of [BUNDLE_TOMBSTONES_FILE, BUNDLE_PREFERENCES_FILE, "virtual-groups.json"]) {
+    const value = await readBundleText(path.join(root, name), { allowMissing: name === "virtual-groups.json" });
+    if (value !== undefined) files[name] = value;
+  }
+  try {
+    return parsePortableBundle(files);
+  } catch (error) {
+    throw new SyncStateStoreError("PORTABLE_BUNDLE_INVALID", String(error), root);
+  }
 }
 
 /**
@@ -420,58 +325,6 @@ export function resolveContainedBundleEntityPath(subDir: string, syncId: string)
     );
   }
   return candidate;
-}
-
-async function readBundleEntityDirectory<T extends { syncId: string }>(
-  dirPath: string,
-  entityLabel: string,
-  parseAndValidate: (value: unknown, filePath: string) => T,
-): Promise<Record<string, T>> {
-  const result: Record<string, T> = {};
-  let entries: Array<{ name: string; isFile: () => boolean; isSymbolicLink: () => boolean }>;
-  try {
-    entries = await fs.readdir(dirPath, { withFileTypes: true });
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
-      return result;
-    }
-    throw error;
-  }
-
-  entries.sort((left, right) => left.name.localeCompare(right.name));
-  for (const entry of entries) {
-    // Ignore hidden files such as atomic temp files or .icloud placeholders.
-    if (entry.name.startsWith(".")) {
-      continue;
-    }
-    if (!entry.name.endsWith(".json")) {
-      continue;
-    }
-    const stem = entry.name.slice(0, -".json".length);
-    const entityPath = resolveContainedBundleEntityPath(dirPath, stem);
-    if (entry.isSymbolicLink()) {
-      throw new SyncStateStoreError(
-        "PORTABLE_BUNDLE_PATH_UNSAFE",
-        `Symbolic link is not allowed in portable bundle ${entityLabel} directory: ${entry.name}`,
-        entityPath,
-      );
-    }
-    if (!entry.isFile()) {
-      continue;
-    }
-    const raw = await readBundleJsonFile(entityPath, { allowMissing: false });
-    const validated = parseAndValidate(raw, entityPath);
-    if (validated.syncId !== stem) {
-      throw new SyncStateStoreError(
-        "PORTABLE_BUNDLE_INVALID",
-        `Portable bundle ${entityLabel} file '${entry.name}' has mismatched syncId '${validated.syncId}'.`,
-        entityPath,
-      );
-    }
-    result[stem] = validated;
-  }
-
-  return result;
 }
 
 async function removeStaleBundleEntityFiles(
@@ -502,10 +355,10 @@ async function removeStaleBundleEntityFiles(
   }
 }
 
-async function readBundleJsonFile(
+async function readBundleText(
   filePath: string,
   options: { allowMissing: boolean },
-): Promise<unknown> {
+): Promise<string | undefined> {
   let stats;
   try {
     stats = await fs.lstat(filePath);
@@ -531,22 +384,16 @@ async function readBundleJsonFile(
     );
   }
 
-  const raw = await fs.readFile(filePath, "utf8");
-  try {
-    return JSON.parse(stripUtf8Bom(raw)) as unknown;
-  } catch (error) {
-    throw new SyncStateStoreError(
-      "PORTABLE_BUNDLE_INVALID",
-      `Portable bundle file '${path.basename(filePath)}' is not valid JSON: ${error instanceof Error ? error.message : String(error)}`,
-      filePath,
-    );
-  }
+  return stripUtf8Bom(await fs.readFile(filePath, "utf8"));
 }
 
 function validateBundlePart(filePath: string, fn: () => void): void {
   try {
     fn();
   } catch (error) {
+    if (error instanceof SyntaxError) {
+      throw new SyncStateStoreError("PORTABLE_BUNDLE_INVALID", error.message, filePath);
+    }
     if (error instanceof PortableSyncValidationError) {
       throw new SyncStateStoreError(
         error.code === "PORTABLE_SYNC_UNSAFE_ID"
@@ -571,33 +418,22 @@ function assertSafeSyncIdOrThrowStoreError(syncId: string, filePath: string): vo
 }
 
 async function writeJsonAtomic(filePath: string, payload: unknown): Promise<void> {
+  return writeTextAtomic(filePath, JSON.stringify(payload, null, 2) + "\n");
+}
+
+async function writeTextAtomic(filePath: string, data: string): Promise<void> {
   const dir = path.dirname(filePath);
   const baseName = path.basename(filePath);
   await fs.mkdir(dir, { recursive: true });
   const tempPath = path.join(dir, `.${baseName}.${process.pid}.${crypto.randomUUID()}.tmp`);
   try {
-    await fs.writeFile(tempPath, `${JSON.stringify(payload, null, 2)}\n`, "utf8");
+    await fs.writeFile(tempPath, data, "utf8");
     await fs.rename(tempPath, filePath);
   } finally {
     await fs.rm(tempPath, { force: true }).catch(() => {});
   }
 }
 
-function sortRecordByKeys<T>(record: Record<string, T>): Record<string, T> {
-  const sorted: Record<string, T> = {};
-  for (const key of Object.keys(record).sort()) {
-    const value = record[key];
-    if (value !== undefined) {
-      sorted[key] = value;
-    }
-  }
-  return sorted;
-}
-
 function stripUtf8Bom(text: string): string {
   return text.charCodeAt(0) === 0xFEFF ? text.slice(1) : text;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }

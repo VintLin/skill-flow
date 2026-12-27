@@ -443,6 +443,7 @@ struct SharedGroupCard: View {
         label: String,
         shortLabel: String,
         isEnabled: Bool,
+        selectionState: TargetSelectionTriState,
         sourceTitle: String?,
         highlightQuery: String?,
         privateNote: String?
@@ -476,6 +477,10 @@ struct SharedGroupCard: View {
     let onSecondaryHeaderAction: (() -> Void)?
     let onRelocateLocalFolder: (() -> Void)?
     let onUnpackCollection: (() -> Void)?
+    let onEditVirtualGroupMembers: (() -> Void)?
+    let onDissolveVirtualGroup: (() -> Void)?
+    let onAddToVirtualGroup: (() -> Void)?
+    let onUpgradeLegacyCollection: (() -> Void)?
     let isAgentsRowDisabled: Bool
     let embeddedSegmentFooter: EmbeddedSegmentFooterConfig?
     let onSelectEmbeddedSegment: ((String) -> Void)?
@@ -496,7 +501,7 @@ struct SharedGroupCard: View {
     let onLocalLinkAction: (() -> Void)?
     let onLocalIgnoreAction: (() -> Void)?
     let onInspectStatusBadge: (() -> Void)?
-    private let handlerPresenceMask: UInt16
+    private let handlerPresenceMask: UInt32
 
     @State private var isActionMenuOpen = false
     @State private var isActionButtonHovered = false
@@ -544,6 +549,10 @@ struct SharedGroupCard: View {
         onSecondaryHeaderAction: (() -> Void)? = nil,
         onRelocateLocalFolder: (() -> Void)? = nil,
         onUnpackCollection: (() -> Void)? = nil,
+        onEditVirtualGroupMembers: (() -> Void)? = nil,
+        onDissolveVirtualGroup: (() -> Void)? = nil,
+        onAddToVirtualGroup: (() -> Void)? = nil,
+        onUpgradeLegacyCollection: (() -> Void)? = nil,
         isAgentsRowDisabled: Bool = false,
         embeddedSegmentFooter: EmbeddedSegmentFooterConfig? = nil,
         onSelectEmbeddedSegment: ((String) -> Void)? = nil,
@@ -592,6 +601,10 @@ struct SharedGroupCard: View {
         self.onSecondaryHeaderAction = onSecondaryHeaderAction
         self.onRelocateLocalFolder = onRelocateLocalFolder
         self.onUnpackCollection = onUnpackCollection
+        self.onEditVirtualGroupMembers = onEditVirtualGroupMembers
+        self.onDissolveVirtualGroup = onDissolveVirtualGroup
+        self.onAddToVirtualGroup = onAddToVirtualGroup
+        self.onUpgradeLegacyCollection = onUpgradeLegacyCollection
         self.isAgentsRowDisabled = isAgentsRowDisabled
         self.embeddedSegmentFooter = embeddedSegmentFooter
         self.onSelectEmbeddedSegment = onSelectEmbeddedSegment
@@ -612,7 +625,7 @@ struct SharedGroupCard: View {
         self.onLocalLinkAction = onLocalLinkAction
         self.onLocalIgnoreAction = onLocalIgnoreAction
         self.onInspectStatusBadge = onInspectStatusBadge
-        var mask: UInt16 = 0
+        var mask: UInt32 = 0
         if onOpen != nil { mask |= 1 << 0 }
         if onRename != nil { mask |= 1 << 1 }
         if onActionButton != nil { mask |= 1 << 2 }
@@ -625,6 +638,10 @@ struct SharedGroupCard: View {
         if onRelocateLocalFolder != nil { mask |= 1 << 9 }
         if onUnpackCollection != nil { mask |= 1 << 10 }
         if onSelectEmbeddedSegment != nil { mask |= 1 << 11 }
+        if onEditVirtualGroupMembers != nil { mask |= 1 << 12 }
+        if onDissolveVirtualGroup != nil { mask |= 1 << 13 }
+        if onAddToVirtualGroup != nil { mask |= 1 << 14 }
+        if onUpgradeLegacyCollection != nil { mask |= 1 << 15 }
         self.handlerPresenceMask = mask
     }
 
@@ -688,7 +705,7 @@ struct SharedGroupCard: View {
                             section: .agents,
                             title: t("common.section.agents"),
                             selection: card.targetSelection,
-                            items: card.targets.map { ($0.id, $0.label, $0.shortLabel, $0.isEnabled, nil, nil, nil) },
+                            items: card.targets.map { ($0.id, $0.label, $0.shortLabel, $0.isEnabled, $0.selectionState, nil, nil, nil) },
                             compact: true,
                             loading: card.targetsLoading,
                             isReadOnly: isAgentsRowDisabled,
@@ -973,6 +990,36 @@ struct SharedGroupCard: View {
             .fixedSize()
     }
 
+    private var virtualGroupPill: some View {
+        Text(t("virtual_group.badge"))
+            .font(.system(size: 9.5, weight: .semibold))
+            .foregroundStyle(AppTheme.brand(for: accent, in: theme))
+            .padding(.horizontal, 5)
+            .padding(.vertical, 1)
+            .background(AppTheme.brand(for: accent, in: theme).opacity(theme == .dark ? 0.18 : 0.12))
+            .clipShape(RoundedRectangle(cornerRadius: 4))
+            .overlay {
+                RoundedRectangle(cornerRadius: 4)
+                    .stroke(AppTheme.brand(for: accent, in: theme).opacity(0.30), lineWidth: 0.5)
+            }
+            .fixedSize()
+    }
+
+    private var legacyFrozenCollectionPill: some View {
+        Text(t("virtual_group.legacy.badge"))
+            .font(.system(size: 9.5, weight: .semibold))
+            .foregroundStyle(AppTheme.statusWarning(for: theme))
+            .padding(.horizontal, 5)
+            .padding(.vertical, 1)
+            .background(AppTheme.statusWarning(for: theme).opacity(theme == .dark ? 0.18 : 0.12))
+            .clipShape(RoundedRectangle(cornerRadius: 4))
+            .overlay {
+                RoundedRectangle(cornerRadius: 4)
+                    .stroke(AppTheme.statusWarning(for: theme).opacity(0.30), lineWidth: 0.5)
+            }
+            .fixedSize()
+    }
+
     private func retryConfigurationButton(action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Label(t("import.action.retry_prepare"), systemImage: "arrow.clockwise")
@@ -1110,8 +1157,19 @@ struct SharedGroupCard: View {
             }
         } else {
             HStack(spacing: 10) {
-                if card.isLiveLocalSource {
+                if card.isVirtualGroup {
+                    virtualGroupPill
+                } else if card.isLegacyFrozenCollection {
+                    legacyFrozenCollectionPill
+                } else if card.isLiveLocalSource {
                     liveSourcePill
+                }
+                if card.movedOutLeafCount > 0 {
+                    Text(t("virtual_group.card.moved_out_hint", card.movedOutLeafCount))
+                        .font(.system(size: max(10, scale.metaSize - 1), weight: .regular))
+                        .foregroundStyle(AppTheme.textMuted(for: theme))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
                 }
                 if let downloadCount = card.stats.downloadCount {
                     statItem(icon: .downloads, text: countText(downloadCount))
@@ -1215,6 +1273,16 @@ struct SharedGroupCard: View {
             arrowEdge: actionMenuPlacement.arrowEdge
         ) {
             VStack(alignment: .leading, spacing: 4) {
+                if let onUpgradeLegacyCollection {
+                    actionMenuButton(
+                        title: t("virtual_group.action.upgrade_legacy"),
+                        icon: .groupEditor,
+                        foreground: AppTheme.statusWarning(for: theme)
+                    ) {
+                        isActionMenuOpen = false
+                        onUpgradeLegacyCollection()
+                    }
+                }
                 actionMenuButton(
                     title: card.isPinned ? t("group_card.action.unpin") : t("group_card.action.pin"),
                     icon: .pin,
@@ -1233,8 +1301,30 @@ struct SharedGroupCard: View {
                         onRename()
                     }
                 }
+                if let onEditVirtualGroupMembers {
+                    actionMenuButton(
+                        title: t("virtual_group.action.edit_members"),
+                        icon: .groupEditor,
+                        foreground: AppTheme.textMuted(for: theme)
+                    ) {
+                        isActionMenuOpen = false
+                        onEditVirtualGroupMembers()
+                    }
+                }
+                if let onAddToVirtualGroup {
+                    actionMenuButton(
+                        title: t("virtual_group.action.add_to_group"),
+                        icon: .groupEditor,
+                        foreground: AppTheme.textMuted(for: theme)
+                    ) {
+                        isActionMenuOpen = false
+                        onAddToVirtualGroup()
+                    }
+                }
                 actionMenuButton(
-                    title: t("group_card.action.update"),
+                    title: card.isVirtualGroup
+                        ? t("virtual_group.action.update_linked_sources")
+                        : t("group_card.action.update"),
                     icon: .update,
                     foreground: AppTheme.textMuted(for: theme)
                 ) {
@@ -1271,6 +1361,16 @@ struct SharedGroupCard: View {
                     ) {
                         isActionMenuOpen = false
                         onUnpackCollection()
+                    }
+                }
+                if let onDissolveVirtualGroup {
+                    actionMenuButton(
+                        title: t("virtual_group.action.dissolve_ellipsis"),
+                        icon: .close,
+                        foreground: AppTheme.statusError(for: theme)
+                    ) {
+                        isActionMenuOpen = false
+                        onDissolveVirtualGroup()
                     }
                 }
                 if canDelete {
@@ -1882,7 +1982,7 @@ struct SharedGroupCard: View {
                         targetId: item.id,
                         fallbackText: item.shortLabel,
                         accessibilityLabel: item.label,
-                        isOn: item.isEnabled
+                        selectionState: item.selectionState
                     )
                 } else {
                     skillToggle(
@@ -1895,7 +1995,9 @@ struct SharedGroupCard: View {
                 }
             }
             .accessibilityLabel(item.label)
-            .help(item.privateNote ?? "")
+            .help(compact && item.selectionState == .partial
+                  ? t("virtual_group.agent.partial_tooltip", item.label)
+                  : (item.privateNote ?? ""))
         } else {
             sectionItemButton(item: item, compact: compact, action: action)
         }
@@ -1907,14 +2009,20 @@ struct SharedGroupCard: View {
         action: @escaping (String, Bool, Bool) -> Void
     ) -> some View {
         Button {
-            action(item.id, !item.isEnabled, item.isEnabled)
+            if compact {
+                let nextEnabled = item.selectionState != .all
+                let expectedCurrentEnabled = item.selectionState == .all
+                action(item.id, nextEnabled, expectedCurrentEnabled)
+            } else {
+                action(item.id, !item.isEnabled, item.isEnabled)
+            }
         } label: {
             if compact {
                 targetToggle(
                     targetId: item.id,
                     fallbackText: item.shortLabel,
                     accessibilityLabel: item.label,
-                    isOn: item.isEnabled
+                    selectionState: item.selectionState
                 )
             } else {
                 skillToggle(
@@ -1932,11 +2040,13 @@ struct SharedGroupCard: View {
             theme: theme,
             accent: accent,
             isEnabled: !isBusy,
-            isSelected: item.isEnabled
+            isSelected: compact ? item.selectionState == .all : item.isEnabled
         )
         .disabled(isBusy)
         .accessibilityLabel(item.label)
-        .help(item.privateNote ?? "")
+        .help(compact
+              ? (item.selectionState == .partial ? t("virtual_group.agent.partial_tooltip", item.label) : item.label)
+              : (item.privateNote ?? ""))
     }
 
     private func overflowPopover(
@@ -2025,7 +2135,7 @@ struct SharedGroupCard: View {
                     section: .skills,
                     title: t("group_card.section.skills"),
                     selection: card.skillSelection,
-                    items: card.skills.map { ($0.id, $0.label, $0.label, $0.isEnabled, $0.sourceTitle, $0.highlightQuery, $0.privateNote) },
+                    items: card.skills.map { ($0.id, $0.label, $0.label, $0.isEnabled, $0.isEnabled ? .all : .none, $0.sourceTitle, $0.highlightQuery, $0.privateNote) },
                     compact: false,
                     loading: card.skillsLoading,
                     isReadOnly: false,
@@ -2119,14 +2229,16 @@ struct SharedGroupCard: View {
         targetId: String,
         fallbackText: String,
         accessibilityLabel: String,
-        isOn: Bool
+        selectionState: TargetSelectionTriState
     ) -> some View {
         let shape = RoundedRectangle(cornerRadius: scale.cornerRadius - 2)
+        let isOn = selectionState != .none
+        let isPartial = selectionState == .partial
         let foreground = targetForegroundColor(isOn: isOn)
 
         return ZStack {
             shape
-                .fill(targetBackgroundFill(isOn: isOn))
+                .fill(targetBackgroundFill(selectionState: selectionState))
 
             if let asset = AgentIconLibrary.renderAsset(
                 for: targetId,
@@ -2142,7 +2254,25 @@ struct SharedGroupCard: View {
         }
         .frame(width: scale.targetSize, height: scale.targetSize)
         .clipShape(shape)
-        .help(accessibilityLabel)
+        .overlay {
+            if isPartial {
+                shape
+                    .stroke(
+                        AppTheme.statusWarning(for: theme).opacity(theme == .dark ? 0.65 : 0.55),
+                        style: StrokeStyle(lineWidth: 1, dash: [3, 2])
+                    )
+            }
+        }
+        .overlay(alignment: .topTrailing) {
+            if isPartial {
+                Circle()
+                    .fill(AppTheme.statusWarning(for: theme))
+                    .frame(width: 6, height: 6)
+                    .padding(3)
+                    .allowsHitTesting(false)
+            }
+        }
+        .help(isPartial ? t("virtual_group.agent.partial_tooltip", accessibilityLabel) : accessibilityLabel)
     }
 
     @ViewBuilder
@@ -2156,10 +2286,15 @@ struct SharedGroupCard: View {
             .padding(6)
     }
 
-    private func targetBackgroundFill(isOn: Bool) -> Color {
-        isOn
-            ? AppTheme.brand(for: accent, in: theme).opacity(theme == .dark ? 0.38 : 0.30)
-            : AppTheme.documentBlock(for: theme)
+    private func targetBackgroundFill(selectionState: TargetSelectionTriState) -> Color {
+        switch selectionState {
+        case .all:
+            return AppTheme.brand(for: accent, in: theme).opacity(theme == .dark ? 0.38 : 0.30)
+        case .partial:
+            return AppTheme.statusWarning(for: theme).opacity(theme == .dark ? 0.24 : 0.18)
+        case .none:
+            return AppTheme.documentBlock(for: theme)
+        }
     }
 
     private func targetForegroundColor(isOn: Bool) -> NSColor {
@@ -2757,7 +2892,10 @@ extension SharedGroupCard {
         displayMode: GroupCardDisplayMode
     ) -> Bool {
         return displayMode.showsMetaLine && (
-            card.isLiveLocalSource
+            card.isVirtualGroup
+                || card.isLegacyFrozenCollection
+                || card.isLiveLocalSource
+                || card.movedOutLeafCount > 0
                 || card.headerMetaLine?.isEmpty == false
                 || !visibleHeaderStatKinds(stats: card.stats).isEmpty
                 || (displayMode.showsLoadingStatPlaceholders && (card.skillsLoading || card.targetsLoading))

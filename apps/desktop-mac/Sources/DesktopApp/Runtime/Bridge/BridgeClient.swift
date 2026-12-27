@@ -691,6 +691,57 @@ final class BridgeClient: @unchecked Sendable {
         }
     }
 
+    func virtualGroupCatalog() async throws -> BridgeResponse {
+        try await send(command: .virtualGroupCatalog)
+    }
+
+    func upsertVirtualGroup(_ input: VirtualGroupUpsertInput) async throws -> BridgeResponse {
+        try await mutationCoordinator.runMutation {
+            try await self.send(command: .upsertVirtualGroup, payload: input.bridgePayload)
+        }
+    }
+
+    func assignToVirtualGroup(
+        groupId: String,
+        sourceId: String? = nil,
+        leafId: String? = nil,
+        relativePath: String? = nil,
+        wholeSourceIds: [String]? = nil,
+        leafRefs: [VirtualGroupLeafRefPayload]? = nil,
+        explicitOriginLeafRefs: [VirtualGroupLeafRefPayload]? = nil,
+        includeExceptions: Bool? = nil
+    ) async throws -> BridgeResponse {
+        try await mutationCoordinator.runMutation {
+            var payload: [String: AnyCodable] = ["groupId": AnyCodable(groupId)]
+            if let sourceId, !sourceId.isEmpty { payload["sourceId"] = AnyCodable(sourceId) }
+            if let leafId, !leafId.isEmpty { payload["leafId"] = AnyCodable(leafId) }
+            if let relativePath, !relativePath.isEmpty { payload["relativePath"] = AnyCodable(relativePath) }
+            if let wholeSourceIds { payload["wholeSourceIds"] = AnyCodable(wholeSourceIds) }
+            if let leafRefs { payload["leafRefs"] = AnyCodable(leafRefs.map(\.bridgePayload)) }
+            if let explicitOriginLeafRefs {
+                payload["explicitOriginLeafRefs"] = AnyCodable(explicitOriginLeafRefs.map(\.bridgePayload))
+            }
+            if let includeExceptions { payload["includeExceptions"] = AnyCodable(includeExceptions) }
+            return try await self.send(command: .assignToVirtualGroup, payload: payload)
+        }
+    }
+
+    func dissolveVirtualGroup(groupId: String) async throws -> BridgeResponse {
+        try await mutationCoordinator.runMutation {
+            try await self.send(command: .dissolveVirtualGroup, payload: ["groupId": AnyCodable(groupId)])
+        }
+    }
+
+    func previewLegacyCollectionUpgrade(collectionId: String) async throws -> BridgeResponse {
+        try await send(command: .previewLegacyCollectionUpgrade, payload: ["collectionId": AnyCodable(collectionId)])
+    }
+
+    func upgradeLegacyCollection(collectionId: String) async throws -> BridgeResponse {
+        try await mutationCoordinator.runMutation {
+            try await self.send(command: .upgradeLegacyCollection, payload: ["collectionId": AnyCodable(collectionId)])
+        }
+    }
+
     func renameSource(sourceId: String, displayName: String) async throws -> BridgeResponse {
         try await mutationCoordinator.runMutation {
             try await self.send(
@@ -930,11 +981,25 @@ final class BridgeClient: @unchecked Sendable {
     }
 
     func apply(sourceId: String, scope: ProjectScopeSelection = .global, selectedLeafIds: [String], enabledTargets: [String], expectedUpdatedAt: String? = nil) async throws -> BridgeResponse {
+        try await apply(
+            sourceId: sourceId,
+            scope: scope,
+            selectedLeafIds: selectedLeafIds,
+            enabledTargets: enabledTargets,
+            enabledTargetsByLeafId: nil,
+            expectedUpdatedAt: expectedUpdatedAt
+        )
+    }
+
+    func apply(sourceId: String, scope: ProjectScopeSelection = .global, selectedLeafIds: [String], enabledTargets: [String], enabledTargetsByLeafId: [String: [String]]?, expectedUpdatedAt: String? = nil) async throws -> BridgeResponse {
         try await mutationCoordinator.runMutation {
             var draftPayload: [String: Any] = [
                 "selectedLeafIds": selectedLeafIds,
                 "enabledTargets": enabledTargets,
             ]
+            if let enabledTargetsByLeafId {
+                draftPayload["enabledTargetsByLeafId"] = enabledTargetsByLeafId
+            }
             if let expectedUpdatedAt {
                 draftPayload["expectedUpdatedAt"] = expectedUpdatedAt
             }

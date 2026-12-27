@@ -33,6 +33,8 @@ export type CompactListItemView = {
 };
 
 export const INSPECT_SKILL_FIELDS = [
+  "sourceId",
+  "sourceTitle",
   "id",
   "name",
   "title",

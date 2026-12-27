@@ -507,6 +507,38 @@ function assertManifestFile(payload: unknown, filePath: string): asserts payload
   assertArrayField(payload, filePath, "sources");
   assertRecordField(payload, filePath, "bindings");
   assertExternalManifestSources(payload.sources as unknown[], filePath);
+  assertSparseTargets(payload.bindings, filePath);
+  if (payload.virtualGroups !== undefined) {
+    assertRecordField(payload, filePath, "virtualGroups");
+    for (const [id, group] of Object.entries(payload.virtualGroups as Record<string, unknown>)) {
+      if (!isRecord(group) || group.id !== id || !id.startsWith("vg_") ||
+          [group.displayName, group.createdAt, group.updatedAt].some(value => typeof value !== "string" || !value.trim())) {
+        throwInvalidAuthorityField(filePath, `virtualGroups.${id}`, "virtual group record");
+      }
+    }
+  }
+  if (payload.groupOwnershipBySourceId !== undefined) {
+    assertRecordField(payload, filePath, "groupOwnershipBySourceId");
+    for (const [id, rule] of Object.entries(payload.groupOwnershipBySourceId as Record<string, unknown>)) {
+      if (!isRecord(rule) || (rule.defaultGroupId !== undefined && typeof rule.defaultGroupId !== "string") ||
+          (rule.leafOwners !== undefined && (!isRecord(rule.leafOwners) ||
+            Object.values(rule.leafOwners).some(owner => owner !== null && typeof owner !== "string")))) {
+        throwInvalidAuthorityField(filePath, `groupOwnershipBySourceId.${id}`, "source ownership rule");
+      }
+    }
+  }
+}
+
+function assertSparseTargets(bindings: unknown, filePath: string): void {
+  if (!isRecord(bindings)) return;
+  for (const [id, binding] of Object.entries(bindings)) {
+    if (!isRecord(binding) || binding.enabledTargetsByLeafId === undefined) continue;
+    const targets = binding.enabledTargetsByLeafId;
+    if (!isRecord(targets) || Object.values(targets).some(list =>
+      !Array.isArray(list) || list.some(value => typeof value !== "string" || !value.trim()))) {
+      throwInvalidAuthorityField(filePath, `${id}.enabledTargetsByLeafId`, "map of target arrays");
+    }
+  }
 }
 
 function assertLockFile(payload: unknown, filePath: string): asserts payload is LockFile {
@@ -526,6 +558,9 @@ function assertExternalManifestSources(sources: unknown[], filePath: string): vo
   sources.forEach((source, index) => {
     if (!isRecord(source)) {
       throwInvalidAuthorityField(filePath, `sources[${index}]`, "object");
+    }
+    if (source.kind === "virtual-group") {
+      throwInvalidAuthorityField(filePath, `sources[${index}].kind`, "persisted source kind");
     }
     if (source.localMode !== undefined) {
       if (typeof source.localMode !== "string" || !LOCAL_SOURCE_MODES.has(source.localMode)) {
@@ -698,6 +733,9 @@ function assertPreferencesFile(
   assertRecordField(payload, filePath, "selectedProjectScope");
   assertArrayField(payload, filePath, "recentProjects");
   assertRecordField(payload, filePath, "projectSourceDrafts");
+  for (const drafts of Object.values(payload.projectSourceDrafts as Record<string, unknown>)) {
+    assertSparseTargets(drafts, filePath);
+  }
   assertArrayField(payload, filePath, "customTargets");
   assertArrayField(payload, filePath, "agentDisplayOrder");
   if (payload.projectScopePolicies !== undefined) {

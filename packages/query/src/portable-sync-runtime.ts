@@ -161,7 +161,7 @@ export class PortableSyncRuntime {
       isLocalPathAvailable: existsSync,
     });
     const summary = `${plan.sourcesToAdd.length} added, ${plan.sourcesToUpdate.length} updated, ${plan.sourcesToRemove.length} removed, ${plan.bindingsToApply.length} bindings`;
-    const mergedFiles = envelope.contentDigest === remote.contentDigest && envelope.revision === remote.revision
+    const mergedFiles = Object.hasOwn(remoteFiles, "virtual-groups.json") && envelope.contentDigest === remote.contentDigest && envelope.revision === remote.revision
       ? remoteFiles : serializePortableBundle(envelope);
     const outcome = {
       mergedContentDigest: envelope.contentDigest, revision: envelope.revision, mergedFiles,
@@ -206,6 +206,15 @@ export class PortableSyncRuntime {
         }
         for (const { sourceId } of plan.sourcesToRemove) managed.add("source:" + sourceId);
         for (const { sourceId, binding } of plan.bindingsToApply) next.manifest.bindings[sourceId] = binding;
+        for (const id of [...Object.keys(authority.manifest.virtualGroups ?? {}), ...Object.keys(plan.virtualGroups),
+          ...Object.keys(envelope.deletedVirtualGroups)]) {
+          managed.add("source:" + id);
+          managed.add(id);
+        }
+        if (Object.keys(plan.virtualGroups).length) next.manifest.virtualGroups = plan.virtualGroups;
+        else delete next.manifest.virtualGroups;
+        if (Object.keys(plan.groupOwnershipBySourceId).length) next.manifest.groupOwnershipBySourceId = plan.groupOwnershipBySourceId;
+        else delete next.manifest.groupOwnershipBySourceId;
         const localPins = next.preferences.pinnedSourceIds.filter(id => !managed.has("source:" + id));
         next.preferences = { ...next.preferences, ...plan.preferencesPatch,
           pinnedSourceIds: [...plan.preferencesPatch.pinnedSourceIds, ...localPins] };

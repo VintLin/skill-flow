@@ -11,11 +11,11 @@ import { pathExists, skillDoc, useSkillFlowSandbox, writeRepoFiles } from "./tes
 
 describe.sequential("portable sync runtime", () => {
   const sandbox = useSkillFlowSandbox();
-  async function fixture() {
+  async function fixture(sourceIdOverride?: string) {
     const original = new SkillFlowApp();
     const dir = path.join(sandbox.sandboxRoot, "portable");
     await writeRepoFiles(dir, { "skills/alpha/SKILL.md": skillDoc("alpha", "A portable skill") });
-    expect((await original.addSource(dir, { localMode: "live", project: false })).ok).toBe(true);
+    expect((await original.addSource(dir, { localMode: "live", project: false, ...(sourceIdOverride ? { sourceIdOverride } : {}) })).ok).toBe(true);
     const store = new StateStore(sandbox.stateRoot);
     const state = await store.readState();
     const id = state.manifest.sources[0]!.id;
@@ -121,11 +121,95 @@ describe.sequential("portable sync runtime", () => {
     expect(await fs.readdir(path.join(root, "backups", "portable-sync"))).toHaveLength(1);
     expect(await pathExists(dir)).toBe(true);
   });
+  test("moves groups, tags and overrides across different local IDs, redeploys and records dissolution", async () => {
+    const { app, root, original, syncId } = await fixture("sender-only");
+    const sender = new StateStore(sandbox.stateRoot);
+    const state = await sender.readState();
+    const id = state.manifest.sources[0]!.id;
+    const leaf = state.lockFile.leafInventory[0]!;
+    const now = new Date().toISOString();
+    const group = { id: "vg_demo", displayName: "Demo", createdAt: now, updatedAt: now };
+    state.manifest.virtualGroups = { vg_demo: group };
+    state.manifest.groupOwnershipBySourceId = { [id]: { defaultGroupId: "vg_demo", leafOwners: { "skills/alpha": "vg_demo" } } };
+    state.manifest.bindings[id]!.enabledTargetsByLeafId = { [leaf.id]: ["cursor"] };
+    state.preferences.pinnedSourceIds = ["vg_demo", id];
+    await sender.writeState(state);
+    const tags = [{ title: "Team", accentRawValue: "blue" }];
+    await new DesktopWorkspaceStore(sandbox.stateRoot).update(current => ({
+      ...current, groupTags: { ...current.groupTags, tagsByGroupKey: { "source:vg_demo": tags } },
+    }));
+    const bundle = await original.exportPortableSyncBundle();
+    const snapshot = parsePortableBundle(bundle.files);
+    expect(snapshot.preferences.pinnedSyncIds).toEqual(["vg_demo", syncId]);
+    expect(snapshot.preferences.groupTagsBySyncId.vg_demo).toEqual(tags);
+    expect(snapshot.bindings[syncId]?.enabledTargetsByRelativePath).toEqual({ "skills/alpha": ["cursor"] });
+    expect(JSON.stringify(bundle.files)).not.toContain("sender-only");
+    // A retry before remote confirmation must not turn unchanged ownership into a newer edit.
+    expect((await original.exportPortableSyncBundle()).contentDigest).toBe(bundle.contentDigest);
+    await original.confirmPortableSyncCommit({ expectedDigest: bundle.contentDigest, revision: bundle.revision });
+    const result = await reconcileAndConfirm(app, bundle.files);
+    const receiver = new StateStore(root);
+    const local = await receiver.readState();
+    const localId = local.manifest.sources[0]!.id;
+    const localLeaf = local.lockFile.leafInventory[0]!;
+    expect(localId).not.toBe(id);
+    expect(localLeaf.id).not.toBe(leaf.id);
+    expect(local.manifest.virtualGroups).toEqual({ vg_demo: group });
+    expect(local.manifest.groupOwnershipBySourceId?.[localId]).toEqual(state.manifest.groupOwnershipBySourceId[id]);
+    expect(local.manifest.bindings[localId]?.enabledTargetsByLeafId).toEqual({ [localLeaf.id]: ["cursor"] });
+    expect(local.lockFile.projections.map(p => p.target)).toEqual(["cursor"]);
+    expect(local.preferences.pinnedSourceIds).toEqual(["vg_demo", localId]);
+    const desktop = new DesktopWorkspaceStore(root);
+    expect((await desktop.readReadonly())?.groupTags.tagsByGroupKey["source:vg_demo"]).toEqual(tags);
+    expect((await reconcileAndConfirm(app, result.mergedFiles)).changed).toBe(false);
+
+    const edited = await sender.readState();
+    delete edited.manifest.virtualGroups;
+    delete edited.manifest.groupOwnershipBySourceId;
+    edited.manifest.bindings[id]!.enabledTargetsByLeafId = { [leaf.id]: [] };
+    await sender.writeState(edited);
+    const removed = await original.exportPortableSyncBundle();
+    expect(parsePortableBundle(removed.files).deletedVirtualGroups.vg_demo?.entityKind).toBe("virtual-group");
+    expect((await original.exportPortableSyncBundle()).contentDigest).toBe(removed.contentDigest);
+    const pending = await app.reconcilePortableSyncBundle(removed.files);
+    const sync = new SyncStateStore(root);
+    expect((await sync.readReadonly())?.baseSnapshot).toMatchObject({ virtualGroups: { vg_demo: group } });
+    const cleared = await receiver.readState();
+    expect(cleared.manifest.virtualGroups).toBeUndefined();
+    expect(cleared.manifest.groupOwnershipBySourceId?.[localId]?.defaultGroupId).toBeUndefined();
+    expect(cleared.preferences.pinnedSourceIds).toEqual([localId]);
+    expect((await desktop.readReadonly())?.groupTags.tagsByGroupKey["source:vg_demo"]).toBeUndefined();
+    expect(cleared.lockFile.projections.filter(p => p.status === "active")).toEqual([]);
+    await app.confirmPortableSyncCommit({ expectedDigest: pending.mergedContentDigest, revision: pending.revision });
+    expect((await sync.readReadonly())?.baseSnapshot).toMatchObject({ virtualGroups: {}, deletedVirtualGroups: { vg_demo: {} } });
+  });
+
+  test("reconciles v1 baseline and remote into v2 without advancing the baseline before confirmation", async () => {
+    const { app, root, bundle, envelope } = await fixture();
+    const { virtualGroups, groupOwnershipBySyncId, deletedVirtualGroups, ...payload } = envelope;
+    const legacy = { ...payload, schemaVersion: 1 as const };
+    legacy.contentDigest = computePortableContentDigest(legacy);
+    const files = { ...bundle.files };
+    delete files["virtual-groups.json"];
+    files["manifest-meta.json"] = JSON.stringify({ ...JSON.parse(files["manifest-meta.json"]!),
+      schemaVersion: 1, contentDigest: legacy.contentDigest });
+    await reconcileAndConfirm(app, bundle.files);
+    const sync = new SyncStateStore(root);
+    await sync.update(current => ({ ...current, baseSnapshot: legacy, lastSyncedContentDigest: legacy.contentDigest }));
+    const result = await app.reconcilePortableSyncBundle(files);
+    expect(JSON.parse(result.mergedFiles["manifest-meta.json"]!).schemaVersion).toBe(2);
+    expect(parsePortableBundle(result.mergedFiles).contentDigest).toBe(result.mergedContentDigest);
+    expect((await sync.readReadonly())?.baseSnapshot?.schemaVersion).toBe(1);
+    await app.confirmPortableSyncCommit({ expectedDigest: result.mergedContentDigest, revision: result.revision });
+    expect((await sync.readReadonly())?.baseSnapshot?.schemaVersion).toBe(2);
+  });
+
   test("malformed bundles cannot initialize authority or change the baseline", async () => {
     const { app, root, bundle, syncId } = await fixture();
     for (const extra of [
       { "../evil": "{}" }, { "sources/../evil.json": "{}" },
       { "manifest-meta.json": '{"schemaVersion":2}' },
+      { "manifest-meta.json": JSON.stringify({ ...JSON.parse(bundle.files["manifest-meta.json"]!), schemaVersion: 3 }) },
       { ["sources/" + syncId + ".json"]: JSON.stringify({ ...JSON.parse(bundle.files["sources/" + syncId + ".json"]!), privateNotesByKey: {} }) },
       { "preferences.json": JSON.stringify({ ...JSON.parse(bundle.files["preferences.json"]!), homeLayout: "listMatrix", unexpected: true }) },
     ]) await expect(app.reconcilePortableSyncBundle({ ...bundle.files, ...extra })).rejects.toThrow();

@@ -1,3 +1,4 @@
+import { bindingTargets, resolveDesiredLeafIdsForTarget } from "@skill-flow/core-engine/services/effective-binding-resolver";
 import fs from "node:fs/promises";
 import path from "node:path";
 import type {
@@ -370,7 +371,7 @@ export class DeploymentReconciler {
     const maps = new Map<DeploymentTargetId, Map<string, string>>();
     const leafById = new Map(lockFile.leafInventory.map((leaf) => [leaf.id, leaf]));
     const targets = new Set<DeploymentTargetId>(
-      Object.values(manifest.bindings).flatMap((binding) => binding.enabledTargets),
+      Object.values(manifest.bindings).flatMap(bindingTargets),
     );
 
     for (const target of targets) {
@@ -380,15 +381,13 @@ export class DeploymentReconciler {
           manifest.sources.flatMap((source) => {
             const binding = manifest.bindings[source.id];
             const sourceLock = lockFile.sources[source.id];
-            if (!binding?.enabledTargets.includes(target) || !sourceLock) {
+            if (!sourceLock) {
               return [];
             }
-            const leafIds = binding.selectionMode === "all"
-              ? sourceLock.leafIds
-              : binding.selectedLeafIds;
+            const leafIds = [...resolveDesiredLeafIdsForTarget(target, binding, sourceLock.leafIds)];
             return leafIds
               .map((leafId) => leafById.get(leafId))
-              .filter((leaf): leaf is LockFile["leafInventory"][number] => Boolean(leaf))
+              .filter((leaf): leaf is LockFile["leafInventory"][number] => Boolean(leaf?.valid))
               .map((leaf) => ({
                 leafId: leaf.id,
                 groupId: source.id,
@@ -613,8 +612,7 @@ export class DeploymentReconciler {
     if (!binding) {
       return false;
     }
-    const selectedLeafIds = binding.selectionMode === "all" ? sourceLock?.leafIds ?? [] : binding.selectedLeafIds;
-    return selectedLeafIds.includes(projection.leafId);
+    return resolveDesiredLeafIdsForTarget(projection.target, binding, sourceLock?.leafIds ?? []).has(projection.leafId);
   }
 
   private isProjectionPathManaged(projection: ProjectionRecord): boolean {

@@ -168,7 +168,9 @@ final class DetailLogic {
                 ),
                 documentContent: preparedSkill?.documentContent ?? (leaf.description.isEmpty ? "Loading skill document..." : leaf.description),
                 isEnabled: selectedLeafIds.contains(leaf.id),
-                warningCount: leaf.metadataWarnings.count
+                warningCount: leaf.metadataWarnings.count,
+                sourceTitle: leaf.sourceTitle ?? (leafPayload["sourceTitle"] as? String)?.nonEmpty,
+                memberSourceId: leaf.sourceId ?? (leafPayload["sourceId"] as? String)?.nonEmpty
             )
         })
 
@@ -191,14 +193,41 @@ final class DetailLogic {
             )
         }
 
+        let leafIds = summary.leafs.map(\.id)
         let targets = input.visibleTargetIds.map { targetId in
-            DetailTarget(
+            let triState: TargetSelectionTriState
+            if draft.enabledTargetsByLeafId != nil || input.projectPath != nil {
+                triState = draft.targetSelectionState(for: targetId, leafIds: leafIds)
+            } else {
+                let isEnabled = enabledTargets.contains(targetId)
+                let raw = TargetSelectionTriState.from(
+                    rawValue: summary.targetSelectionStateByTarget[targetId],
+                    fallbackEnabled: isEnabled
+                )
+                triState = isEnabled ? (raw == .none ? .all : raw) : .none
+            }
+            return DetailTarget(
                 id: targetId,
                 label: AgentDisplayCatalog.label(for: targetId, customAgents: input.customAgents),
                 shortLabel: AgentDisplayCatalog.shortLabel(for: targetId, customAgents: input.customAgents),
-                isEnabled: enabledTargets.contains(targetId)
+                isEnabled: triState != .none,
+                selectionState: triState
             )
         }
+
+        let inspectedVirtualGroupSources = BridgePayloadDecoder.virtualGroupSources(from: payload["virtualGroupSources"])
+        let virtualGroupSources = !inspectedVirtualGroupSources.isEmpty
+            ? inspectedVirtualGroupSources
+            : (summary.virtualGroupMeta?.sources ?? [])
+        let missingLeafRefs = summary.virtualGroupMeta?.missingLeafRefs ?? []
+        let inspectedMovedOutGroups = BridgePayloadDecoder.movedOutGroups(from: payload["movedOutGroups"])
+        let movedOutGroups = !inspectedMovedOutGroups.isEmpty
+            ? inspectedMovedOutGroups
+            : summary.movedOutGroups
+        let movedOutLeafCount = max(
+            summary.movedOutLeafCount,
+            movedOutGroups.reduce(0) { $0 + $1.count }
+        )
 
         let fileTree = preparedDetailContent?.fileTree ?? []
         let groupDocumentDescriptors = preparedDetailContent?.groupDocuments ?? []
@@ -252,7 +281,13 @@ final class DetailLogic {
             skills: skills,
             localMode: summary.localMode,
             availability: summary.availability,
-            duplicateLeafs: summary.duplicateLeafs ?? []
+            duplicateLeafs: summary.duplicateLeafs ?? [],
+            sourceKind: summary.sourceKind,
+            virtualGroupSources: virtualGroupSources,
+            missingLeafRefs: missingLeafRefs,
+            movedOutGroups: movedOutGroups,
+            movedOutLeafCount: movedOutLeafCount,
+            legacyFrozenCollection: summary.legacyFrozenCollection
         )
 
         return DetailViewData(
@@ -289,7 +324,13 @@ final class DetailLogic {
             skills: skills,
             localMode: summary.localMode,
             availability: summary.availability,
-            duplicateLeafs: summary.duplicateLeafs ?? []
+            duplicateLeafs: summary.duplicateLeafs ?? [],
+            sourceKind: summary.sourceKind,
+            virtualGroupSources: virtualGroupSources,
+            missingLeafRefs: missingLeafRefs,
+            movedOutGroups: movedOutGroups,
+            movedOutLeafCount: movedOutLeafCount,
+            legacyFrozenCollection: summary.legacyFrozenCollection
         )
     }
 
@@ -694,6 +735,7 @@ final class DetailLogic {
         let normalizedKind = kind.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if normalizedKind == "local" { return localizedWarmup("source.author.local") }
         if normalizedKind == "collection" { return localizedWarmup("source.author.collection") }
+        if normalizedKind == "virtual-group" { return localizedWarmup("virtual_group.badge") }
         if let handle = authorHandle(from: locator) { return handle }
         return normalizedKind
     }

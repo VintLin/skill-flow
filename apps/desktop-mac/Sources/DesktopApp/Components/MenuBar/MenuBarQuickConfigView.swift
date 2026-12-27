@@ -57,6 +57,7 @@ struct MenuBarQuickConfigView: View {
                             onTogglePinned: {
                                 Task { await viewModel.togglePinned(sourceId: card.id) }
                             },
+                            canDelete: !card.isVirtualGroup && !card.isLegacyFrozenCollection,
                             onDelete: {
                                 Task { await viewModel.deleteSource(sourceId: card.id) }
                             },

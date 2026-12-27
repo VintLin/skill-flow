@@ -6,7 +6,7 @@ import {
   createEmptyPortablePreferences,
   sanitizePortableLocator,
   type LocalSyncStateFile,
-  type PortableStateEnvelopeV1,
+  type PortableStateEnvelopeV2,
 } from "@skill-flow/domain";
 import type {
   LockFile,
@@ -103,14 +103,17 @@ function makeDesktopWorkspace(overrides: Partial<DesktopWorkspaceFile> = {}): De
 }
 
 function buildEnvelope(
-  partial: Partial<PortableStateEnvelopeV1> & Pick<PortableStateEnvelopeV1, "deviceId" | "exportedAt">,
-): PortableStateEnvelopeV1 {
+  partial: Partial<PortableStateEnvelopeV2> & Pick<PortableStateEnvelopeV2, "deviceId" | "exportedAt">,
+): PortableStateEnvelopeV2 {
   const sources = partial.sources ?? {};
   const bindings = partial.bindings ?? {};
   const tombstones = partial.tombstones ?? {};
   const preferences = partial.preferences ?? createEmptyPortablePreferences();
   const contentDigest = computePortableContentDigest({
     schemaVersion: PORTABLE_STATE_SCHEMA_VERSION,
+    virtualGroups: partial.virtualGroups ?? {},
+    groupOwnershipBySyncId: partial.groupOwnershipBySyncId ?? {},
+    deletedVirtualGroups: partial.deletedVirtualGroups ?? {},
     sources,
     bindings,
     tombstones,
@@ -118,6 +121,9 @@ function buildEnvelope(
   });
   return {
     schemaVersion: PORTABLE_STATE_SCHEMA_VERSION,
+    virtualGroups: partial.virtualGroups ?? {},
+    groupOwnershipBySyncId: partial.groupOwnershipBySyncId ?? {},
+    deletedVirtualGroups: partial.deletedVirtualGroups ?? {},
     deviceId: partial.deviceId,
     revision: partial.revision ?? 1,
     exportedAt: partial.exportedAt,
@@ -1443,5 +1449,108 @@ describe("portable-sync-service", () => {
       expect(committed.lastSyncedContentDigest).toBe(merged.contentDigest);
       expect(committed.lastSyncedAt).toBe("2026-12-26T09:01:00.000Z");
     });
+  });
+});
+
+describe("virtual group and sparse binding merge", () => {
+  const start = "2026-10-01T00:00:00.000Z";
+  const edit = "2026-10-02T00:00:00.000Z";
+  const later = "2026-10-03T00:00:00.000Z";
+  const source = { id: "source", syncId: "sync", kind: "git" as const, displayName: "Skills", enabled: true,
+    locator: "acme/skills", canonicalLocator: "https://github.com/acme/skills", createdAt: start, updatedAt: start };
+  const manifest: ManifestFile = {
+    ...makeManifest({ sources: [source] }),
+    virtualGroups: Object.fromEntries(["vg_a", "vg_b", "vg_c"].map(id => [id, { id, createdAt: start, updatedAt: start, displayName: id }])),
+    groupOwnershipBySourceId: { source: { defaultGroupId: "vg_a" } },
+    bindings: { source: { sourceId: "source", selectionMode: "all", selectedLeafIds: [], enabledTargets: ["codex"] } },
+  };
+  const base = exportPortableState({ manifest, preferences: makePreferences(), lockFile: makeLock(),
+    syncState: makeSyncState(), exportedAt: start }).envelope;
+  function exportEdit(deviceId: string, change: (current: ManifestFile) => void, exportedAt = edit) {
+    const current = structuredClone(manifest);
+    change(current);
+    return exportPortableState({ manifest: current, preferences: makePreferences(), lockFile: makeLock(),
+      syncState: makeSyncState({ deviceId, baseSnapshot: base }), exportedAt }).envelope;
+  }
+  function both(local: PortableStateEnvelopeV2, remote: PortableStateEnvelopeV2) {
+    const result = mergePortableStates({ base, local, remote }).envelope;
+    expect(mergePortableStates({ base, remote: local, local: remote }).envelope).toEqual(result);
+    return result;
+  }
+
+  test("combines independent moves, new groups, renames, defaults, sparse overrides and explicit origin", () => {
+    const a = exportEdit("A", current => {
+      current.groupOwnershipBySourceId!.source!.leafOwners = { "./skills/one": "vg_b", origin: null };
+      current.virtualGroups!.vg_b!.displayName = "Renamed";
+      current.virtualGroups!.vg_b!.updatedAt = edit;
+      current.bindings.source!.enabledTargetsByLeafId = { "source:skills/one": [] };
+    });
+    const b = exportEdit("B", current => {
+      current.virtualGroups!.vg_new = { id: "vg_new", createdAt: edit, updatedAt: edit, displayName: "New" };
+      current.groupOwnershipBySourceId!.source = { defaultGroupId: "vg_c", leafOwners: { "skills/two": "vg_new" } };
+      current.bindings.source!.enabledTargetsByLeafId = { "source:skills/two": ["cursor"] };
+    });
+    const merged = both(a, b);
+    expect(merged.virtualGroups.vg_b?.displayName).toBe("Renamed");
+    expect(merged.virtualGroups.vg_new?.displayName).toBe("New");
+    expect(merged.groupOwnershipBySyncId.sync).toMatchObject({ defaultGroupId: "vg_c", leafOwners: {
+      "skills/one": { groupId: "vg_b" }, "skills/two": { groupId: "vg_new" }, origin: { groupId: null },
+    } });
+    expect(merged.bindings.sync?.enabledTargetsByRelativePath).toEqual({ "skills/one": [], "skills/two": ["cursor"] });
+    const cleared = structuredClone(merged);
+    delete cleared.bindings.sync!.enabledTargetsByRelativePath!["skills/one"];
+    cleared.bindings.sync!.enabledTargetsByRelativePathUpdatedAt!["skills/one"] = later;
+    const reset = mergePortableStates({ base: merged, local: merged, remote: cleared }).envelope;
+    expect(reset.bindings.sync?.enabledTargetsByRelativePath).toEqual({ "skills/two": ["cursor"] });
+  });
+
+  test("concurrent edits to one path and default use time then device ID, independent of merge order", () => {
+    const move = (device: string, id: string, when: string) => exportEdit(device, current => {
+      current.groupOwnershipBySourceId!.source = { defaultGroupId: id, leafOwners: { skill: id } };
+      current.bindings.source!.enabledTargetsByLeafId = { "source:skill": [device] };
+    }, when);
+    const b = move("B", "vg_b", edit);
+    for (const [when, winner, device] of [[edit, "vg_b", "B"], [later, "vg_c", "A"]] as const) {
+      const merged = both(move("A", "vg_c", when), b);
+      expect(merged.groupOwnershipBySyncId.sync?.defaultGroupId).toBe(winner);
+      expect(merged.groupOwnershipBySyncId.sync?.leafOwners).toEqual({
+        skill: { groupId: winner, updatedAt: when, updatedByDeviceId: device },
+      });
+      expect(merged.bindings.sync?.enabledTargetsByRelativePath).toEqual({ skill: [device] });
+    }
+  });
+
+  test("dissolution wins over a stale rename, clears dangling owners and survives 90 days", () => {
+    const stale = exportEdit("A", current => {
+      current.virtualGroups!.vg_b!.displayName = "Old rename";
+      current.groupOwnershipBySourceId!.source!.leafOwners = { skill: "vg_b" };
+    });
+    const dissolved = exportEdit("B", current => { delete current.virtualGroups!.vg_b; }, later);
+    const merged = both(stale, dissolved);
+    expect(merged.virtualGroups.vg_b).toBeUndefined();
+    expect(merged.deletedVirtualGroups.vg_b?.deletedAt).toBe(later);
+    expect(merged.groupOwnershipBySyncId.sync?.leafOwners?.skill?.groupId).toBeNull();
+    for (const days of [90, 91]) {
+      const now = new Date(Date.parse(later) + days * 86400000).toISOString();
+      const next = mergePortableStates({ base: merged, local: stale, remote: merged, now }).envelope;
+      expect(next.virtualGroups.vg_b).toBeUndefined();
+      expect(Boolean(next.deletedVirtualGroups.vg_b)).toBe(days === 90);
+    }
+  });
+
+  test("upgrades v1 on all sides and remaps ownership when fresh devices deduplicate sources", () => {
+    const { virtualGroups, deletedVirtualGroups, groupOwnershipBySyncId, ...previous } = base;
+    const legacy = { ...previous, schemaVersion: 1 as const };
+    legacy.contentDigest = computePortableContentDigest(legacy);
+    expect(mergePortableStates({ base: legacy, local: legacy, remote: legacy }).envelope.schemaVersion).toBe(2);
+    const remote = structuredClone(base);
+    remote.sources = { other: { ...base.sources.sync!, syncId: "other" } };
+    remote.bindings = { other: { ...base.bindings.sync!, syncId: "other" } };
+    remote.groupOwnershipBySyncId = { other: { leafOwners: { skill: { groupId: "vg_b", updatedAt: edit, updatedByDeviceId: "B" } } } };
+    const result = mergePortableStates({ local: base, remote }).envelope;
+    const [winner] = Object.keys(result.sources);
+    expect(Object.keys(result.groupOwnershipBySyncId)).toEqual([winner]);
+    expect(result.groupOwnershipBySyncId[winner!]!.leafOwners!.skill!.groupId).toBe("vg_b");
+    expect(result.groupOwnershipBySyncId[winner!]!.defaultGroupId).toBe("vg_a");
   });
 });

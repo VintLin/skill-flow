@@ -1,3 +1,4 @@
+import { projectDraftsForCards } from "./virtual-groups.js";
 import type {
   CollectionsFile,
   ConfigBootStatus,
@@ -188,7 +189,8 @@ export class ConfigCoordinator {
       bootStatus,
       recentProjects: currentPreferences.recentProjects,
       selectedProjectScope: currentPreferences.selectedProjectScope,
-      projectDrafts: projectDraftsFromPreferences(currentPreferences),
+      projectDrafts: projectDraftsForCards({ ...configData.data, preferences: currentPreferences, collections },
+        projectDraftsFromPreferences(currentPreferences)),
       externalCandidates,
     }, warnings);
   }
@@ -215,6 +217,7 @@ export function buildInitialDrafts(summaries: WorkflowSummary[]): Record<string,
       return [summary.source.id, {
         enabledTargets,
         selectedLeafIds,
+        ...(summary.bindings.enabledTargetsByLeafId ? { enabledTargetsByLeafId: summary.bindings.enabledTargetsByLeafId } : {}),
         ...(summary.bindings.directLeafIdsByTarget ? {
           directLeafIdsByTarget: Object.fromEntries(
             Object.entries(summary.bindings.directLeafIdsByTarget).map(([target, leafIds]) => [target, [...(leafIds ?? [])]]),
@@ -235,6 +238,7 @@ function projectDraftsFromPreferences(preferences: PreferencesFile): ScopedSourc
           {
             selectedLeafIds: [...draft.selectedLeafIds],
             enabledTargets: [...draft.enabledTargets],
+            ...(draft.enabledTargetsByLeafId ? { enabledTargetsByLeafId: structuredClone(draft.enabledTargetsByLeafId) } : {}),
             ...(draft.directLeafIdsByTarget ? {
               directLeafIdsByTarget: Object.fromEntries(
                 Object.entries(draft.directLeafIdsByTarget).map(([target, leafIds]) => [target, [...(leafIds ?? [])]]),

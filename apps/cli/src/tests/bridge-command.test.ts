@@ -1556,3 +1556,36 @@ describe.sequential("portable bridge dispatch", () => {
     expect(restore).toHaveBeenCalledWith("a", { force: true });
   });
 });
+
+describe("virtual group bridge 1.0", () => {
+  test.each([
+    ["virtual-group-catalog", "listVirtualGroupCatalog", {}],
+    ["upsert-virtual-group", "upsertVirtualGroup", { displayName: "Group", wholeSourceIds: ["pack"],
+      leafRefs: [{ sourceId: "another", relativePath: "." }], explicitOriginLeafRefs: [{ sourceId: "pack", leafId: "pack:x" }] }],
+    ["assign-to-virtual-group", "assignToVirtualGroup", { groupId: "vg_a", sourceId: "pack", leafId: "pack:x" }],
+    ["dissolve-virtual-group", "dissolveVirtualGroup", { groupId: "vg_a" }],
+    ["preview-legacy-collection-upgrade", "previewLegacyCollectionUpgrade", { collectionId: "frozen" }],
+    ["upgrade-legacy-collection", "upgradeLegacyCollection", { collectionId: "frozen" }],
+  ] as const)("dispatches %s and preserves correlation", async (command, method, payload) => {
+    const handler = vi.fn(async () => ok({ success: true }));
+    const app = { [method]: handler } as unknown as SkillFlowApp;
+    const result = await executeBridgeRequest(app, {
+      command, protocolVersion: PROTOCOL_VERSION, requestId: "req", payload: structuredClone(payload),
+    });
+    expect(result).toMatchObject({ command, requestId: "req", ok: true, data: { success: true } });
+    if (command === "virtual-group-catalog") expect(handler).toHaveBeenCalledWith();
+    else if ("collectionId" in payload) expect(handler).toHaveBeenCalledWith("frozen");
+    else if (command === "dissolve-virtual-group") expect(handler).toHaveBeenCalledWith("vg_a");
+    else expect(handler).toHaveBeenCalledWith(payload);
+  });
+
+  test("rejects malformed assignments and preserves explicit all-off target arrays", async () => {
+    const applyDraft = vi.fn(async () => ok({}));
+    const app = { applyDraft } as unknown as SkillFlowApp;
+    expect((await executeBridgeRequest(app, { protocolVersion: "1.0", command: "upsert-virtual-group",
+      payload: { leafRefs: [{ sourceId: "a" }] } })).ok).toBe(false);
+    const draft = { selectedLeafIds: ["a:x"], enabledTargets: ["codex"], enabledTargetsByLeafId: { "a:x": [] } };
+    await executeBridgeRequest(app, { protocolVersion: "1.0", command: "apply", payload: { sourceId: "a", draft } });
+    expect(applyDraft).toHaveBeenCalledWith("a", draft, { kind: "global" });
+  });
+});

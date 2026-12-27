@@ -332,6 +332,7 @@ struct MainView: View {
     private enum SearchFieldFocus: Hashable {
         case home
         case importPage
+        case virtualGroupOrganizer
     }
 
     enum ImportSearchActionState: Equatable {
@@ -361,6 +362,7 @@ struct MainView: View {
         let showHome: () -> Void
         let showDetail: (String) -> Void
         let showImportPage: () -> Void
+        let showVirtualGroupOrganizer: (String?) -> Void
         let showUsage: () -> Void
         let showSettings: () -> Void
     }
@@ -400,6 +402,9 @@ struct MainView: View {
     @State private var agentCopyDialogMode: AgentCopyDialogMode?
     @State private var projectEditorDraft: ProjectEditorDraft?
     @State private var isSavingProjectEditor = false
+    @State private var organizerSearchQuery = ""
+    @State private var addSourceToGroupTarget: GroupCardModel?
+    @State private var virtualGroupToDissolve: GroupCardModel?
     @FocusState private var focusedSearchField: SearchFieldFocus?
     private let importAutoPreviewLimit = 4
 
@@ -624,6 +629,23 @@ struct MainView: View {
                     .zIndex(63)
                 }
 
+                if let targetSource = addSourceToGroupTarget {
+                    ZStack {
+                        Color.black.opacity(theme == .dark ? 0.35 : 0.18)
+                            .ignoresSafeArea()
+                            .contentShape(Rectangle())
+                            .onTapGesture {
+                                addSourceToGroupTarget = nil
+                            }
+
+                        addToVirtualGroupDialog(sourceCard: targetSource)
+                            .frame(maxWidth: 380)
+                            .shadow(color: AppTheme.softShadow(for: theme), radius: 18, y: 8)
+                    }
+                    .transition(.opacity)
+                    .zIndex(64)
+                }
+
                 MainToastOverlayView(viewModel: viewModel, theme: theme)
             }
         }
@@ -662,6 +684,25 @@ struct MainView: View {
             Button(t("settings.action.cancel"), role: .cancel) {
                 projectToForget = nil
             }
+        }
+        .confirmationDialog(
+            t("virtual_group.dissolve.confirm.title"),
+            isPresented: Binding(
+                get: { virtualGroupToDissolve != nil },
+                set: { if !$0 { virtualGroupToDissolve = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            Button(t("virtual_group.action.dissolve"), role: .destructive) {
+                guard let group = virtualGroupToDissolve else { return }
+                virtualGroupToDissolve = nil
+                Task { _ = await viewModel.dissolveVirtualGroup(groupId: group.id) }
+            }
+            Button(t("settings.action.cancel"), role: .cancel) {
+                virtualGroupToDissolve = nil
+            }
+        } message: {
+            Text(t("virtual_group.dissolve.confirm.message"))
         }
         .alert(
             t("group_card.action.unpack_collection.missing_title"),
@@ -726,6 +767,7 @@ struct MainView: View {
                     HStack(spacing: 8) {
                         searchField
                         importButton
+                        groupOrganizerButton
                         usageButton
                         homeUpdateButton
                         settingsButton
@@ -741,11 +783,24 @@ struct MainView: View {
                     searchField
                     Spacer(minLength: 0)
                     importButton
+                    groupOrganizerButton
                     usageButton
                     homeUpdateButton
                     settingsButton
                 }
                 .padding(.horizontal, 16)
+                .frame(height: 52)
+                .background(AppTheme.headerBackground(for: theme))
+            } else if isVirtualGroupOrganizerPage {
+                HStack(spacing: 12) {
+                    topBarTitleRow
+                        .frame(width: Self.headerLeadingWidth, alignment: .leading)
+                    organizerSearchField
+                    Spacer(minLength: 0)
+                    settingsButton
+                }
+                .padding(.leading, Self.nonHomeHeaderLeadingPadding)
+                .padding(.trailing, Self.nonHomeHeaderTrailingPadding)
                 .frame(height: 52)
                 .background(AppTheme.headerBackground(for: theme))
             } else if isImportPage {
@@ -845,6 +900,13 @@ struct MainView: View {
 
     private var isImportPage: Bool {
         homeViewModel.currentRoute == .importPage
+    }
+
+    private var isVirtualGroupOrganizerPage: Bool {
+        if case .virtualGroupOrganizer = homeViewModel.currentRoute {
+            return true
+        }
+        return false
     }
 
     private var isSettingsPage: Bool {
@@ -1008,6 +1070,147 @@ struct MainView: View {
                     .offset(x: 2, y: -2)
                     .allowsHitTesting(false)
             }
+        }
+    }
+
+    private var groupOrganizerButton: some View {
+        toolbarIconButton(.groupEditor) {
+            navigation.showVirtualGroupOrganizer(nil)
+        }
+        .help(t("virtual_group.organizer.title"))
+    }
+
+    private var organizerSearchField: some View {
+        HStack(spacing: 8) {
+            actionIcon(.search, size: 11)
+                .foregroundStyle(AppTheme.textMuted(for: theme))
+            ZStack(alignment: .leading) {
+                if Self.shouldShowSearchPrompt(query: organizerSearchQuery, isFocused: focusedSearchField == .virtualGroupOrganizer) {
+                    Text(t("virtual_group.organizer.search_placeholder"))
+                        .font(.system(size: 12, weight: .regular))
+                        .foregroundStyle(AppTheme.textMuted(for: theme))
+                        .allowsHitTesting(false)
+                }
+
+                TextField("", text: $organizerSearchQuery)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 12, weight: .regular))
+                    .foregroundStyle(AppTheme.textPrimary(for: theme))
+                    .focused($focusedSearchField, equals: .virtualGroupOrganizer)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            searchClearButton(isVisible: Self.shouldShowSearchClearButton(query: organizerSearchQuery)) {
+                organizerSearchQuery = ""
+            }
+        }
+        .padding(.horizontal, 12)
+        .frame(width: Self.headerSearchFieldWidth, height: Self.headerSearchFieldHeight, alignment: .leading)
+        .background(AppTheme.headerControlFill(for: theme))
+        .shadow(color: AppTheme.controlShadow(for: theme), radius: 4, x: 0, y: 2)
+        .clipShape(RoundedRectangle(cornerRadius: 8))
+        .overlay {
+            RoundedRectangle(cornerRadius: 8)
+                .stroke(AppTheme.cardBorder(for: theme), lineWidth: 0.5)
+        }
+    }
+
+    private func addToVirtualGroupDialog(sourceCard: GroupCardModel) -> some View {
+        let groups = viewModel.virtualGroupSummaries
+        return VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(t("virtual_group.add_dialog.title"))
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(AppTheme.textPrimary(for: theme))
+                Text(t("virtual_group.add_dialog.subtitle", sourceCard.title))
+                    .font(.system(size: 12))
+                    .foregroundStyle(AppTheme.textMuted(for: theme))
+            }
+
+            if groups.isEmpty {
+                Text(t("virtual_group.add_dialog.empty"))
+                    .font(.system(size: 12))
+                    .foregroundStyle(AppTheme.textMuted(for: theme))
+                    .padding(.vertical, 8)
+            } else {
+                ScrollView(.vertical, showsIndicators: true) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        ForEach(groups, id: \.sourceId) { group in
+                            Button {
+                                addSourceToGroupTarget = nil
+                                Task {
+                                    _ = await viewModel.assignSourceToVirtualGroup(
+                                        groupId: group.sourceId,
+                                        sourceId: sourceCard.id
+                                    )
+                                }
+                            } label: {
+                                HStack(spacing: 8) {
+                                    Text(group.sourceDisplayName)
+                                        .font(.system(size: 12.5, weight: .medium))
+                                        .foregroundStyle(AppTheme.textPrimary(for: theme))
+                                        .lineLimit(1)
+                                    Spacer(minLength: 6)
+                                    Text("\(group.leafs.count)")
+                                        .font(.system(size: 11, design: .monospaced))
+                                        .foregroundStyle(AppTheme.textMuted(for: theme))
+                                    Image(systemName: "plus.circle")
+                                        .font(.system(size: 13))
+                                        .foregroundStyle(AppTheme.brand(for: accent, in: theme))
+                                }
+                                .padding(.horizontal, 10)
+                                .frame(height: 34)
+                                .background(AppTheme.documentBlock(for: theme))
+                                .clipShape(RoundedRectangle(cornerRadius: 8))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+                .frame(maxHeight: 220)
+            }
+
+            HStack(spacing: 8) {
+                Button {
+                    addSourceToGroupTarget = nil
+                    navigation.showVirtualGroupOrganizer(nil)
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "plus")
+                            .font(.system(size: 11, weight: .semibold))
+                        Text(t("virtual_group.add_dialog.new_group"))
+                            .font(.system(size: 12, weight: .semibold))
+                    }
+                    .foregroundStyle(AppTheme.brand(for: accent, in: theme))
+                    .padding(.horizontal, 12)
+                    .frame(height: 30)
+                    .background(AppTheme.brand(for: accent, in: theme).opacity(theme == .dark ? 0.18 : 0.11))
+                    .clipShape(RoundedRectangle(cornerRadius: 7))
+                }
+                .buttonStyle(.plain)
+
+                Spacer(minLength: 0)
+
+                Button {
+                    addSourceToGroupTarget = nil
+                } label: {
+                    Text(t("settings.action.cancel"))
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(AppTheme.textMuted(for: theme))
+                        .padding(.horizontal, 12)
+                        .frame(height: 30)
+                        .background(AppTheme.documentBlock(for: theme))
+                        .clipShape(RoundedRectangle(cornerRadius: 7))
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(18)
+        .background(AppTheme.surface(for: theme))
+        .clipShape(RoundedRectangle(cornerRadius: 12))
+        .overlay {
+            RoundedRectangle(cornerRadius: 12)
+                .stroke(AppTheme.cardBorder(for: theme), lineWidth: 0.5)
         }
     }
 
@@ -1460,6 +1663,17 @@ struct MainView: View {
                     presentImportLocalDirectoryPanel()
                 }
             )
+        case .virtualGroupOrganizer(let selectedGroupId):
+            VirtualGroupOrganizerScreen(
+                viewModel: viewModel,
+                initialSelectedGroupId: selectedGroupId,
+                searchQuery: $organizerSearchQuery,
+                theme: theme,
+                accent: accent,
+                onOpenDetail: { groupId in
+                    navigation.showDetail(groupId)
+                }
+            )
         case .usage:
             UsageScreen(
                 viewModel: viewModel,
@@ -1557,6 +1771,7 @@ struct MainView: View {
             Spacer(minLength: 0)
             applicationUpdateIndicator
             importButton
+            groupOrganizerButton
             usageButton
             homeUpdateButton
             settingsButton
@@ -1759,7 +1974,7 @@ struct MainView: View {
                                 onTogglePinned: {
                                     Task { await viewModel.togglePinned(sourceId: card.id) }
                                 },
-                                canDelete: !MainViewModel.isCollectionHomeSource(card),
+                                canDelete: !card.isVirtualGroup && !card.isLegacyFrozenCollection,
                                 onDelete: {
                                     Task { await viewModel.deleteSource(sourceId: card.id) }
                                 },
@@ -1785,8 +2000,20 @@ struct MainView: View {
                                 onRelocateLocalFolder: card.isMissingAvailability
                                     ? { presentRelocateLocalFolderPanel(sourceId: card.id) }
                                     : nil,
-                                onUnpackCollection: MainViewModel.isCollectionHomeSource(card)
+                                onUnpackCollection: card.isLegacyFrozenCollection
                                     ? { unpackLegacyCollection(card: card) }
+                                    : nil,
+                                onEditVirtualGroupMembers: card.isVirtualGroup
+                                    ? { navigation.showVirtualGroupOrganizer(card.id) }
+                                    : nil,
+                                onDissolveVirtualGroup: card.isVirtualGroup
+                                    ? { virtualGroupToDissolve = card }
+                                    : nil,
+                                onAddToVirtualGroup: card.canJoinVirtualGroup
+                                    ? { addSourceToGroupTarget = card }
+                                    : nil,
+                                onUpgradeLegacyCollection: card.isLegacyFrozenCollection
+                                    ? { navigation.showVirtualGroupOrganizer(card.id) }
                                     : nil,
                                 onRetryConfiguration: {
                                     viewModel.retryConfiguration(sourceId: card.id)
@@ -1838,6 +2065,8 @@ struct MainView: View {
             return t("page.home.title")
         case .importPage:
             return t("page.import.title")
+        case .virtualGroupOrganizer:
+            return t("virtual_group.organizer.title")
         case .usage:
             return t("page.usage.title")
         case .settings:
@@ -1849,7 +2078,7 @@ struct MainView: View {
 
     static func topBarShowsSearch(for route: DesktopRoute) -> Bool {
         switch route {
-        case .home, .importPage:
+        case .home, .importPage, .virtualGroupOrganizer:
             return true
         case .usage, .settings, .detail:
             return false
@@ -1858,7 +2087,7 @@ struct MainView: View {
 
     static func shouldAutofocusSearchField(for route: DesktopRoute) -> Bool {
         switch route {
-        case .home, .importPage, .usage, .settings, .detail:
+        case .home, .importPage, .virtualGroupOrganizer, .usage, .settings, .detail:
             return false
         }
     }
@@ -2876,8 +3105,8 @@ extension MainView {
         includesUpdateIndicator: Bool = false
     ) -> CGFloat {
         let toggleWidth = includesSidebarToggle ? homeSidebarToggleButtonSize : 0
-        let buttonCount: CGFloat = includesUpdateIndicator ? 5 : 4
-        let spacingCount: CGFloat = (includesSidebarToggle ? 7 : 6) + (includesUpdateIndicator ? 1 : 0)
+        let buttonCount: CGFloat = includesUpdateIndicator ? 6 : 5
+        let spacingCount: CGFloat = (includesSidebarToggle ? 8 : 7) + (includesUpdateIndicator ? 1 : 0)
         let itemSpacing = homeMainHeaderItemSpacing(includesSidebarToggle: includesSidebarToggle)
         return (toolbarButtonSize * buttonCount)
             + toggleWidth

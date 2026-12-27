@@ -21,6 +21,12 @@ export const BRIDGE_COMMAND_NAMES = [
   "create-collection",
   "merge-groups",
   "restore-collection-sources",
+  "virtual-group-catalog",
+  "upsert-virtual-group",
+  "assign-to-virtual-group",
+  "dissolve-virtual-group",
+  "preview-legacy-collection-upgrade",
+  "upgrade-legacy-collection",
   "doctor",
   "adopt-external-source",
   "migrate-external-skill",
@@ -149,6 +155,35 @@ export function parseSyncConfirmation(payload: unknown) {
   return { expectedDigest: payload.expectedDigest, revision: payload.revision };
 }
 
+export function parseVirtualGroupInput(payload: unknown) {
+  if (!isJsonObject(payload)) throw new Error("Expected a virtual group payload.");
+  const required = (value: unknown, field: string) => {
+    if (typeof value !== "string" || !value.trim()) throw new Error(field + " must be a non-empty string.");
+    return value;
+  };
+  const refs = (value: unknown, field: string) => {
+    if (!Array.isArray(value)) throw new Error(field + " must be an array.");
+    return value.map(ref => {
+      if (!isJsonObject(ref)) throw new Error(field + " must contain skill references.");
+      const sourceId = required(ref.sourceId, "sourceId");
+      if (ref.leafId !== undefined) return { sourceId, leafId: required(ref.leafId, "leafId"),
+        ...(ref.relativePath !== undefined ? { relativePath: required(ref.relativePath, "relativePath") } : {}) };
+      return { sourceId, relativePath: required(ref.relativePath, "relativePath") };
+    });
+  };
+  const { groupId, displayName, wholeSourceIds, leafRefs, explicitOriginLeafRefs, includeExceptions } = payload;
+  if (wholeSourceIds !== undefined && !Array.isArray(wholeSourceIds)) throw new Error("wholeSourceIds must be an array.");
+  if (includeExceptions !== undefined && typeof includeExceptions !== "boolean") throw new Error("includeExceptions must be boolean.");
+  return {
+    ...(groupId !== undefined ? { groupId: required(groupId, "groupId") } : {}),
+    ...(displayName !== undefined ? { displayName: required(displayName, "displayName") } : {}),
+    ...(wholeSourceIds !== undefined ? { wholeSourceIds: wholeSourceIds.map(id => required(id, "wholeSourceIds")) } : {}),
+    ...(leafRefs !== undefined ? { leafRefs: refs(leafRefs, "leafRefs") } : {}),
+    ...(explicitOriginLeafRefs !== undefined ? { explicitOriginLeafRefs: refs(explicitOriginLeafRefs, "explicitOriginLeafRefs") } : {}),
+    ...(includeExceptions !== undefined ? { includeExceptions } : {}),
+  };
+}
+
 export function parseBridgeRequest(input: unknown): BridgeRequest {
   if (!isJsonObject(input)) {
     throw new Error("Bridge request must be a JSON object.");
@@ -187,6 +222,16 @@ export function parseBridgeRequest(input: unknown): BridgeRequest {
     case "commit-import-source":
     case "import-source":
       parseLocalMode(payload?.localMode);
+      break;
+    case "upsert-virtual-group":
+    case "assign-to-virtual-group":
+      parseVirtualGroupInput(payload);
+      break;
+    case "virtual-group-catalog":
+    case "dissolve-virtual-group":
+    case "preview-legacy-collection-upgrade":
+    case "upgrade-legacy-collection":
+      if (input.payload !== undefined && !payload) throw new Error("Expected a JSON object.");
       break;
     case "restore-collection-sources":
       if (payload?.force !== undefined && typeof payload.force !== "boolean") throw new Error("force must be boolean.");

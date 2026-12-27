@@ -46,6 +46,52 @@ final class DesktopRuntime {
         state.view.currentRoute = .detail(sourceId: normalizedSourceId)
     }
 
+    func showVirtualGroupOrganizer(selectedGroupId: String? = nil) {
+        state.view.currentRoute = .virtualGroupOrganizer(selectedGroupId: selectedGroupId)
+    }
+
+    func virtualGroupCatalog() async throws -> BridgeResponse {
+        try await dependencies.virtualGroupCatalog()
+    }
+
+    func upsertVirtualGroup(_ input: VirtualGroupUpsertInput) async throws -> BridgeResponse {
+        try await dependencies.upsertVirtualGroup(input)
+    }
+
+    func assignToVirtualGroup(
+        groupId: String,
+        sourceId: String? = nil,
+        leafId: String? = nil,
+        relativePath: String? = nil,
+        wholeSourceIds: [String]? = nil,
+        leafRefs: [VirtualGroupLeafRefPayload]? = nil,
+        explicitOriginLeafRefs: [VirtualGroupLeafRefPayload]? = nil,
+        includeExceptions: Bool? = nil
+    ) async throws -> BridgeResponse {
+        try await dependencies.assignToVirtualGroup(
+            groupId,
+            sourceId,
+            leafId,
+            relativePath,
+            wholeSourceIds,
+            leafRefs,
+            explicitOriginLeafRefs,
+            includeExceptions
+        )
+    }
+
+    func dissolveVirtualGroup(groupId: String) async throws -> BridgeResponse {
+        try await dependencies.dissolveVirtualGroup(groupId)
+    }
+
+    func previewLegacyCollectionUpgrade(collectionId: String) async throws -> BridgeResponse {
+        try await dependencies.previewLegacyCollectionUpgrade(collectionId)
+    }
+
+    func upgradeLegacyCollection(collectionId: String) async throws -> BridgeResponse {
+        try await dependencies.upgradeLegacyCollection(collectionId)
+    }
+
     func relocateLocalSource(sourceId: String, newPath: String) async throws -> BridgeResponse {
         try await dependencies.relocateLocalSource(sourceId, newPath)
     }

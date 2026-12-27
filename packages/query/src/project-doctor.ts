@@ -1,3 +1,4 @@
+import { bindingTargets, resolveLeafEnabledTargets } from "@skill-flow/core-engine/services/effective-binding-resolver";
 import fs from "node:fs/promises";
 import path from "node:path";
 import type { Dirent, Stats } from "node:fs";
@@ -122,7 +123,7 @@ export async function checkProjectHealth(requestedPath: string, store: StateStor
   const expected = new Map<string, ExpectedProjectSkill>();
   if (state && drafts) {
     const scopedManifest = { ...state.manifest, bindings: Object.fromEntries(Object.entries(drafts).map(([id, draft]) => [id, {
-      sourceId: id, enabledTargets: draft.enabledTargets, selectedLeafIds: draft.selectedLeafIds, selectionMode: "selected" as const,
+      ...draft, sourceId: id, selectionMode: "selected" as const,
     }])) };
     const names = new DeploymentReconciler().projectedLinkNameMaps(scopedManifest, state.lockFile);
     const definitionById = new Map(definitions.map((item) => [item.id, item]));
@@ -130,11 +131,9 @@ export async function checkProjectHealth(requestedPath: string, store: StateStor
     const sourceById = new Map(state.manifest.sources.map((item) => [item.id, item]));
     const leavesByRoot = new Map<ProjectCheckRoot, LeafRecord[]>();
     for (const applied of Object.values(drafts)) {
-      const seenRoots = new Set<ProjectCheckRoot>();
-      for (const agent of applied.enabledTargets) {
+      for (const agent of bindingTargets(applied)) {
         const appliedRoot = rootForTarget.get(agent);
-        if (!appliedRoot || seenRoots.has(appliedRoot)) continue;
-        seenRoots.add(appliedRoot);
+        if (!appliedRoot) continue;
         let list = leavesByRoot.get(appliedRoot);
         if (!list) {
           list = [];
@@ -142,14 +141,14 @@ export async function checkProjectHealth(requestedPath: string, store: StateStor
         }
         for (const id of applied.selectedLeafIds) {
           const item = leafById.get(id);
-          if (item) list.push(item);
+          if (item && resolveLeafEnabledTargets(applied, id).includes(agent) && !list.includes(item)) list.push(item);
         }
       }
     }
     for (const [sourceId, draft] of Object.entries(drafts)) {
       const source = sourceById.get(sourceId);
       const sourceLabel = source?.displayName ?? sourceId;
-      for (const target of draft.enabledTargets) {
+      for (const target of bindingTargets(draft)) {
         const root = rootForTarget.get(target);
         const definition = definitionById.get(target);
         if (!root || !definition) {
@@ -158,6 +157,7 @@ export async function checkProjectHealth(requestedPath: string, store: StateStor
         }
         const rootLeaves = leavesByRoot.get(root) ?? [];
         for (const leafId of draft.selectedLeafIds) {
+          if (!resolveLeafEnabledTargets(draft, leafId).includes(target)) continue;
           const leaf = leafById.get(leafId);
           const context = { sourceId, sourceLabel, leafId, target, targets: root.targets };
           if (!leaf) {

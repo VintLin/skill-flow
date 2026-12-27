@@ -1,12 +1,13 @@
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { parsePortableBundle, serializePortableBundle } from "../portable-bundle-files.js";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import {
   PORTABLE_STATE_SCHEMA_VERSION,
   computePortableContentDigest,
   createEmptyPortablePreferences,
-  type PortableStateEnvelopeV1,
+  type PortableStateEnvelopeV2,
 } from "@skill-flow/domain";
 import {
   SyncStateStore,
@@ -17,8 +18,8 @@ import {
 } from "../sync-state-store.js";
 
 function makeValidEnvelope(
-  overrides: Partial<PortableStateEnvelopeV1> = {},
-): PortableStateEnvelopeV1 {
+  overrides: Partial<PortableStateEnvelopeV2> = {},
+): PortableStateEnvelopeV2 {
   const sources = overrides.sources ?? {
     sync_alpha: {
       syncId: "sync_alpha",
@@ -52,6 +53,9 @@ function makeValidEnvelope(
 
   const contentDigest = overrides.contentDigest ?? computePortableContentDigest({
     schemaVersion: PORTABLE_STATE_SCHEMA_VERSION,
+    virtualGroups: overrides.virtualGroups ?? {},
+    groupOwnershipBySyncId: overrides.groupOwnershipBySyncId ?? {},
+    deletedVirtualGroups: overrides.deletedVirtualGroups ?? {},
     sources,
     bindings,
     tombstones,
@@ -60,6 +64,9 @@ function makeValidEnvelope(
 
   return {
     schemaVersion: PORTABLE_STATE_SCHEMA_VERSION,
+    virtualGroups: overrides.virtualGroups ?? {},
+    groupOwnershipBySyncId: overrides.groupOwnershipBySyncId ?? {},
+    deletedVirtualGroups: overrides.deletedVirtualGroups ?? {},
     deviceId: overrides.deviceId ?? "dev_mac_a",
     revision: overrides.revision ?? 1,
     exportedAt: overrides.exportedAt ?? "2026-12-26T10:00:00.000Z",
@@ -244,6 +251,7 @@ describe("SyncStateStore", () => {
       "preferences.json",
       "sources",
       "tombstones.json",
+      "virtual-groups.json",
     ]);
     expect((await fs.readdir(path.join(bundleDir, "sources"))).sort()).toEqual([
       "sync_alpha.json",
@@ -278,6 +286,71 @@ describe("SyncStateStore", () => {
       "sync_alpha.json",
     ]);
     expect(await readPortableBundle(bundleDir)).toEqual(envelope2);
+  });
+
+  test("verifies the original v1 digest before upgrading and blocks future schemas before writing", async () => {
+    const v2 = makeValidEnvelope();
+    const files = serializePortableBundle(v2);
+    delete files["virtual-groups.json"];
+    const meta = JSON.parse(files["manifest-meta.json"]!);
+    meta.schemaVersion = 1;
+    files["manifest-meta.json"] = JSON.stringify(meta);
+    expect(() => parsePortableBundle(files)).toThrow(/digest/);
+    meta.contentDigest = computePortableContentDigest({ ...v2, schemaVersion: 1 });
+    files["manifest-meta.json"] = JSON.stringify(meta);
+    expect(parsePortableBundle(files)).toEqual(v2);
+    const dir = path.join(stateRoot, "legacy");
+    for (const [name, data] of Object.entries(files)) {
+      await fs.mkdir(path.dirname(path.join(dir, name)), { recursive: true });
+      await fs.writeFile(path.join(dir, name), data);
+    }
+    expect(await readPortableBundle(dir)).toEqual(v2);
+    await writePortableBundle(dir, v2);
+    expect(await readPortableBundle(dir)).toEqual(v2);
+    const future = JSON.stringify({ ...meta, schemaVersion: 3 });
+    expect(() => parsePortableBundle({ ...files, "manifest-meta.json": future })).toThrow(/Unsupported/);
+    const manifest = path.join(dir, "manifest-meta.json");
+    await fs.writeFile(manifest, future);
+    await expect(readPortableBundle(dir)).rejects.toThrow(/Unsupported/);
+    await expect(writePortableBundle(dir, v2)).rejects.toThrow(/Unsupported/);
+    expect(await fs.readFile(manifest, "utf8")).toBe(future);
+  });
+
+  test("v2 requires an intact group file and rejects unsafe IDs, paths, extra keys and private fields", async () => {
+    const env = makeValidEnvelope();
+    const updatedAt = env.exportedAt;
+    const updatedByDeviceId = env.deviceId;
+    env.virtualGroups.vg_a = { id: "vg_a", displayName: "A", createdAt: updatedAt, updatedAt, updatedByDeviceId };
+    env.groupOwnershipBySyncId.sync_alpha = { leafOwners: { "skills/one": { groupId: "vg_a", updatedAt, updatedByDeviceId } } };
+    env.bindings.sync_alpha!.enabledTargetsByRelativePath = { "skills/one": [] };
+    env.contentDigest = computePortableContentDigest(env);
+    const files = serializePortableBundle(env);
+    const { ["virtual-groups.json"]: raw, ...rest } = files;
+    expect(() => parsePortableBundle(rest)).toThrow(/virtual-groups/);
+    const groups = JSON.parse(raw!);
+    for (const change of [
+      { localPath: "secret" }, { privateNotesByKey: {} }, { extra: true }, { id: "../escape" },
+      { displayName: "tampered" },
+    ]) {
+      const changed = { ...groups, virtualGroups: { vg_a: { ...env.virtualGroups.vg_a, ...change } } };
+      expect(() => parsePortableBundle({ ...rest, "virtual-groups.json": JSON.stringify(changed) })).toThrow();
+    }
+    for (const key of ["../escape", "a/../b", "/root", "a//b", "a\\b"]) {
+      const rule = { leafOwners: { [key]: { groupId: null, updatedAt, updatedByDeviceId } } };
+      const changed = { ...groups, groupOwnershipBySyncId: { sync_alpha: rule } };
+      expect(() => parsePortableBundle({ ...files, "virtual-groups.json": JSON.stringify(changed) })).toThrow(/Invalid portable/);
+      const binding = { ...env.bindings.sync_alpha, enabledTargetsByRelativePath: { [key]: [] } };
+      expect(() => parsePortableBundle({ ...files, "bindings/sync_alpha.json": JSON.stringify(binding) })).toThrow(/Invalid portable/);
+    }
+    const dir = path.join(stateRoot, "v2");
+    await writePortableBundle(dir, env);
+    expect(await readPortableBundle(dir)).toEqual(env);
+    const file = path.join(dir, "virtual-groups.json");
+    groups.groupOwnershipBySyncId.sync_alpha.leafOwners["skills/one"].groupId = null;
+    await fs.writeFile(file, JSON.stringify(groups));
+    await expect(readPortableBundle(dir)).rejects.toThrow(/digest/);
+    await fs.unlink(file);
+    await expect(readPortableBundle(dir)).rejects.toThrow(/virtual-groups/);
   });
 
   test("blocks path-traversal syncId and symlink escapes in portable bundle read/write", async () => {

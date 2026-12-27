@@ -1,3 +1,4 @@
+import { resolveDesiredLeafIdsForTarget } from "./effective-binding-resolver.js";
 import path from "node:path";
 import fs from "node:fs/promises";
 import { createChannelAdapters, type ChannelAdapter } from "@skill-flow/integration/adapters/channel-adapters";
@@ -59,7 +60,8 @@ export class DoctorService {
       );
 
       for (const adapter of adapters) {
-        if (!binding.enabledTargets.includes(adapter.target)) {
+        const desired = resolveDesiredLeafIdsForTarget(adapter.target, binding, binding.selectedLeafIds);
+        if (!desired.size) {
           continue;
         }
 
@@ -76,7 +78,7 @@ export class DoctorService {
           continue;
         }
 
-        for (const leafId of binding.selectedLeafIds) {
+        for (const leafId of desired) {
           const selectedPath = this.getLeafPath(source.id, leafId);
           if (selectedPath && invalidLeafPaths.has(selectedPath)) {
             issues.push({
@@ -317,7 +319,7 @@ function summaryBinding(
     ? sourceLeafIds(lockFile, sourceId)
     : binding.selectedLeafIds;
   return {
-    sourceId,
+    ...binding,
     selectionMode: binding.selectionMode,
     selectedLeafIds,
     enabledTargets: [...binding.enabledTargets],

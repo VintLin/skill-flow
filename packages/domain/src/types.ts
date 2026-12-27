@@ -12,9 +12,10 @@ export type Result<T> =
   | { ok: true; data: T; warnings: Warning[]; errors: [] }
   | { ok: false; data?: T; warnings: Warning[]; errors: Failure[] };
 
+/** Persisted source kinds. Virtual groups exist only in projected views. */
 export const SOURCE_KINDS = ["git", "local", "clawhub", "collection"] as const;
 
-export type SourceKind = typeof SOURCE_KINDS[number];
+export type SourceKind = typeof SOURCE_KINDS[number] | "virtual-group";
 
 /** Who is allowed to modify the source's files. Absent state means managed. */
 export type SourceOwnership = "managed" | "external";
@@ -157,6 +158,7 @@ export type HealthStatus =
   | "DRIFT DETECTED";
 
 export type DraftBinding = {
+  enabledTargetsByLeafId?: Record<SkillLeafId, DeploymentTargetId[]>;
   enabledTargets: DeploymentTargetId[];
   selectedLeafIds: string[];
   directLeafIdsByTarget?: Partial<Record<DeploymentTargetId, string[]>>;
@@ -866,11 +868,13 @@ export type LeafSummaryRecord = {
 };
 
 export type SourceTargetBindingSummary = {
+  selectionState?: "all" | "partial" | "none";
   enabled: boolean;
   leafIds: SkillLeafId[];
 };
 
 export type SourceBindingSummary = {
+  enabledTargetsByLeafId?: Record<SkillLeafId, DeploymentTargetId[]>;
   selectedLeafIds: SkillLeafId[];
   resolvedSelectedLeafCount: number;
   targets: Partial<Record<DeploymentTargetId, SourceTargetBindingSummary>>;
@@ -889,7 +893,25 @@ export type DeploymentSummaryRecord = {
   appliedAt: string;
 };
 
+export type VirtualGroupSource = {
+  sourceId: string;
+  displayName: string;
+  locator: string;
+  kind: string;
+  localMode?: LocalSourceMode;
+  availability?: string;
+  totalLeafCount: number;
+  assignedLeafCount: number;
+  isHiddenInHome: boolean;
+  isWholeSource: boolean;
+  checkoutPath?: string;
+};
+
 export type WorkflowSummary = {
+  virtualGroupMeta?: { memberSourceCount: number; sources: VirtualGroupSource[]; missingLeafRefs?: VirtualGroupLeafRef[] };
+  movedOutLeafCount?: number;
+  movedOutGroups?: Array<{ groupId: string; displayName: string; count: number }>;
+  legacyFrozenCollection?: boolean;
   source: SourceSummaryRecord;
   lock: SourceLockSummaryRecord | undefined;
   leafs: LeafSummaryRecord[];
@@ -1331,7 +1353,7 @@ export type Diagnostic = {
 
 export type SourceManifestRecord = {
   id: SourceId;
-  kind: SourceKind;
+  kind: Exclude<SourceKind, "virtual-group">;
   ownership?: SourceOwnership;
   localMode?: LocalSourceMode;
   syncId?: string;
@@ -1350,6 +1372,7 @@ export type SourceManifestRecord = {
 };
 
 export type SourceBinding = {
+  enabledTargetsByLeafId?: Record<SkillLeafId, DeploymentTargetId[]>;
   sourceId: SourceId;
   selectionMode: "all" | "selected";
   selectedLeafIds: SkillLeafId[];
@@ -1412,7 +1435,35 @@ export type SkillRouterSummary = SkillRouterBudgetResult & {
   routedCount: number;
 };
 
+export type VirtualGroupRecord = {
+  id: string;
+  displayName: string;
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type SourceGroupOwnershipRule = {
+  defaultGroupId?: string;
+  leafOwners?: Record<string, string | null>;
+};
+
+export type VirtualGroupLeafRef = { sourceId: string } & (
+  | { relativePath: string; leafId?: string }
+  | { leafId: string; relativePath?: string }
+);
+
+export type VirtualGroupInput = {
+  groupId?: string;
+  displayName?: string;
+  wholeSourceIds?: string[];
+  leafRefs?: VirtualGroupLeafRef[];
+  explicitOriginLeafRefs?: VirtualGroupLeafRef[];
+  includeExceptions?: boolean;
+};
+
 export type ManifestFile = {
+  virtualGroups?: Record<string, VirtualGroupRecord>;
+  groupOwnershipBySourceId?: Record<SourceId, SourceGroupOwnershipRule>;
   schemaVersion: SchemaVersion;
   migrationGeneration: MigrationGeneration;
   sources: SourceManifestRecord[];
@@ -1589,6 +1640,7 @@ export type RouterProjectionRecord = {
 };
 
 export type ProjectSourceDraft = {
+  enabledTargetsByLeafId?: Record<SkillLeafId, DeploymentTargetId[]>;
   sourceId: SourceId;
   selectedLeafIds: SkillLeafId[];
   enabledTargets: DeploymentTargetId[];

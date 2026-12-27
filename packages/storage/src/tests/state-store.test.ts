@@ -81,6 +81,22 @@ describe("StateStore", () => {
     expect(manifest.migrationGeneration).toMatch(/^mg_/);
   });
 
+  test("round-trips v2 groups, null ownership exceptions and all-off overrides and rejects malformed targets", async () => {
+    const store = new StateStore(stateRoot);
+    const state = await store.readState();
+    const now = new Date().toISOString();
+    state.manifest.virtualGroups = { vg_a: { id: "vg_a", displayName: "Alpha", createdAt: now, updatedAt: now } };
+    state.manifest.groupOwnershipBySourceId = { a: { defaultGroupId: "vg_a", leafOwners: { "skills/a": null } } };
+    state.manifest.bindings.a = { sourceId: "a", selectionMode: "all", selectedLeafIds: [],
+      enabledTargets: ["codex"], enabledTargetsByLeafId: { "a:skills/a": [] } };
+    await store.writeState(state);
+    expect((await store.readState()).manifest).toEqual(state.manifest);
+    const malformed = { ...state.manifest.bindings.a, enabledTargetsByLeafId: { bad: "codex" } };
+    await expect(store.writeManifest({ ...state.manifest, bindings: { a: malformed } } as unknown as ManifestFile))
+      .rejects.toMatchObject({ details: { fieldPath: "a.enabledTargetsByLeafId" } });
+    expect((await store.readState()).manifest).toEqual(state.manifest);
+  });
+
   test("keeps the previous lock file when atomic replacement fails", async () => {
     const store = new StateStore(stateRoot);
     await store.init();

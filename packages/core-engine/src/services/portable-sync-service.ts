@@ -13,7 +13,13 @@ import {
   sanitizePortableLocator,
   type DesktopTagPreference,
   type LocalSyncStateFile,
-  type PortableStateEnvelopeV1,
+  upgradePortableState,
+  type PortableStateEnvelope,
+  type PortableStateEnvelopeV2,
+  type PortableVirtualGroupsV2,
+  type PortableSyncSourceOwnershipV2,
+  type PortableSyncLeafOwnerV2,
+  type VirtualGroupTombstone,
   type PortableSyncBindingFieldsUpdatedAt,
   type PortableSyncBindingV1,
   type PortableSyncPreferencesV1,
@@ -55,7 +61,7 @@ export type ExportPortableStateInput = {
 };
 
 export type ExportPortableStateResult = {
-  envelope: PortableStateEnvelopeV1;
+  envelope: PortableStateEnvelopeV2;
   nextSyncState: LocalSyncStateFile;
   skippedSources: ExportSkippedSource[];
   emittedTombstones: PortableSyncTombstoneV1[];
@@ -104,15 +110,15 @@ export type MergeBackupNotice = {
 };
 
 export type MergePortableStatesInput = {
-  base?: PortableStateEnvelopeV1;
-  local: PortableStateEnvelopeV1;
-  remote: PortableStateEnvelopeV1;
+  base?: PortableStateEnvelope;
+  local: PortableStateEnvelope;
+  remote: PortableStateEnvelope;
   now?: string;
   tombstoneRetentionDays?: number;
 };
 
 export type MergePortableStatesResult = {
-  envelope: PortableStateEnvelopeV1;
+  envelope: PortableStateEnvelopeV2;
   conflicts: MergeConflictRecord[];
   backupNotices: MergeBackupNotice[];
   remappedSyncIds: Record<string, string>;
@@ -173,7 +179,7 @@ export type ReconcileDesktopWorkspacePatch = {
 };
 
 export type PlanLocalReconcileInput = {
-  merged: PortableStateEnvelopeV1;
+  merged: PortableStateEnvelopeV2;
   currentManifest: ManifestFile;
   currentLock: LockFile;
   currentPreferences?: PreferencesFile;
@@ -195,11 +201,13 @@ export type LocalReconcilePlan = {
   sourcesToUpdate: ReconcileSourceToUpdate[];
   sourcesToRemove: ReconcileSourceToRemove[];
   bindingsToApply: ReconcileBindingToApply[];
+  virtualGroups: NonNullable<ManifestFile["virtualGroups"]>;
+  groupOwnershipBySourceId: NonNullable<ManifestFile["groupOwnershipBySourceId"]>;
   preferencesPatch: ReconcilePreferencesPatch;
   desktopWorkspacePatch: ReconcileDesktopWorkspacePatch;
   missingLiveSources: ReconcileMissingLiveSource[];
   nextSyncState: LocalSyncStateFile;
-  pendingBaseSnapshot: PortableStateEnvelopeV1;
+  pendingBaseSnapshot: PortableStateEnvelopeV2;
   hasChanges: boolean;
 };
 
@@ -209,7 +217,7 @@ export type LocalReconcilePlan = {
  */
 export function confirmSyncCommit(
   syncState: LocalSyncStateFile,
-  merged: PortableStateEnvelopeV1,
+  merged: PortableStateEnvelope,
   committedAt = merged.exportedAt,
 ): LocalSyncStateFile {
   return {
@@ -229,7 +237,10 @@ export function exportPortableState(
 ): ExportPortableStateResult {
   const exportedAt = input.exportedAt ?? new Date().toISOString();
   const homeDir = input.homeDir ?? process.env.HOME ?? os.homedir();
-  const baseSnapshot = input.syncState.baseSnapshot;
+  const baseSnapshot = input.syncState.baseSnapshot && upgradePortableState(input.syncState.baseSnapshot);
+  // Reuse clocks across failed writes and retries. Only the confirmed base is used for three-way merge.
+  const pending = input.syncState.pendingBaseSnapshot;
+  const lastExport = pending?.schemaVersion === 2 ? pending : baseSnapshot;
 
   const syncIdBySourceId: Record<string, string> = { ...input.syncState.syncIdBySourceId };
   const sourceIdBySyncId: Record<string, string> = { ...input.syncState.sourceIdBySyncId };
@@ -274,7 +285,7 @@ export function exportPortableState(
   );
 
   for (const manifestSource of sortedManifestSources) {
-    if (manifestSource.ownership === "external") {
+    if (manifestSource.ownership === "external" || input.lockFile.sources[manifestSource.id]?.ownership === "external") {
       skippedSources.push({ sourceId: manifestSource.id, reason: "external" });
       continue;
     }
@@ -380,7 +391,7 @@ export function exportPortableState(
 
     const manifestBinding = input.manifest.bindings[manifestSource.id];
     const leafMap = leafRelPathBySource.get(manifestSource.id);
-    const baseBinding = baseSnapshot?.bindings[syncId];
+    const baseBinding = lastExport?.bindings[syncId] ?? baseSnapshot?.bindings[syncId];
     const defaultFieldTimestamp = baseBinding
       ? exportedAt
       : (manifestSource.updatedAt || exportedAt);
@@ -437,11 +448,12 @@ export function exportPortableState(
     }
   }
 
+  const groups = exportGroups(input.manifest, lastExport, sourceIdBySyncId, sources, exportedAt, input.syncState.deviceId);
   const preferences = buildPortablePreferences({
     preferences: input.preferences,
     desktopWorkspace: input.desktopWorkspace,
-    syncIdBySourceId,
-    activeSyncIds: new Set(Object.keys(sources)),
+    syncIdBySourceId: { ...syncIdBySourceId, ...Object.fromEntries(Object.keys(groups.virtualGroups).map(id => [id, id])) },
+    activeSyncIds: new Set([...Object.keys(sources), ...Object.keys(groups.virtualGroups)]),
     basePreferences: baseSnapshot?.preferences,
     exportedAt,
   });
@@ -452,6 +464,7 @@ export function exportPortableState(
 
   const contentDigest = computePortableContentDigest({
     schemaVersion: PORTABLE_STATE_SCHEMA_VERSION,
+    ...groups,
     sources: sortedSources,
     bindings: sortedBindings,
     tombstones: sortedTombstones,
@@ -463,8 +476,9 @@ export function exportPortableState(
       ? input.syncState.lastSyncedRevision
       : input.syncState.lastSyncedRevision + 1;
 
-  const envelope: PortableStateEnvelopeV1 = {
+  const envelope: PortableStateEnvelopeV2 = {
     schemaVersion: PORTABLE_STATE_SCHEMA_VERSION,
+    ...groups,
     deviceId: input.syncState.deviceId,
     revision,
     exportedAt,
@@ -490,7 +504,7 @@ export function exportPortableState(
 }
 
 /**
- * Pure, deterministic, commutative 3-way merge of PortableStateEnvelopeV1.
+ * Pure, deterministic, commutative 3-way merge of PortableStateEnvelopeV2.
  *
  * Guarantees:
  * - First-time sync (`base === undefined`) performs a safe union merge and deduplicates
@@ -504,7 +518,9 @@ export function exportPortableState(
 export function mergePortableStates(
   input: MergePortableStatesInput,
 ): MergePortableStatesResult {
-  const { base, local, remote } = input;
+  const base = input.base && upgradePortableState(input.base);
+  const local = upgradePortableState(input.local);
+  const remote = upgradePortableState(input.remote);
   const tombstoneRetentionDays = input.tombstoneRetentionDays ?? DEFAULT_TOMBSTONE_RETENTION_DAYS;
 
   const conflicts: MergeConflictRecord[] = [];
@@ -675,6 +691,8 @@ export function mergePortableStates(
     }
   }
 
+  const groups = mergeGroups(base, normLocal, normRemote, mergedSources, referenceNow,
+    tombstoneRetentionDays, deletedSyncIds, prunedTombstoneSyncIds);
   const mergedPreferences = mergePreferences(
     base?.preferences,
     normLocal.preferences,
@@ -691,6 +709,7 @@ export function mergePortableStates(
 
   const contentDigest = computePortableContentDigest({
     schemaVersion: PORTABLE_STATE_SCHEMA_VERSION,
+    ...groups,
     sources: sortedSources,
     bindings: sortedBindings,
     tombstones: sortedTombstones,
@@ -702,8 +721,9 @@ export function mergePortableStates(
     contentDigest === normLocal.contentDigest || contentDigest === normRemote.contentDigest;
   const revision = matchesEitherInput ? maxInputRevision : maxInputRevision + 1;
 
-  const envelope: PortableStateEnvelopeV1 = {
+  const envelope: PortableStateEnvelopeV2 = {
     schemaVersion: PORTABLE_STATE_SCHEMA_VERSION,
+    ...groups,
     deviceId: mergedDeviceId,
     revision,
     exportedAt: mergedExportedAt,
@@ -941,7 +961,14 @@ export function planLocalReconcile(
       relToLeafId,
     );
 
+    const enabledTargetsByLeafId: Record<string, DeploymentTargetId[]> = {};
+    for (const [key, targets] of Object.entries(portableBinding.enabledTargetsByRelativePath ?? {})) {
+      const leafId = relToLeafId?.get(key);
+      if (!leafId) unresolvedRelativePaths.push(key);
+      enabledTargetsByLeafId[leafId ?? targetSourceId + ":" + key] = sortedUnique(targets);
+    }
     const desiredBinding: SourceBinding = {
+      ...(Object.keys(enabledTargetsByLeafId).length ? { enabledTargetsByLeafId } : {}),
       sourceId: targetSourceId,
       selectionMode: portableBinding.selectionMode,
       selectedLeafIds,
@@ -960,10 +987,28 @@ export function planLocalReconcile(
     }
   }
 
+  const virtualGroups: LocalReconcilePlan["virtualGroups"] = {};
+  for (const { id, displayName, createdAt, updatedAt } of Object.values(merged.virtualGroups)) {
+    virtualGroups[id] = { id, displayName, createdAt, updatedAt };
+  }
+  const groupOwnershipBySourceId = { ...currentManifest.groupOwnershipBySourceId };
+  for (const { sourceId } of sourcesToRemove) delete groupOwnershipBySourceId[sourceId];
+  for (const syncId of Object.keys(merged.sources)) {
+    const id = nextSourceIdBySyncId[syncId]!;
+    delete groupOwnershipBySourceId[id];
+    const rule = merged.groupOwnershipBySyncId[syncId];
+    if (!rule) continue;
+    const leafOwners = Object.fromEntries(Object.entries(rule.leafOwners ?? {}).map(([key, owner]) => [key, owner.groupId]));
+    if (rule.defaultGroupId || Object.keys(leafOwners).length) groupOwnershipBySourceId[id] = {
+      ...(rule.defaultGroupId ? { defaultGroupId: rule.defaultGroupId } : {}),
+      ...(Object.keys(leafOwners).length ? { leafOwners } : {}),
+    };
+  }
+
   // 4. Plan allowlisted Preferences & DesktopWorkspace patches
   const pinnedSourceIds = uniquePreserveOrder(
     merged.preferences.pinnedSyncIds
-      .map((syncId) => nextSourceIdBySyncId[syncId])
+      .map((syncId) => virtualGroups[syncId] ? syncId : nextSourceIdBySyncId[syncId])
       .filter((sourceId): sourceId is string => Boolean(sourceId)),
   );
 
@@ -990,7 +1035,7 @@ export function planLocalReconcile(
 
   const groupTagsByGroupKey: Record<string, DesktopTagPreference[]> = {};
   for (const syncId of Object.keys(merged.preferences.groupTagsBySyncId).sort()) {
-    const sourceId = nextSourceIdBySyncId[syncId];
+    const sourceId = virtualGroups[syncId] ? syncId : nextSourceIdBySyncId[syncId];
     const tags = merged.preferences.groupTagsBySyncId[syncId];
     if (sourceId && tags && tags.length > 0) {
       groupTagsByGroupKey[`source:${sourceId}`] = tags.map(cloneTagPreference);
@@ -1028,6 +1073,8 @@ export function planLocalReconcile(
     || sourcesToUpdate.length > 0
     || sourcesToRemove.length > 0
     || bindingsToApply.length > 0
+    || !canonicalEquals(currentManifest.virtualGroups ?? {}, virtualGroups)
+    || !canonicalEquals(currentManifest.groupOwnershipBySourceId ?? {}, groupOwnershipBySourceId)
     || preferencesChanged
     || workspaceChanged;
 
@@ -1036,6 +1083,8 @@ export function planLocalReconcile(
     sourcesToUpdate,
     sourcesToRemove,
     bindingsToApply,
+    virtualGroups,
+    groupOwnershipBySourceId,
     preferencesPatch,
     desktopWorkspacePatch,
     missingLiveSources,
@@ -1060,7 +1109,7 @@ export class PortableSyncService {
 
   confirmCommit(
     syncState: LocalSyncStateFile,
-    merged: PortableStateEnvelopeV1,
+    merged: PortableStateEnvelope,
     committedAt?: string,
   ): LocalSyncStateFile {
     return confirmSyncCommit(syncState, merged, committedAt);
@@ -1156,6 +1205,124 @@ function portableSourceContentEquals(
   );
 }
 
+function exportGroups(
+  manifest: ManifestFile, previousExport: PortableStateEnvelopeV2 | undefined, sourceIds: Record<string, string>,
+  sources: PortableStateEnvelopeV2["sources"], now: string, deviceId: string,
+): PortableVirtualGroupsV2 {
+  const virtualGroups: PortableVirtualGroupsV2["virtualGroups"] = {};
+  const deletedVirtualGroups = { ...previousExport?.deletedVirtualGroups };
+  const groupOwnershipBySyncId: PortableVirtualGroupsV2["groupOwnershipBySyncId"] = {};
+  for (const [id, { displayName, createdAt, updatedAt }] of Object.entries(manifest.virtualGroups ?? {})) {
+    if (deletedVirtualGroups[id]) continue;
+    const old = previousExport?.virtualGroups[id];
+    virtualGroups[id] = { id, displayName, createdAt, updatedAt,
+      updatedByDeviceId: old?.displayName === displayName && old.updatedAt === updatedAt ? old.updatedByDeviceId : deviceId };
+  }
+  for (const id of Object.keys(previousExport?.virtualGroups ?? {})) {
+    if (!virtualGroups[id]) deletedVirtualGroups[id] = {
+      syncId: id, entityKind: "virtual-group", version: 1, deletedAt: now, deletedByDeviceId: deviceId,
+    };
+  }
+  for (const syncId of Object.keys(sources)) {
+    const rule = manifest.groupOwnershipBySourceId?.[sourceIds[syncId]!];
+    const old = previousExport?.groupOwnershipBySyncId[syncId];
+    const next: PortableSyncSourceOwnershipV2 = {};
+    const target = rule?.defaultGroupId ?? null;
+    if (target || old?.defaultGroupId !== undefined) {
+      const unchanged = old?.defaultGroupId === target;
+      next.defaultGroupId = target;
+      next.defaultGroupUpdatedAt = unchanged ? old.defaultGroupUpdatedAt ?? now : now;
+      next.defaultGroupUpdatedByDeviceId = unchanged ? old.defaultGroupUpdatedByDeviceId ?? deviceId : deviceId;
+    }
+    for (const [raw, groupId] of Object.entries(rule?.leafOwners ?? {})) {
+      const key = normalizePortableRelativePath(raw);
+      const previous = old?.leafOwners?.[key];
+      (next.leafOwners ??= {})[key] = previous?.groupId === groupId ? previous
+        : { groupId, updatedAt: now, updatedByDeviceId: deviceId };
+    }
+    if (Object.keys(next).length) groupOwnershipBySyncId[syncId] = next;
+  }
+  return { virtualGroups, deletedVirtualGroups, groupOwnershipBySyncId };
+}
+
+function mergeGroups(
+  base: PortableStateEnvelopeV2 | undefined, local: PortableStateEnvelopeV2, remote: PortableStateEnvelopeV2,
+  sources: PortableStateEnvelopeV2["sources"], now: string, retention: number, deleted: Set<string>, pruned: string[],
+): PortableVirtualGroupsV2 {
+  const virtualGroups: PortableVirtualGroupsV2["virtualGroups"] = {};
+  const deletedVirtualGroups: PortableVirtualGroupsV2["deletedVirtualGroups"] = {};
+  const groupOwnershipBySyncId: PortableVirtualGroupsV2["groupOwnershipBySyncId"] = {};
+  const ids = sortedUnique([local, remote, base].flatMap(state => state
+    ? [...Object.keys(state.virtualGroups), ...Object.keys(state.deletedVirtualGroups)] : []));
+  for (const id of ids) {
+    const tomb = pickLatestTombstone(base?.deletedVirtualGroups[id],
+      pickLatestTombstone(local.deletedVirtualGroups[id], remote.deletedVirtualGroups[id]));
+    // Group IDs are never reused. A stale rename cannot recreate a dissolved group.
+    if (tomb) {
+      deleted.add(id);
+      if (isTombstoneExpired(tomb, now, retention)) pruned.push(id);
+      else deletedVirtualGroups[id] = tomb;
+      continue;
+    }
+    const left = local.virtualGroups[id];
+    const right = remote.virtualGroups[id];
+    if (!left || !right) {
+      const surviving = left ?? right;
+      if (surviving) virtualGroups[id] = surviving;
+      continue;
+    }
+    const candidate = (group: typeof left) => ({
+      value: { displayName: group.displayName, createdAt: group.createdAt },
+      timestamp: group.updatedAt, deviceId: group.updatedByDeviceId,
+    });
+    const old = base?.virtualGroups[id];
+    const result = resolveThreeWayValue(!!old, old && candidate(old).value, candidate(left), candidate(right));
+    virtualGroups[id] = { id, ...result.value, updatedAt: result.winnerTimestamp!, updatedByDeviceId: result.winnerDeviceId };
+  }
+  for (const id of Object.keys(sources)) {
+    const old = base?.groupOwnershipBySyncId[id];
+    const left = local.groupOwnershipBySyncId[id];
+    const right = remote.groupOwnershipBySyncId[id];
+    const rule: PortableSyncSourceOwnershipV2 = {};
+    const resolve = (key?: string): PortableSyncLeafOwnerV2 | undefined => {
+      const candidate = (state: PortableStateEnvelopeV2, entry: PortableSyncSourceOwnershipV2 | undefined) => {
+        const owner = key ? entry?.leafOwners?.[key] : undefined;
+        return {
+          value: key ? owner?.groupId : entry?.defaultGroupId,
+          timestamp: (key ? owner?.updatedAt : entry?.defaultGroupUpdatedAt) ?? state.exportedAt,
+          deviceId: (key ? owner?.updatedByDeviceId : entry?.defaultGroupUpdatedByDeviceId) ?? state.deviceId,
+        };
+      };
+      const before = key ? old?.leafOwners?.[key]?.groupId : old?.defaultGroupId;
+      const a = candidate(local, left);
+      const b = candidate(remote, right);
+      // Absence of the entire source on a peer is not an edit to its membership.
+      const result = resolveThreeWayValue(before !== undefined, before,
+        local.sources[id] ? a : b, remote.sources[id] ? b : a);
+      if (result.value === undefined) return undefined;
+      const groupId = result.value;
+      const missing = groupId !== null && !virtualGroups[groupId];
+      const tomb = missing ? deletedVirtualGroups[groupId] : undefined;
+      return { groupId: missing ? null : result.value,
+        updatedAt: maxIsoTimestamp(tomb?.deletedAt, result.winnerTimestamp)!,
+        updatedByDeviceId: tomb && compareIsoTimestamps(tomb.deletedAt, result.winnerTimestamp) >= 0
+          ? tomb.deletedByDeviceId : result.winnerDeviceId };
+    };
+    const fallback = resolve();
+    if (fallback) {
+      rule.defaultGroupId = fallback.groupId;
+      rule.defaultGroupUpdatedAt = fallback.updatedAt;
+      rule.defaultGroupUpdatedByDeviceId = fallback.updatedByDeviceId;
+    }
+    for (const key of sortedUnique([...Object.keys(left?.leafOwners ?? {}), ...Object.keys(right?.leafOwners ?? {})])) {
+      const owner = resolve(key);
+      if (owner) (rule.leafOwners ??= {})[key] = owner;
+    }
+    if (Object.keys(rule).length) groupOwnershipBySyncId[id] = rule;
+  }
+  return { virtualGroups, deletedVirtualGroups, groupOwnershipBySyncId };
+}
+
 function buildPortableBinding(params: {
   syncId: string;
   sourceId: string;
@@ -1182,6 +1349,22 @@ function buildPortableBinding(params: {
 
   const fieldsUpdatedAt: PortableSyncBindingFieldsUpdatedAt = {};
   let anyChanged = !baseBinding;
+  const enabledTargetsByRelativePath: Record<string, DeploymentTargetId[]> = {};
+  const enabledTargetsByRelativePathUpdatedAt = { ...baseBinding?.enabledTargetsByRelativePathUpdatedAt };
+  for (const [leafId, targets] of Object.entries(manifestBinding?.enabledTargetsByLeafId ?? {})) {
+    // Missing checkouts retain the source:path form. Never export opaque machine-local IDs.
+    if (!leafMap?.has(leafId) && !leafId.startsWith(sourceId + ":")) continue;
+    const key = leafIdToRelativePath(sourceId, leafId, leafMap);
+    enabledTargetsByRelativePath[key] = sortedUnique(targets);
+  }
+  for (const key of new Set([...Object.keys(enabledTargetsByRelativePath),
+    ...Object.keys(baseBinding?.enabledTargetsByRelativePath ?? {})])) {
+    if (!canonicalEquals(enabledTargetsByRelativePath[key], baseBinding?.enabledTargetsByRelativePath?.[key])) {
+      // Retain a clock for removal, distinct from an explicit [] override.
+      enabledTargetsByRelativePathUpdatedAt[key] = changeTimestamp;
+      anyChanged = true;
+    }
+  }
 
   const selectionModeUnchanged = baseBinding !== undefined && baseBinding.selectionMode === selectionMode;
   fieldsUpdatedAt.selectionMode = selectionModeUnchanged
@@ -1222,6 +1405,8 @@ function buildPortableBinding(params: {
     enabledTargets,
     ...(directRelativePathsByTarget !== undefined ? { directRelativePathsByTarget } : {}),
     fieldsUpdatedAt,
+    ...(Object.keys(enabledTargetsByRelativePath).length ? { enabledTargetsByRelativePath } : {}),
+    ...(Object.keys(enabledTargetsByRelativePathUpdatedAt).length ? { enabledTargetsByRelativePathUpdatedAt } : {}),
     updatedByDeviceId: anyChanged ? deviceId : baseBinding!.updatedByDeviceId,
   };
 }
@@ -1412,12 +1597,12 @@ function buildPortablePreferences(params: {
 // ---------------------------------------------------------------------------
 
 function deduplicateCanonicalSources(
-  base: PortableStateEnvelopeV1 | undefined,
-  local: PortableStateEnvelopeV1,
-  remote: PortableStateEnvelopeV1,
+  base: PortableStateEnvelopeV2 | undefined,
+  local: PortableStateEnvelopeV2,
+  remote: PortableStateEnvelopeV2,
   remappedSyncIds: Record<string, string>,
   conflicts: MergeConflictRecord[],
-): { local: PortableStateEnvelopeV1; remote: PortableStateEnvelopeV1 } {
+): { local: PortableStateEnvelopeV2; remote: PortableStateEnvelopeV2 } {
   const localByIdentity = new Map<string, PortableSyncSourceV1>();
   for (const syncId of Object.keys(local.sources).sort()) {
     const source = local.sources[syncId]!;
@@ -1525,9 +1710,9 @@ function pickCanonicalDedupeWinner(
 }
 
 function remapEnvelopeSyncIds(
-  envelope: PortableStateEnvelopeV1,
+  envelope: PortableStateEnvelopeV2,
   remap: Map<string, string>,
-): PortableStateEnvelopeV1 {
+): PortableStateEnvelopeV2 {
   const mapId = (id: string): string => remap.get(id) ?? id;
 
   const sources: Record<string, PortableSyncSourceV1> = {};
@@ -1566,6 +1751,8 @@ function remapEnvelopeSyncIds(
 
   return {
     ...envelope,
+    groupOwnershipBySyncId: Object.fromEntries(Object.entries(envelope.groupOwnershipBySyncId)
+      .map(([id, rule]) => [mapId(id), rule])),
     sources,
     bindings,
     tombstones,
@@ -1675,6 +1862,32 @@ function mergeSourceRecord(
   };
 }
 
+function mergeTargetOverrides(
+  base: PortableSyncBindingV1 | undefined, left: PortableSyncBindingV1, right: PortableSyncBindingV1,
+) {
+  const values: Record<string, DeploymentTargetId[]> = {};
+  const clocks: Record<string, string> = {};
+  const paths = sortedUnique([left, right, base].flatMap(binding => [
+    ...Object.keys(binding?.enabledTargetsByRelativePath ?? {}),
+    ...Object.keys(binding?.enabledTargetsByRelativePathUpdatedAt ?? {}),
+  ]));
+  for (const key of paths) {
+    const candidate = (binding: PortableSyncBindingV1) => ({
+      value: binding.enabledTargetsByRelativePath?.[key],
+      timestamp: binding.enabledTargetsByRelativePathUpdatedAt?.[key],
+      deviceId: binding.updatedByDeviceId,
+    });
+    const previous = base?.enabledTargetsByRelativePath?.[key];
+    const result = resolveThreeWayValue(!!base, previous, candidate(left), candidate(right));
+    if (result.value !== undefined) values[key] = sortedUnique(result.value);
+    if (result.winnerTimestamp) clocks[key] = result.winnerTimestamp;
+  }
+  return {
+    ...(Object.keys(values).length ? { enabledTargetsByRelativePath: values } : {}),
+    ...(Object.keys(clocks).length ? { enabledTargetsByRelativePathUpdatedAt: clocks } : {}),
+  };
+}
+
 function mergeBindingRecord(
   syncId: string,
   base: PortableSyncBindingV1 | undefined,
@@ -1689,15 +1902,16 @@ function mergeBindingRecord(
   const localBinding = normalizeBinding(local!);
   const remoteBinding = normalizeBinding(remote!);
 
+  const overrides = mergeTargetOverrides(base, localBinding, remoteBinding);
   // On first-time sync (no base), preserve an active binding over an empty binding.
   if (!base) {
     const localRank = bindingActivityRank(localBinding);
     const remoteRank = bindingActivityRank(remoteBinding);
     if (localRank > 0 && remoteRank === 0) {
-      return localBinding;
+      return { ...localBinding, ...overrides };
     }
     if (remoteRank > 0 && localRank === 0) {
-      return remoteBinding;
+      return { ...remoteBinding, ...overrides };
     }
   }
 
@@ -1784,6 +1998,7 @@ function mergeBindingRecord(
     selectionMode,
     selectedRelativePaths,
     enabledTargets,
+    ...overrides,
     ...(normalizedDirect !== undefined
       ? { directRelativePathsByTarget: normalizedDirect }
       : {}),
@@ -2205,13 +2420,10 @@ function pickWinningSide<T>(
   if (tsDiff !== 0) {
     return tsDiff > 0 ? { ...local, side: "local" } : { ...remote, side: "remote" };
   }
-  const deviceDiff = local.deviceId.localeCompare(remote.deviceId);
-  if (deviceDiff !== 0) {
-    return deviceDiff > 0 ? { ...local, side: "local" } : { ...remote, side: "remote" };
+  if (local.deviceId !== remote.deviceId) {
+    return local.deviceId > remote.deviceId ? { ...local, side: "local" } : { ...remote, side: "remote" };
   }
-  const valueDiff = canonicalizePortableJson(local.value).localeCompare(
-    canonicalizePortableJson(remote.value),
-  );
+  const valueDiff = (canonicalizePortableJson(local.value) ?? "").localeCompare(canonicalizePortableJson(remote.value) ?? "");
   return valueDiff >= 0 ? { ...local, side: "local" } : { ...remote, side: "remote" };
 }
 
@@ -2223,12 +2435,12 @@ function pickNewerMeta(
   if (tsDiff !== 0) {
     return tsDiff > 0 ? left : right;
   }
-  return left.deviceId.localeCompare(right.deviceId) >= 0 ? left : right;
+  return left.deviceId >= right.deviceId ? left : right;
 }
 
 function pickCanonicalEnvelopeDeviceId(
-  local: PortableStateEnvelopeV1,
-  remote: PortableStateEnvelopeV1,
+  local: PortableStateEnvelopeV2,
+  remote: PortableStateEnvelopeV2,
 ): string {
   const tsDiff = compareIsoTimestamps(local.exportedAt, remote.exportedAt);
   if (tsDiff !== 0) {
@@ -2237,10 +2449,10 @@ function pickCanonicalEnvelopeDeviceId(
   return local.deviceId.localeCompare(remote.deviceId) >= 0 ? local.deviceId : remote.deviceId;
 }
 
-function pickLatestTombstone(
-  left: PortableSyncTombstoneV1 | undefined,
-  right: PortableSyncTombstoneV1 | undefined,
-): PortableSyncTombstoneV1 | undefined {
+function pickLatestTombstone<T extends PortableSyncTombstoneV1 | VirtualGroupTombstone>(
+  left: T | undefined,
+  right: T | undefined,
+): T | undefined {
   if (!left) return right ? { ...right } : undefined;
   if (!right) return { ...left };
   if (left.version !== right.version) {
@@ -2307,6 +2519,7 @@ function isEntityModifiedComparedToBase(
     baseBinding.selectionMode === currentBinding.selectionMode
     && canonicalEquals(baseBinding.selectedRelativePaths, currentBinding.selectedRelativePaths)
     && canonicalEquals(baseBinding.enabledTargets, currentBinding.enabledTargets)
+    && canonicalEquals(baseBinding.enabledTargetsByRelativePath, currentBinding.enabledTargetsByRelativePath)
     && canonicalEquals(baseBinding.directRelativePathsByTarget, currentBinding.directRelativePathsByTarget)
   );
 }
@@ -2326,6 +2539,7 @@ function getBindingMaxTimestamp(binding: PortableSyncBindingV1): string | undefi
     binding.fieldsUpdatedAt.selectedRelativePaths,
     binding.fieldsUpdatedAt.enabledTargets,
     binding.fieldsUpdatedAt.directRelativePathsByTarget,
+    ...Object.values(binding.enabledTargetsByRelativePathUpdatedAt ?? {}),
   ]) {
     latest = maxIsoTimestamp(latest, ts);
   }
@@ -2333,7 +2547,7 @@ function getBindingMaxTimestamp(binding: PortableSyncBindingV1): string | undefi
 }
 
 function isTombstoneExpired(
-  tombstone: PortableSyncTombstoneV1,
+  tombstone: PortableSyncTombstoneV1 | VirtualGroupTombstone,
   referenceNow: string,
   retentionDays: number,
 ): boolean {
@@ -2471,6 +2685,7 @@ function bindingsEqual(left: SourceBinding, right: SourceBinding): boolean {
     && left.selectionMode === right.selectionMode
     && canonicalEquals(sortedUnique(left.selectedLeafIds), sortedUnique(right.selectedLeafIds))
     && canonicalEquals(sortedUnique(left.enabledTargets), sortedUnique(right.enabledTargets))
+    && canonicalEquals(left.enabledTargetsByLeafId ?? {}, right.enabledTargetsByLeafId ?? {})
     && canonicalEquals(
       normalizeDirectRelativePaths(left.directLeafIdsByTarget),
       normalizeDirectRelativePaths(right.directLeafIdsByTarget),
@@ -2534,6 +2749,8 @@ function normalizeBinding(binding: PortableSyncBindingV1): PortableSyncBindingV1
     selectedRelativePaths: sortedUnique(binding.selectedRelativePaths.map(normalizePortableRelativePath)),
     enabledTargets: sortedUnique(binding.enabledTargets),
     ...(direct !== undefined ? { directRelativePathsByTarget: direct } : {}),
+    ...(binding.enabledTargetsByRelativePath ? { enabledTargetsByRelativePath: binding.enabledTargetsByRelativePath } : {}),
+    ...(binding.enabledTargetsByRelativePathUpdatedAt ? { enabledTargetsByRelativePathUpdatedAt: binding.enabledTargetsByRelativePathUpdatedAt } : {}),
     fieldsUpdatedAt: { ...binding.fieldsUpdatedAt },
     updatedByDeviceId: binding.updatedByDeviceId,
   };

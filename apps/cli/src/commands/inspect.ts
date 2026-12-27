@@ -72,11 +72,12 @@ export function registerInspectCommand(program: Command, getApp: () => SkillFlow
       const rawSkills = result.data.leafs.map((leaf) => {
         const base: Record<string, unknown> = {
           id: leaf.id,
+          ...(result.data.virtualGroupSources ? { sourceId: leaf.sourceId, sourceTitle: leaf.sourceTitle } : {}),
           name: leaf.name,
           title: leaf.title,
           relativePath: leaf.relativePath,
           valid: leaf.valid,
-          selected: selectedSet.has(leaf.id),
+          selected: result.data.summary.source.selectionMode === "all" || selectedSet.has(leaf.id),
         };
         if (options.includePaths || fieldsParsed.fields?.includes("description")) {
           base.description = leaf.description;
@@ -132,7 +133,13 @@ export function registerInspectCommand(program: Command, getApp: () => SkillFlow
           selectedLeafIds: result.data.binding.selectedLeafIds,
           resolvedSelectedLeafCount: result.data.binding.resolvedSelectedLeafCount,
           enabledTargets,
+          ...(Object.values(result.data.binding.targets).some(target => target?.selectionState) ? { targets: result.data.binding.targets } : {}),
         },
+        ...(result.data.virtualGroupSources ? { virtualGroupSources: result.data.virtualGroupSources.map(
+          ({ checkoutPath, ...source }) => options.includePaths ? { ...source, checkoutPath } : source,
+        ) } : {}),
+        ...(result.data.movedOutGroups ? { movedOutGroups: result.data.movedOutGroups } : {}),
+        ...(result.data.summary.legacyFrozenCollection ? { legacyFrozenCollection: true } : {}),
         skills: limitedSkills.items,
         deployments,
         ...(routerSummary ? { routerSummary } : {}),

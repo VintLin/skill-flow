@@ -27,9 +27,14 @@ protocol DesktopUsageQuerying: Sendable {
     func usageSnapshot(rangePreset: String, from: String?, to: String?) async throws -> BridgeResponse
 }
 
+protocol DesktopVirtualGroupQuerying: Sendable {
+    func virtualGroupCatalog() async throws -> BridgeResponse
+    func previewLegacyCollectionUpgrade(collectionId: String) async throws -> BridgeResponse
+}
+
 /// Composition-root transport. Feature modules depend only on one of the
 /// narrow query interfaces above.
-protocol DesktopQueryTransporting: DesktopSourceQuerying, DesktopImportQuerying, DesktopDetailEnrichmentQuerying, DesktopUsageQuerying {}
+protocol DesktopQueryTransporting: DesktopSourceQuerying, DesktopImportQuerying, DesktopDetailEnrichmentQuerying, DesktopUsageQuerying, DesktopVirtualGroupQuerying {}
 
 extension DesktopSourceQuerying {
     func bootstrap() async throws -> BridgeResponse { throw BridgeClientError.invalidResponse }
@@ -66,6 +71,13 @@ extension DesktopDetailEnrichmentQuerying {
 extension DesktopUsageQuerying {
     func refreshUsage(trigger: String) async throws -> BridgeResponse { throw BridgeClientError.invalidResponse }
     func usageSnapshot(rangePreset: String, from: String?, to: String?) async throws -> BridgeResponse {
+        throw BridgeClientError.invalidResponse
+    }
+}
+
+extension DesktopVirtualGroupQuerying {
+    func virtualGroupCatalog() async throws -> BridgeResponse { throw BridgeClientError.invalidResponse }
+    func previewLegacyCollectionUpgrade(collectionId: String) async throws -> BridgeResponse {
         throw BridgeClientError.invalidResponse
     }
 }
