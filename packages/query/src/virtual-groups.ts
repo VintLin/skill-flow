@@ -35,7 +35,7 @@ export function dissolveGroup(state: StateStoreState, id: string) {
 
 // Only mutate the caller's private authority snapshot. Persist once after validation.
 export function editGroup(state: StateStoreState, input: VirtualGroupInput, append = false): Result<VirtualGroupRecord> {
-  const { manifest, lockFile, collections } = state;
+  const { manifest, lockFile } = state;
   const id = input.groupId ?? `vg_${randomUUID()}`;
   const existing = manifest.virtualGroups?.[id];
   if ((append || input.groupId !== undefined) && !existing?.id) {
@@ -45,7 +45,6 @@ export function editGroup(state: StateStoreState, input: VirtualGroupInput, appe
   if (!displayName) return fail({ code: "INVALID_GROUP_NAME", message: "A group name is required." });
   const now = new Date().toISOString();
   const group = { id, displayName, createdAt: existing?.createdAt ?? now, updatedAt: now };
-  const before = projectWorkspaceGroups(manifest, lockFile, collections);
   const previousMissingLeafKeys = new Set<string>();
   for (const [sourceId, rule] of Object.entries(manifest.groupOwnershipBySourceId ?? {})) {
     for (const [key, owner] of Object.entries(rule.leafOwners ?? {})) {
@@ -115,21 +114,7 @@ export function editGroup(state: StateStoreState, input: VirtualGroupInput, appe
   }
   for (const ref of input.leafRefs ?? []) if (!assign(ref, id)) return invalid(ref.sourceId);
   for (const ref of input.explicitOriginLeafRefs ?? []) if (!assign(ref, null)) return invalid(ref.sourceId);
-  const after = projectWorkspaceGroups(manifest, lockFile, collections);
-  const current = after.find(item => item.id === id);
-  if (!current?.leafs.length && !current?.missingLeafRefs.length &&
-      !current?.sources.some(source => source.availability === "missing")) {
-    return fail({ code: "EMPTY_VIRTUAL_GROUP", message: "Select at least one skill or dissolve the group." });
-  }
-  const warnings = [];
-  for (const other of after) {
-    if (other.kind !== "virtual-group" || other.id === id || other.leafs.length || other.missingLeafRefs.length) continue;
-    if (before.some(item => item.id === other.id && item.leafs.length)) {
-      dissolveGroup(state, other.id);
-      warnings.push({ code: "VIRTUAL_GROUP_DISSOLVED", message: `Dissolved empty group '${other.displayName}'.` });
-    }
-  }
-  return ok(group, warnings);
+  return ok(group, []);
 }
 
 export function manifestForScope(state: StateStoreState, scope: ProjectScope): ManifestFile {

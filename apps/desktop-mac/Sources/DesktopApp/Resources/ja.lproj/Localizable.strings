@@ -931,3 +931,14 @@
 "toast.virtual_group.upgrade_preview_failed" = "アップグレードプレビューの取得に失敗しました：%@";
 "toast.virtual_group.upgraded" = "「%@」を仮想グループへアップグレードしました";
 "toast.virtual_group.upgrade_failed" = "旧コピーのアップグレードに失敗しました：%@";
+"virtual_group.organizer.default_name" = "名称未設定グループ";
+"virtual_group.organizer.empty_state_title" = "仮想グループがまだありません";
+"virtual_group.organizer.empty_state_subtitle" = "左側の「新規グループ」をクリックしてフォルダのように作成し、名前を変更して複数ソースから Skill を選択できます。";
+"virtual_group.organizer.autosave_saving" = "保存中…";
+"virtual_group.organizer.autosave_saved" = "自動保存済み";
+"virtual_group.organizer.autosave_moved_from" = "「%@」から移動 · 自動保存済み";
+"virtual_group.organizer.autosave_failed" = "保存に失敗しました";
+"virtual_group.organizer.retry_save" = "再試行";
+"virtual_group.organizer.delete_empty" = "グループを削除";
+"virtual_group.organizer.rename" = "名前を変更";
+"virtual_group.organizer.in_other_group_hint" = "現在「%@」に所属しています。クリックでこのグループへ移動します。";

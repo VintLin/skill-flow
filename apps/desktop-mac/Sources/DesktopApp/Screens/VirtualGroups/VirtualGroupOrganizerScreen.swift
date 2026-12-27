@@ -178,14 +178,23 @@ struct VirtualGroupOrganizerDraft: Equatable, Sendable {
         return false
     }
 
+    static func nextUntitledGroupName(existingNames: [String], baseName: String) -> String {
+        let trimmedBase = baseName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let fallback = trimmedBase.isEmpty ? "Untitled Group" : trimmedBase
+        let existingLower = Set(existingNames.map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() })
+        if !existingLower.contains(fallback.lowercased()) {
+            return fallback
+        }
+        var suffix = 2
+        while existingLower.contains("\(fallback) \(suffix)".lowercased()) {
+            suffix += 1
+        }
+        return "\(fallback) \(suffix)"
+    }
+
     func canSave(in catalog: VirtualGroupCatalogPayload) -> Bool {
         let trimmedName = displayName.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedName.isEmpty else { return false }
-        if !selectedMembers(in: catalog).isEmpty || !preservedMissingLeafKeys.isEmpty {
-            return true
-        }
-        // Allow whole-source rule on a missing/empty source so missing sources remain preservable.
-        return catalog.sources.contains { wholeSourceIds.contains($0.sourceId) && $0.isMissingAvailability }
+        return !trimmedName.isEmpty
     }
 
     func buildUpsertInput(in catalog: VirtualGroupCatalogPayload) -> VirtualGroupUpsertInput {
@@ -263,9 +272,16 @@ struct VirtualGroupOrganizerDraft: Equatable, Sendable {
 
 struct VirtualGroupOrganizerScreen: View {
     enum Selection: Equatable {
-        case newGroup
+        case none
         case virtualGroup(String)
         case legacyCollection(String)
+    }
+
+    enum AutoSaveState: Equatable {
+        case idle
+        case saving
+        case saved(movedFromGroupName: String?)
+        case failed
     }
 
     @Environment(\.locale) private var locale
@@ -277,21 +293,36 @@ struct VirtualGroupOrganizerScreen: View {
     let accent: DesktopAccentColor
     let onOpenDetail: (String) -> Void
 
-    @State private var selection: Selection = .newGroup
+    @State private var selection: Selection = .none
     @State private var draft = VirtualGroupOrganizerDraft.emptyNew()
     @State private var onlyUngrouped = false
     @State private var expandedSourceIds: Set<String> = []
     @State private var isDissolveConfirmPresented = false
+    @State private var groupPendingDissolve: VirtualGroupRecordPayload?
     @State private var legacyPreview: LegacyCollectionUpgradePreview?
     @State private var isLoadingLegacyPreview = false
     @State private var hasInitializedSelection = false
+    @State private var isCreatingGroup = false
+    @State private var autoSaveState: AutoSaveState = .idle
+    @State private var pendingAutoSaveInput: VirtualGroupUpsertInput?
+    @State private var lastFailedAutoSaveInput: VirtualGroupUpsertInput?
+    @State private var pendingMovedFromGroupName: String?
+    @State private var autoSaveWorkerTask: Task<Void, Never>?
+    @State private var renameDebounceTask: Task<Void, Never>?
+    @State private var lastCommittedDisplayName: String = ""
+    @FocusState private var isNameFieldFocused: Bool
 
     private var catalog: VirtualGroupCatalogPayload {
         viewModel.virtualGroupCatalog
     }
 
     private var groupNameById: [String: String] {
-        Dictionary(uniqueKeysWithValues: catalog.virtualGroups.map { ($0.id, $0.displayName) })
+        var map = Dictionary(uniqueKeysWithValues: catalog.virtualGroups.map { ($0.id, $0.displayName) })
+        if let activeId = draft.groupId,
+           let liveName = draft.displayName.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty {
+            map[activeId] = liveName
+        }
+        return map
     }
 
     var body: some View {
@@ -306,25 +337,31 @@ struct VirtualGroupOrganizerScreen: View {
         .task(id: initialSelectedGroupId ?? "__none__") {
             await loadCatalogAndSyncSelection(preferGroupId: initialSelectedGroupId)
         }
+        .onChange(of: isNameFieldFocused) { _, focused in
+            if !focused {
+                commitNameEditIfNeeded()
+            }
+        }
+        .onDisappear {
+            renameDebounceTask?.cancel()
+            renameDebounceTask = nil
+            commitNameEditIfNeeded()
+        }
         .confirmationDialog(
             t("virtual_group.dissolve.confirm.title"),
             isPresented: $isDissolveConfirmPresented,
             titleVisibility: .visible
         ) {
             Button(t("virtual_group.action.dissolve"), role: .destructive) {
-                guard let groupId = draft.groupId else { return }
+                guard let targetGroup = groupPendingDissolve else { return }
+                groupPendingDissolve = nil
                 Task {
-                    let dissolved = await viewModel.dissolveVirtualGroup(groupId: groupId)
-                    if dissolved {
-                        if let first = viewModel.virtualGroupCatalog.virtualGroups.first {
-                            selectVirtualGroup(first)
-                        } else {
-                            beginNewGroup()
-                        }
-                    }
+                    await deleteOrDissolveGroup(targetGroup, silentToast: false)
                 }
             }
-            Button(t("settings.action.cancel"), role: .cancel) {}
+            Button(t("settings.action.cancel"), role: .cancel) {
+                groupPendingDissolve = nil
+            }
         } message: {
             Text(t("virtual_group.dissolve.confirm.message"))
         }
@@ -335,11 +372,17 @@ struct VirtualGroupOrganizerScreen: View {
     private var leftSidebar: some View {
         VStack(alignment: .leading, spacing: 12) {
             Button {
-                beginNewGroup()
+                Task { await createNewGroup() }
             } label: {
                 HStack(spacing: 6) {
-                    Image(systemName: "plus")
-                        .font(.system(size: 11, weight: .semibold))
+                    if isCreatingGroup {
+                        ProgressView()
+                            .controlSize(.small)
+                            .scaleEffect(0.7)
+                    } else {
+                        Image(systemName: "plus")
+                            .font(.system(size: 11, weight: .semibold))
+                    }
                     Text(t("virtual_group.organizer.new_group"))
                         .font(.system(size: 12, weight: .semibold))
                         .lineLimit(1)
@@ -351,6 +394,7 @@ struct VirtualGroupOrganizerScreen: View {
                 .clipShape(RoundedRectangle(cornerRadius: 8))
             }
             .buttonStyle(.plain)
+            .disabled(isCreatingGroup)
 
             ScrollView(.vertical, showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 14) {
@@ -368,12 +412,13 @@ struct VirtualGroupOrganizerScreen: View {
                         } else {
                             ForEach(catalog.virtualGroups) { group in
                                 let isSelected = selection == .virtualGroup(group.id)
-                                let count = memberCount(forGroupId: group.id)
+                                let count = displayedMemberCount(forGroupId: group.id)
+                                let title = displayedGroupTitle(for: group)
                                 Button {
-                                    selectVirtualGroup(group)
+                                    Task { await switchToVirtualGroup(group) }
                                 } label: {
                                     HStack(spacing: 8) {
-                                        Text(group.displayName)
+                                        Text(title)
                                             .font(.system(size: 12, weight: isSelected ? .semibold : .medium))
                                             .foregroundStyle(
                                                 isSelected
@@ -416,6 +461,33 @@ struct VirtualGroupOrganizerScreen: View {
                                     .contentShape(Rectangle())
                                 }
                                 .buttonStyle(.plain)
+                                .contextMenu {
+                                    Button(t("virtual_group.organizer.rename")) {
+                                        Task {
+                                            await switchToVirtualGroup(group)
+                                            isNameFieldFocused = true
+                                        }
+                                    }
+                                    if count > 0 {
+                                        Button(t("virtual_group.organizer.open_detail")) {
+                                            Task {
+                                                await flushPendingAutoSave()
+                                                onOpenDetail(group.id)
+                                            }
+                                        }
+                                    }
+                                    Divider()
+                                    if count == 0 {
+                                        Button(t("virtual_group.organizer.delete_empty"), role: .destructive) {
+                                            Task { await deleteOrDissolveGroup(group, silentToast: true) }
+                                        }
+                                    } else {
+                                        Button(t("virtual_group.action.dissolve_ellipsis"), role: .destructive) {
+                                            groupPendingDissolve = group
+                                            isDissolveConfirmPresented = true
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -443,7 +515,10 @@ struct VirtualGroupOrganizerScreen: View {
                             ForEach(catalog.legacyCollections) { legacy in
                                 let isSelected = selection == .legacyCollection(legacy.id)
                                 Button {
-                                    selectLegacyCollection(legacy.id)
+                                    Task {
+                                        await flushPendingAutoSave()
+                                        selectLegacyCollection(legacy.id)
+                                    }
                                 } label: {
                                     HStack(spacing: 6) {
                                         VStack(alignment: .leading, spacing: 2) {
@@ -510,7 +585,9 @@ struct VirtualGroupOrganizerScreen: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 switch selection {
-                case .newGroup, .virtualGroup:
+                case .none:
+                    emptyOrganizerWorkbench
+                case .virtualGroup:
                     virtualGroupWorkbench
                 case .legacyCollection(let collectionId):
                     legacyUpgradeWorkbench(collectionId: collectionId)
@@ -525,20 +602,74 @@ struct VirtualGroupOrganizerScreen: View {
         }
     }
 
+    private var emptyOrganizerWorkbench: some View {
+        VStack(spacing: 14) {
+            Image(systemName: "folder.badge.plus")
+                .font(.system(size: 28, weight: .medium))
+                .foregroundStyle(AppTheme.textMuted(for: theme))
+            VStack(spacing: 6) {
+                Text(t("virtual_group.organizer.empty_state_title"))
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(AppTheme.textPrimary(for: theme))
+                Text(t("virtual_group.organizer.empty_state_subtitle"))
+                    .font(.system(size: 12))
+                    .foregroundStyle(AppTheme.textMuted(for: theme))
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: 360)
+            }
+            Button {
+                Task { await createNewGroup() }
+            } label: {
+                HStack(spacing: 6) {
+                    if isCreatingGroup {
+                        ProgressView()
+                            .controlSize(.small)
+                            .scaleEffect(0.7)
+                    } else {
+                        Image(systemName: "plus")
+                            .font(.system(size: 11, weight: .semibold))
+                    }
+                    Text(t("virtual_group.organizer.new_group"))
+                        .font(.system(size: 12, weight: .semibold))
+                }
+                .foregroundStyle(AppTheme.pageBackground(for: theme))
+                .padding(.horizontal, 16)
+                .frame(height: 32)
+                .background(AppTheme.brand(for: accent, in: theme))
+                .clipShape(RoundedRectangle(cornerRadius: 8))
+            }
+            .buttonStyle(.plain)
+            .disabled(isCreatingGroup)
+        }
+        .padding(24)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
     // MARK: - Mode A: Virtual Group Two-Column Workbench
 
     private var virtualGroupWorkbench: some View {
         let selectedMembers = draft.selectedMembers(in: catalog)
         let filteredSources = filteredEligibleSources()
+        let activeGroupRecord = draft.groupId.flatMap { id in
+            catalog.virtualGroups.first(where: { $0.id == id })
+        }
 
         return VStack(alignment: .leading, spacing: 0) {
-            // Top bar: group name input + member count + dissolve button
+            // Top bar: group name input + member count + detail / delete / dissolve actions
             HStack(spacing: 10) {
                 HStack(spacing: 8) {
                     TextField(t("virtual_group.organizer.name_placeholder"), text: $draft.displayName)
                         .textFieldStyle(.plain)
                         .font(.system(size: 14, weight: .semibold))
                         .foregroundStyle(AppTheme.textPrimary(for: theme))
+                        .focused($isNameFieldFocused)
+                        .onSubmit {
+                            commitNameEditIfNeeded()
+                            isNameFieldFocused = false
+                        }
+                        .onChange(of: draft.displayName) { _, newValue in
+                            scheduleDebouncedNameSave(newValue)
+                        }
                 }
                 .padding(.horizontal, 12)
                 .frame(height: 34)
@@ -547,7 +678,12 @@ struct VirtualGroupOrganizerScreen: View {
                 .clipShape(RoundedRectangle(cornerRadius: 8))
                 .overlay {
                     RoundedRectangle(cornerRadius: 8)
-                        .stroke(AppTheme.cardBorder(for: theme), lineWidth: 0.5)
+                        .stroke(
+                            isNameFieldFocused
+                                ? AppTheme.brand(for: accent, in: theme).opacity(0.55)
+                                : AppTheme.cardBorder(for: theme),
+                            lineWidth: isNameFieldFocused ? 1 : 0.5
+                        )
                 }
 
                 Text(t("virtual_group.organizer.member_count", selectedMembers.count))
@@ -561,40 +697,64 @@ struct VirtualGroupOrganizerScreen: View {
                 Spacer(minLength: 8)
 
                 if let groupId = draft.groupId {
-                    Button {
-                        onOpenDetail(groupId)
-                    } label: {
-                        Text(t("virtual_group.organizer.open_detail"))
-                            .font(.system(size: 11.5, weight: .medium))
-                            .foregroundStyle(AppTheme.textPrimary(for: theme))
-                            .padding(.horizontal, 10)
-                            .frame(height: 30)
-                            .background(AppTheme.documentBlock(for: theme))
-                            .clipShape(RoundedRectangle(cornerRadius: 7))
-                            .overlay {
-                                RoundedRectangle(cornerRadius: 7)
-                                    .stroke(AppTheme.cardBorder(for: theme), lineWidth: 0.5)
+                    if !selectedMembers.isEmpty {
+                        Button {
+                            Task {
+                                await flushPendingAutoSave()
+                                onOpenDetail(groupId)
                             }
-                    }
-                    .buttonStyle(.plain)
+                        } label: {
+                            Text(t("virtual_group.organizer.open_detail"))
+                                .font(.system(size: 11.5, weight: .medium))
+                                .foregroundStyle(AppTheme.textPrimary(for: theme))
+                                .padding(.horizontal, 10)
+                                .frame(height: 30)
+                                .background(AppTheme.documentBlock(for: theme))
+                                .clipShape(RoundedRectangle(cornerRadius: 7))
+                                .overlay {
+                                    RoundedRectangle(cornerRadius: 7)
+                                        .stroke(AppTheme.cardBorder(for: theme), lineWidth: 0.5)
+                                }
+                        }
+                        .buttonStyle(.plain)
 
-                    Button {
-                        isDissolveConfirmPresented = true
-                    } label: {
-                        Text(t("virtual_group.action.dissolve"))
-                            .font(.system(size: 11.5, weight: .semibold))
-                            .foregroundStyle(AppTheme.statusError(for: theme))
-                            .padding(.horizontal, 10)
-                            .frame(height: 30)
-                            .background(AppTheme.statusError(for: theme).opacity(theme == .dark ? 0.14 : 0.09))
-                            .clipShape(RoundedRectangle(cornerRadius: 7))
-                            .overlay {
-                                RoundedRectangle(cornerRadius: 7)
-                                    .stroke(AppTheme.statusError(for: theme).opacity(0.28), lineWidth: 0.5)
-                            }
+                        Button {
+                            groupPendingDissolve = activeGroupRecord
+                            isDissolveConfirmPresented = true
+                        } label: {
+                            Text(t("virtual_group.action.dissolve"))
+                                .font(.system(size: 11.5, weight: .semibold))
+                                .foregroundStyle(AppTheme.statusError(for: theme))
+                                .padding(.horizontal, 10)
+                                .frame(height: 30)
+                                .background(AppTheme.statusError(for: theme).opacity(theme == .dark ? 0.14 : 0.09))
+                                .clipShape(RoundedRectangle(cornerRadius: 7))
+                                .overlay {
+                                    RoundedRectangle(cornerRadius: 7)
+                                        .stroke(AppTheme.statusError(for: theme).opacity(0.28), lineWidth: 0.5)
+                                }
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(isCreatingGroup)
+                    } else if let activeGroupRecord {
+                        Button {
+                            Task { await deleteOrDissolveGroup(activeGroupRecord, silentToast: true) }
+                        } label: {
+                            Text(t("virtual_group.organizer.delete_empty"))
+                                .font(.system(size: 11.5, weight: .semibold))
+                                .foregroundStyle(AppTheme.statusError(for: theme))
+                                .padding(.horizontal, 10)
+                                .frame(height: 30)
+                                .background(AppTheme.statusError(for: theme).opacity(theme == .dark ? 0.14 : 0.09))
+                                .clipShape(RoundedRectangle(cornerRadius: 7))
+                                .overlay {
+                                    RoundedRectangle(cornerRadius: 7)
+                                        .stroke(AppTheme.statusError(for: theme).opacity(0.28), lineWidth: 0.5)
+                                }
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(isCreatingGroup)
                     }
-                    .buttonStyle(.plain)
-                    .disabled(viewModel.isSavingVirtualGroup)
                 }
             }
             .padding(.horizontal, 16)
@@ -622,7 +782,7 @@ struct VirtualGroupOrganizerScreen: View {
                 .fill(AppTheme.border(for: theme))
                 .frame(height: 0.5)
 
-            // Footer bar: zero-copy promise + Save / Create CTA
+            // Footer bar: zero-copy promise + live auto-save status (no Create/Save button)
             HStack(spacing: 12) {
                 HStack(spacing: 6) {
                     Image(systemName: "info.circle")
@@ -636,30 +796,73 @@ struct VirtualGroupOrganizerScreen: View {
 
                 Spacer(minLength: 8)
 
-                let canSave = draft.canSave(in: catalog) && !viewModel.isSavingVirtualGroup
-                Button {
-                    saveDraft()
-                } label: {
-                    HStack(spacing: 6) {
-                        if viewModel.isSavingVirtualGroup {
-                            ProgressView()
-                                .controlSize(.small)
-                                .scaleEffect(0.75)
-                        }
-                        Text(t(draft.groupId == nil ? "virtual_group.organizer.create_action" : "virtual_group.organizer.save_action"))
-                            .font(.system(size: 12, weight: .semibold))
-                    }
-                    .foregroundStyle(canSave ? AppTheme.pageBackground(for: theme) : AppTheme.textMuted(for: theme))
-                    .padding(.horizontal, 16)
-                    .frame(height: 32)
-                    .background(canSave ? AppTheme.brand(for: accent, in: theme) : AppTheme.documentBlock(for: theme))
-                    .clipShape(RoundedRectangle(cornerRadius: 8))
-                }
-                .buttonStyle(.plain)
-                .disabled(!canSave)
+                autoSaveStatusView
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 10)
+        }
+    }
+
+    @ViewBuilder
+    private var autoSaveStatusView: some View {
+        switch autoSaveState {
+        case .saving:
+            HStack(spacing: 6) {
+                ProgressView()
+                    .controlSize(.small)
+                    .scaleEffect(0.68)
+                Text(t("virtual_group.organizer.autosave_saving"))
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(AppTheme.textMuted(for: theme))
+            }
+        case .saved(let movedFromGroupName):
+            HStack(spacing: 5) {
+                Image(systemName: "checkmark.circle.fill")
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(AppTheme.statusSuccess(for: theme))
+                if let movedFromGroupName {
+                    Text(t("virtual_group.organizer.autosave_moved_from", movedFromGroupName))
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(AppTheme.textPrimary(for: theme))
+                        .lineLimit(1)
+                } else {
+                    Text(t("virtual_group.organizer.autosave_saved"))
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(AppTheme.textMuted(for: theme))
+                }
+            }
+        case .failed:
+            HStack(spacing: 8) {
+                HStack(spacing: 4) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 11))
+                        .foregroundStyle(AppTheme.statusError(for: theme))
+                    Text(t("virtual_group.organizer.autosave_failed"))
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(AppTheme.statusError(for: theme))
+                }
+                Button {
+                    retryLastFailedAutoSave()
+                } label: {
+                    Text(t("virtual_group.organizer.retry_save"))
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(AppTheme.brand(for: accent, in: theme))
+                        .padding(.horizontal, 8)
+                        .frame(height: 22)
+                        .background(AppTheme.brand(for: accent, in: theme).opacity(theme == .dark ? 0.18 : 0.11))
+                        .clipShape(RoundedRectangle(cornerRadius: 6))
+                }
+                .buttonStyle(.plain)
+            }
+        case .idle:
+            HStack(spacing: 5) {
+                Image(systemName: "checkmark.circle")
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(AppTheme.textMuted(for: theme).opacity(0.75))
+                Text(t("virtual_group.organizer.autosave_saved"))
+                    .font(.system(size: 11.5, weight: .regular))
+                    .foregroundStyle(AppTheme.textMuted(for: theme).opacity(0.85))
+            }
         }
     }
 
@@ -691,7 +894,13 @@ struct VirtualGroupOrganizerScreen: View {
                         .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(AppTheme.textPrimary(for: theme))
                     Spacer(minLength: 6)
-                    Toggle("", isOn: $draft.includeExceptions)
+                    Toggle("", isOn: Binding(
+                        get: { draft.includeExceptions },
+                        set: { newValue in
+                            draft.includeExceptions = newValue
+                            enqueueAutoSave()
+                        }
+                    ))
                         .labelsHidden()
                         .toggleStyle(SkillFlowSwitchToggleStyle(theme: theme, accent: accent))
                 }
@@ -769,6 +978,7 @@ struct VirtualGroupOrganizerScreen: View {
 
                 Button {
                     draft.toggleWholeSource(source)
+                    enqueueAutoSave()
                 } label: {
                     HStack(spacing: 5) {
                         Image(systemName: isWhole ? "checkmark.circle.fill" : "circle")
@@ -826,7 +1036,9 @@ struct VirtualGroupOrganizerScreen: View {
                         }()
 
                         Button {
+                            let movedFrom = !isSelected ? otherOwnerName : nil
                             draft.toggleLeaf(leaf, in: source)
+                            enqueueAutoSave(movedFromGroupName: movedFrom)
                         } label: {
                             HStack(spacing: 8) {
                                 Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
@@ -859,7 +1071,7 @@ struct VirtualGroupOrganizerScreen: View {
                                         t("virtual_group.organizer.return_to_origin"),
                                         color: AppTheme.textMuted(for: theme)
                                     )
-                                } else if let otherOwnerName {
+                                } else if !isSelected, let otherOwnerName {
                                     pillBadge(
                                         t("virtual_group.organizer.in_other_group", otherOwnerName),
                                         color: AppTheme.statusWarning(for: theme)
@@ -877,6 +1089,11 @@ struct VirtualGroupOrganizerScreen: View {
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
+                        .help(
+                            (!isSelected && otherOwnerName != nil)
+                                ? t("virtual_group.organizer.in_other_group_hint", otherOwnerName ?? "")
+                                : ""
+                        )
                     }
                 }
                 .padding(6)
@@ -947,6 +1164,7 @@ struct VirtualGroupOrganizerScreen: View {
                                         sourceId: member.source.sourceId,
                                         relativePath: member.leaf.relativePath
                                     )
+                                    enqueueAutoSave()
                                 } label: {
                                     Image(systemName: "xmark")
                                         .font(.system(size: 10, weight: .semibold))
@@ -1174,9 +1392,32 @@ struct VirtualGroupOrganizerScreen: View {
             .fixedSize()
     }
 
-    private func memberCount(forGroupId groupId: String) -> Int {
-        catalog.sources.reduce(0) { sum, source in
-            sum + source.leafs.filter { $0.ownerGroupId == groupId }.count
+    private func displayedGroupTitle(for group: VirtualGroupRecordPayload) -> String {
+        if case .virtualGroup(let activeId) = selection, activeId == group.id {
+            let trimmed = draft.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
+                return trimmed
+            }
+        }
+        return group.displayName
+    }
+
+    private func displayedMemberCount(forGroupId groupId: String) -> Int {
+        if case .virtualGroup(let activeId) = selection, activeId == groupId {
+            return draft.selectedMembers(in: catalog).count
+        }
+        let hasActiveDraft = {
+            if case .virtualGroup = selection { return true }
+            return false
+        }()
+        return catalog.sources.reduce(0) { sum, source in
+            sum + source.leafs.filter { leaf in
+                guard leaf.ownerGroupId == groupId else { return false }
+                if hasActiveDraft && draft.isLeafSelected(leaf, in: source) {
+                    return false
+                }
+                return true
+            }.count
         }
     }
 
@@ -1248,24 +1489,54 @@ struct VirtualGroupOrganizerScreen: View {
             } else if let firstLegacy = loaded.legacyCollections.first {
                 selectLegacyCollection(firstLegacy.id)
             } else {
-                beginNewGroup()
+                selection = .none
             }
         } else if case .virtualGroup(let id) = selection,
-                  let refreshed = loaded.virtualGroups.first(where: { $0.id == id }) {
+                  let refreshed = loaded.virtualGroups.first(where: { $0.id == id }),
+                  autoSaveWorkerTask == nil,
+                  pendingAutoSaveInput == nil {
             draft = .from(group: refreshed, catalog: loaded)
+            lastCommittedDisplayName = refreshed.displayName
         }
     }
 
-    private func beginNewGroup() {
-        selection = .newGroup
-        legacyPreview = nil
-        draft = .emptyNew()
+    private func createNewGroup() async {
+        guard !isCreatingGroup else { return }
+        isCreatingGroup = true
+        defer { isCreatingGroup = false }
+
+        await flushPendingAutoSave()
+        let existingNames = viewModel.virtualGroupCatalog.virtualGroups.map(\.displayName)
+        let defaultName = VirtualGroupOrganizerDraft.nextUntitledGroupName(
+            existingNames: existingNames,
+            baseName: t("virtual_group.organizer.default_name")
+        )
+        let input = VirtualGroupUpsertInput(displayName: defaultName)
+        if let created = await viewModel.upsertVirtualGroup(input, silentToast: true) {
+            selectVirtualGroup(created)
+            autoSaveState = .saved(movedFromGroupName: nil)
+            isNameFieldFocused = true
+        }
+    }
+
+    private func switchToVirtualGroup(_ group: VirtualGroupRecordPayload) async {
+        if case .virtualGroup(let activeId) = selection, activeId == group.id {
+            return
+        }
+        await flushPendingAutoSave()
+        let refreshed = viewModel.virtualGroupCatalog.virtualGroups.first(where: { $0.id == group.id }) ?? group
+        selectVirtualGroup(refreshed)
     }
 
     private func selectVirtualGroup(_ group: VirtualGroupRecordPayload) {
+        renameDebounceTask?.cancel()
+        renameDebounceTask = nil
         selection = .virtualGroup(group.id)
         legacyPreview = nil
         draft = .from(group: group, catalog: catalog)
+        lastCommittedDisplayName = group.displayName
+        autoSaveState = .idle
+        lastFailedAutoSaveInput = nil
         // Auto-expand sources that contribute to this group
         for source in catalog.sources where source.rule?.defaultGroupId == group.id
             || source.leafs.contains(where: { $0.ownerGroupId == group.id }) {
@@ -1273,7 +1544,34 @@ struct VirtualGroupOrganizerScreen: View {
         }
     }
 
+    private func deleteOrDissolveGroup(_ group: VirtualGroupRecordPayload, silentToast: Bool) async {
+        renameDebounceTask?.cancel()
+        renameDebounceTask = nil
+        if draft.groupId == group.id {
+            pendingAutoSaveInput = nil
+            lastFailedAutoSaveInput = nil
+            await autoSaveWorkerTask?.value
+        } else {
+            await flushPendingAutoSave()
+        }
+        let dissolved = await viewModel.dissolveVirtualGroup(groupId: group.id, silentToast: silentToast)
+        if dissolved {
+            if let first = viewModel.virtualGroupCatalog.virtualGroups.first {
+                selectVirtualGroup(first)
+            } else if let firstLegacy = viewModel.virtualGroupCatalog.legacyCollections.first {
+                selectLegacyCollection(firstLegacy.id)
+            } else {
+                selection = .none
+                draft = .emptyNew()
+                lastCommittedDisplayName = ""
+                autoSaveState = .idle
+            }
+        }
+    }
+
     private func selectLegacyCollection(_ collectionId: String) {
+        renameDebounceTask?.cancel()
+        renameDebounceTask = nil
         selection = .legacyCollection(collectionId)
         legacyPreview = nil
         Task {
@@ -1287,13 +1585,106 @@ struct VirtualGroupOrganizerScreen: View {
         legacyPreview = await viewModel.previewLegacyCollectionUpgrade(collectionId: collectionId)
     }
 
-    private func saveDraft() {
-        let input = draft.buildUpsertInput(in: catalog)
-        Task {
-            if let saved = await viewModel.upsertVirtualGroup(input) {
-                selectVirtualGroup(saved)
-            }
+    private func scheduleDebouncedNameSave(_ newValue: String) {
+        guard case .virtualGroup(let activeId) = selection, draft.groupId == activeId else { return }
+        let trimmed = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed != lastCommittedDisplayName else {
+            renameDebounceTask?.cancel()
+            renameDebounceTask = nil
+            return
         }
+        renameDebounceTask?.cancel()
+        renameDebounceTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(450))
+            guard !Task.isCancelled else { return }
+            commitNameEditIfNeeded()
+        }
+    }
+
+    private func commitNameEditIfNeeded() {
+        renameDebounceTask?.cancel()
+        renameDebounceTask = nil
+        guard case .virtualGroup(let activeId) = selection, draft.groupId == activeId else { return }
+        let trimmed = draft.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            if !lastCommittedDisplayName.isEmpty {
+                draft.displayName = lastCommittedDisplayName
+            }
+            return
+        }
+        guard trimmed != lastCommittedDisplayName else { return }
+        enqueueAutoSave()
+    }
+
+    private func enqueueAutoSave(movedFromGroupName: String? = nil) {
+        guard case .virtualGroup(let activeId) = selection, draft.groupId == activeId else { return }
+        var effectiveDraft = draft
+        let trimmed = effectiveDraft.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            let fallback = lastCommittedDisplayName.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !fallback.isEmpty else { return }
+            effectiveDraft.displayName = fallback
+        } else {
+            effectiveDraft.displayName = trimmed
+        }
+        let input = effectiveDraft.buildUpsertInput(in: catalog)
+        pendingAutoSaveInput = input
+        lastFailedAutoSaveInput = nil
+        if let movedFromGroupName {
+            pendingMovedFromGroupName = movedFromGroupName
+        }
+        autoSaveState = .saving
+        startAutoSaveWorkerIfNeeded()
+    }
+
+    private func startAutoSaveWorkerIfNeeded() {
+        guard autoSaveWorkerTask == nil else { return }
+        autoSaveWorkerTask = Task { @MainActor in
+            while let input = pendingAutoSaveInput {
+                pendingAutoSaveInput = nil
+                let movedNotice = pendingMovedFromGroupName
+                pendingMovedFromGroupName = nil
+                autoSaveState = .saving
+                let saved = await viewModel.upsertVirtualGroup(input, silentToast: true)
+                if let saved {
+                    if draft.groupId == saved.id {
+                        lastCommittedDisplayName = saved.displayName
+                    }
+                    if pendingAutoSaveInput == nil,
+                       case .virtualGroup(let activeId) = selection,
+                       activeId == saved.id,
+                       let refreshed = viewModel.virtualGroupCatalog.virtualGroups.first(where: { $0.id == saved.id }) {
+                        let typedName = draft.displayName
+                        draft = .from(group: refreshed, catalog: viewModel.virtualGroupCatalog)
+                        if isNameFieldFocused {
+                            draft.displayName = typedName
+                        }
+                    }
+                    autoSaveState = .saved(movedFromGroupName: movedNotice)
+                } else {
+                    lastFailedAutoSaveInput = input
+                    autoSaveState = .failed
+                    pendingAutoSaveInput = nil
+                    break
+                }
+            }
+            autoSaveWorkerTask = nil
+        }
+    }
+
+    private func flushPendingAutoSave() async {
+        commitNameEditIfNeeded()
+        if let task = autoSaveWorkerTask {
+            await task.value
+        }
+    }
+
+    private func retryLastFailedAutoSave() {
+        guard let input = lastFailedAutoSaveInput else { return }
+        lastFailedAutoSaveInput = nil
+        pendingAutoSaveInput = input
+        autoSaveState = .saving
+        startAutoSaveWorkerIfNeeded()
     }
 
     private func t(_ key: String, _ arguments: CVarArg...) -> String {

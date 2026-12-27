@@ -931,3 +931,14 @@
 "toast.virtual_group.upgrade_preview_failed" = "加载无损升级预览失败：%@";
 "toast.virtual_group.upgraded" = "已将「%@」无损升级为虚拟组合";
 "toast.virtual_group.upgrade_failed" = "无损升级旧版副本失败：%@";
+"virtual_group.organizer.default_name" = "未命名组合";
+"virtual_group.organizer.empty_state_title" = "还没有自定义组合";
+"virtual_group.organizer.empty_state_subtitle" = "点击左侧「新建组合」即可像新建文件夹一样创建组合，随时改名并跨来源勾选 Skill。";
+"virtual_group.organizer.autosave_saving" = "正在保存…";
+"virtual_group.organizer.autosave_saved" = "已自动保存";
+"virtual_group.organizer.autosave_moved_from" = "已从「%@」移入 · 已自动保存";
+"virtual_group.organizer.autosave_failed" = "保存失败";
+"virtual_group.organizer.retry_save" = "重试";
+"virtual_group.organizer.delete_empty" = "删除组合";
+"virtual_group.organizer.rename" = "重命名";
+"virtual_group.organizer.in_other_group_hint" = "当前属于「%@」，点击即可直接移入本组合。";

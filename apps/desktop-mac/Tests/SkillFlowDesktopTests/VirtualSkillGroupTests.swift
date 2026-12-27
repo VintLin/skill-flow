@@ -294,6 +294,28 @@ final class VirtualSkillGroupTests: XCTestCase {
         XCTAssertTrue(leafRefs.contains { $0.sourceId == "src-exp" && $0.relativePath == "skills/temporarily-missing" })
     }
 
+    func testOrganizerDraftGeneratesIncrementalUntitledGroupNames() {
+        XCTAssertEqual(
+            VirtualGroupOrganizerDraft.nextUntitledGroupName(existingNames: [], baseName: "未命名组合"),
+            "未命名组合"
+        )
+        XCTAssertEqual(
+            VirtualGroupOrganizerDraft.nextUntitledGroupName(existingNames: ["未命名组合"], baseName: "未命名组合"),
+            "未命名组合 2"
+        )
+        XCTAssertEqual(
+            VirtualGroupOrganizerDraft.nextUntitledGroupName(
+                existingNames: ["Untitled Group", "untitled group 2", "Other"],
+                baseName: "Untitled Group"
+            ),
+            "Untitled Group 3"
+        )
+        var emptyDraft = VirtualGroupOrganizerDraft(groupId: "vg_new", displayName: "未命名组合")
+        XCTAssertTrue(emptyDraft.canSave(in: VirtualGroupCatalogPayload(virtualGroups: [], sources: [], legacyCollections: [])))
+        emptyDraft.displayName = "   "
+        XCTAssertFalse(emptyDraft.canSave(in: VirtualGroupCatalogPayload(virtualGroups: [], sources: [], legacyCollections: [])))
+    }
+
     func testPartialTargetClickOnlyMutatesClickedTargetAndPreservesOtherPartialTargets() async {
         let query = DualPartialTargetQueryStub()
         let command = VirtualGroupCommandStub()
@@ -539,6 +561,17 @@ final class VirtualSkillGroupTests: XCTestCase {
             "toast.virtual_group.upgrade_preview_failed",
             "toast.virtual_group.upgraded",
             "toast.virtual_group.upgrade_failed",
+            "virtual_group.organizer.default_name",
+            "virtual_group.organizer.empty_state_title",
+            "virtual_group.organizer.empty_state_subtitle",
+            "virtual_group.organizer.autosave_saving",
+            "virtual_group.organizer.autosave_saved",
+            "virtual_group.organizer.autosave_moved_from",
+            "virtual_group.organizer.autosave_failed",
+            "virtual_group.organizer.retry_save",
+            "virtual_group.organizer.delete_empty",
+            "virtual_group.organizer.rename",
+            "virtual_group.organizer.in_other_group_hint",
         ]
 
         let locales = [

@@ -96,7 +96,25 @@ describe.sequential("virtual groups", () => {
     expect(updated.summary.virtualGroupMeta?.missingLeafRefs).toEqual([{ sourceId: "pkg", relativePath: "skills/four" }]);
     expect(updated.leafs.some(leaf => leaf.relativePath === "skills/four")).toBe(false);
     expect((await app.upsertVirtualGroup({ displayName: "nested", wholeSourceIds: [a.id] })).ok).toBe(false);
-    expect((await app.upsertVirtualGroup({ displayName: "empty" })).ok).toBe(false);
+    // Folder-like empty virtual group creation succeeds, stays in catalog, and stays hidden on Home until populated
+    const { group: emptyFolder } = unwrap(await app.upsertVirtualGroup({ displayName: "Untitled Group" }));
+    expect(unwrap(await app.listVirtualGroupCatalog()).virtualGroups.some(item => item.id === emptyFolder.id)).toBe(true);
+    expect(unwrap(await app.listWorkflows()).summaries.some(summary => summary.source.id === emptyFolder.id)).toBe(false);
+    // Moving the sole skill out of another group into emptyFolder preserves that other group with 0 members in catalog
+    const { group: solo } = unwrap(await app.upsertVirtualGroup({
+      displayName: "Solo",
+      leafRefs: [{ sourceId: "pkg", relativePath: "skills/two" }],
+    }));
+    unwrap(await app.upsertVirtualGroup({
+      groupId: emptyFolder.id,
+      displayName: "Untitled Group",
+      leafRefs: [{ sourceId: "pkg", relativePath: "skills/two" }],
+    }));
+    expect(unwrap(await app.listVirtualGroupCatalog()).virtualGroups.some(item => item.id === solo.id)).toBe(true);
+    expect(unwrap(await app.listWorkflows()).summaries.some(summary => summary.source.id === solo.id)).toBe(false);
+    expect(unwrap(await app.listWorkflows()).summaries.some(summary => summary.source.id === emptyFolder.id)).toBe(true);
+    unwrap(await app.dissolveVirtualGroup(emptyFolder.id));
+    unwrap(await app.dissolveVirtualGroup(solo.id));
     expect((await app.uninstallSource("pkg")).warnings.map(w => w.code)).toContain("VIRTUAL_GROUP_EMPTY");
     expect((await read()).manifest.groupOwnershipBySourceId?.pkg).toBeUndefined();
   });

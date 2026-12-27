@@ -933,3 +933,14 @@
 "toast.virtual_group.upgrade_preview_failed" = "Failed to preview legacy upgrade: %@";
 "toast.virtual_group.upgraded" = "Upgraded \"%@\" to a virtual group";
 "toast.virtual_group.upgrade_failed" = "Failed to upgrade legacy collection: %@";
+"virtual_group.organizer.default_name" = "Untitled Group";
+"virtual_group.organizer.empty_state_title" = "No Virtual Groups Yet";
+"virtual_group.organizer.empty_state_subtitle" = "Click “New Group” on the left to create a group like a folder, rename it anytime, and pick Skills across sources.";
+"virtual_group.organizer.autosave_saving" = "Saving…";
+"virtual_group.organizer.autosave_saved" = "Auto-saved";
+"virtual_group.organizer.autosave_moved_from" = "Moved from “%@” · Auto-saved";
+"virtual_group.organizer.autosave_failed" = "Save failed";
+"virtual_group.organizer.retry_save" = "Retry";
+"virtual_group.organizer.delete_empty" = "Delete Group";
+"virtual_group.organizer.rename" = "Rename";
+"virtual_group.organizer.in_other_group_hint" = "Currently in “%@”. Click to move into this group.";

@@ -2575,7 +2575,7 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
         }
     }
 
-    func upsertVirtualGroup(_ input: VirtualGroupUpsertInput) async -> VirtualGroupRecordPayload? {
+    func upsertVirtualGroup(_ input: VirtualGroupUpsertInput, silentToast: Bool = false) async -> VirtualGroupRecordPayload? {
         guard !isSavingVirtualGroup else { return nil }
         isSavingVirtualGroup = true
         defer { isSavingVirtualGroup = false }
@@ -2599,13 +2599,15 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
             _ = await loadVirtualGroupCatalog()
             externalStateWatcher?.recordCurrentFingerprint()
             notifyLocalAuthorityChangedIfSyncEnabled()
-            showToast(
-                style: .success,
-                text: localizedText(
-                    input.groupId == nil ? "toast.virtual_group.created" : "toast.virtual_group.saved",
-                    group?.displayName ?? input.displayName ?? ""
+            if !silentToast {
+                showToast(
+                    style: .success,
+                    text: localizedText(
+                        input.groupId == nil ? "toast.virtual_group.created" : "toast.virtual_group.saved",
+                        group?.displayName ?? input.displayName ?? ""
+                    )
                 )
-            )
+            }
             return group
         } catch {
             showOperationFailureToast(
@@ -2656,7 +2658,7 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
         }
     }
 
-    func dissolveVirtualGroup(groupId: String) async -> Bool {
+    func dissolveVirtualGroup(groupId: String, silentToast: Bool = false) async -> Bool {
         guard !isSavingVirtualGroup else { return false }
         isSavingVirtualGroup = true
         defer { isSavingVirtualGroup = false }
@@ -2677,7 +2679,9 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
             _ = await loadVirtualGroupCatalog()
             externalStateWatcher?.recordCurrentFingerprint()
             notifyLocalAuthorityChangedIfSyncEnabled()
-            showToast(style: .success, text: localizedText("toast.virtual_group.dissolved"))
+            if !silentToast {
+                showToast(style: .success, text: localizedText("toast.virtual_group.dissolved"))
+            }
             return true
         } catch {
             showOperationFailureToast(

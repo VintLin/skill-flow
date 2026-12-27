@@ -102,5 +102,11 @@ export function projectWorkspaceGroups(manifest: ManifestFile, lock: LockFile, c
       sources: [], movedOutGroups: [], missingLeafRefs: [],
     });
   }
-  return [...manifest.sources.flatMap(source => originals.get(source.id) ?? []), ...groups.values()];
+  const visibleGroups = [...groups.values()].filter(group =>
+    group.id === includeHiddenId
+    || group.leafs.length > 0
+    || group.missingLeafRefs.length > 0
+    || group.sources.some(source => source.availability === "missing"),
+  );
+  return [...manifest.sources.flatMap(source => originals.get(source.id) ?? []), ...visibleGroups];
 }
