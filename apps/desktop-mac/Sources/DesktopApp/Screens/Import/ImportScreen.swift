@@ -70,13 +70,7 @@ struct ImportScreen: View {
                                 localFolderUtilityStrip
                                 localFolderSubModeContent(importPhases: importPhases)
                             } else if isLocalScanMode {
-                                agentScanUtilityStrip(
-                                    cards: displayedCards,
-                                    isScanning: {
-                                        if case .loading = searchPhase { return true }
-                                        return false
-                                    }()
-                                )
+                                agentScanUtilityStrip(cards: displayedCards)
                                 contentBody(
                                     cards: displayedCards,
                                     importPhases: importPhases,
@@ -151,13 +145,14 @@ struct ImportScreen: View {
         }
     }
 
-    private func agentScanUtilityStrip(cards: [ImportViewModel.Card], isScanning: Bool) -> some View {
+    @ViewBuilder
+    private func agentScanUtilityStrip(cards: [ImportViewModel.Card]) -> some View {
         let actionableCards = container.batchManageableLocalScanCards(from: cards)
-        return HStack {
-            Spacer(minLength: 0)
-            HStack(spacing: 8) {
+        if actionableCards.count > 1 {
+            HStack {
                 Spacer(minLength: 0)
-                if actionableCards.count > 1 {
+                HStack(spacing: 8) {
+                    Spacer(minLength: 0)
                     Button {
                         Task {
                             await container.manageAllLocalScanCards(cards)
@@ -176,34 +171,9 @@ struct ImportScreen: View {
                     .fixedSize(horizontal: true, vertical: false)
                     .help(t("import.local.discovery.manage_help"))
                 }
-
-                Button {
-                    Task { await container.rescanLocalDiscovery() }
-                } label: {
-                    Group {
-                        if isScanning {
-                            ProgressView()
-                                .controlSize(.mini)
-                        } else {
-                            Image(systemName: "arrow.clockwise")
-                                .font(.system(size: 11.5, weight: .semibold))
-                                .foregroundStyle(AppTheme.textMuted(for: theme))
-                        }
-                    }
-                    .frame(width: 30, height: 30)
-                    .background(AppTheme.surface(for: theme))
-                    .clipShape(RoundedRectangle(cornerRadius: 8))
-                    .overlay {
-                        RoundedRectangle(cornerRadius: 8)
-                            .stroke(AppTheme.cardBorder(for: theme), lineWidth: 0.5)
-                    }
-                }
-                .buttonStyle(.plain)
-                .disabled(isScanning)
-                .help(t("import.local.rescan_help"))
+                .frame(maxWidth: gridFrameWidth, alignment: .trailing)
+                Spacer(minLength: 0)
             }
-            .frame(maxWidth: gridFrameWidth, alignment: .trailing)
-            Spacer(minLength: 0)
         }
     }
 
@@ -572,9 +542,7 @@ struct ImportScreen: View {
                 subtitle: t("import.empty.local_scan.subtitle"),
                 chromed: Self.usesChromedEmptyState(searchPhase: searchPhase, cardCount: 0),
                 actionTitle: t("import.mode.local_import"),
-                onAction: { container.selectLocalImportMode() },
-                secondaryActionTitle: t("import.local.rescan_help"),
-                onSecondaryAction: { Task { await container.rescanLocalDiscovery() } }
+                onAction: { container.selectLocalImportMode() }
             )
         } else {
             emptyState(

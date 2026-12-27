@@ -210,6 +210,14 @@ final class ImportScreenContainer {
         await mainViewModel.rescanLocalDiscovery()
     }
 
+    func refreshSelectedLocalFolder() async {
+        guard let path = screenState.selectedFolderPath?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !path.isEmpty else {
+            return
+        }
+        await mainViewModel.previewLocalFolder(path: path, localMode: screenState.folderLocalMode)
+    }
+
     func matchingExternalCandidates(for card: ImportViewModel.Card) -> [SourceManagement.ExternalSkillCandidate] {
         let candidatePaths = localPaths(forCardId: card.id, fallbackLocator: card.locator)
         return mainViewModel.externalSkillCandidates.filter { candidate in

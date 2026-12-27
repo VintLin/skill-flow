@@ -378,6 +378,8 @@ struct MainView: View {
     let detailContainer: DetailScreenContainer
 
     @State private var updateButtonRotation: Double = 0
+    @State private var isImportHeaderRefreshing = false
+    @State private var importRefreshRotation: Double = 0
     @State private var projectToForget: String?
     @State private var searchFocusResetToken = 0
     @State private var isHomeSidebarVisible = true
@@ -762,6 +764,7 @@ struct MainView: View {
                     }
                     Spacer(minLength: 0)
                     importHeaderActions(forWindowWidth: layout.width)
+                    importRefreshButton
                     settingsButton
                 }
                 .padding(.leading, Self.nonHomeHeaderLeadingPadding)
@@ -1252,6 +1255,65 @@ struct MainView: View {
                 .stroke(AppTheme.cardBorder(for: theme), lineWidth: 0.5)
         }
         .accessibilityLabel(toolbarIconLabel(.update))
+    }
+
+    private var importRefreshButton: some View {
+        let isRealScanning = importContainer.importPageMode == .localScan
+            && importContainer.localSubMode == .agentScan
+            && isImportHeaderRefreshing
+        return Button {
+            triggerImportHeaderRefresh()
+        } label: {
+            Group {
+                if isRealScanning {
+                    ProgressView()
+                        .controlSize(.small)
+                        .scaleEffect(0.75)
+                } else {
+                    actionIcon(.update, size: 14)
+                        .foregroundStyle(AppTheme.textPrimary(for: theme))
+                        .rotationEffect(.degrees(importRefreshRotation))
+                }
+            }
+            .frame(width: Self.toolbarButtonSize, height: Self.toolbarButtonSize)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .desktopMotionButton(kind: .icon, theme: theme, accent: accent, isEnabled: !isRealScanning)
+        .frame(width: Self.toolbarButtonSize, height: Self.toolbarButtonSize)
+        .contentShape(Rectangle())
+        .background(AppTheme.headerControlFill(for: theme))
+        .shadow(color: AppTheme.controlShadow(for: theme), radius: 4, x: 0, y: 2)
+        .clipShape(RoundedRectangle(cornerRadius: 8))
+        .overlay {
+            RoundedRectangle(cornerRadius: 8)
+                .stroke(AppTheme.cardBorder(for: theme), lineWidth: 0.5)
+        }
+        .disabled(isRealScanning)
+        .help(t("import.local.rescan_help"))
+        .accessibilityLabel(t("import.local.rescan_help"))
+    }
+
+    private func triggerImportHeaderRefresh() {
+        withAnimation(.easeInOut(duration: 0.48)) {
+            importRefreshRotation += 360
+        }
+        guard !isImportHeaderRefreshing else { return }
+        if importContainer.importPageMode == .localScan && importContainer.localSubMode == .agentScan {
+            Task {
+                isImportHeaderRefreshing = true
+                defer { isImportHeaderRefreshing = false }
+                await importContainer.rescanLocalDiscovery()
+            }
+        } else if importContainer.importPageMode == .localScan
+                    && importContainer.localSubMode == .importFolder,
+                  importContainer.screenState.selectedFolderPath != nil {
+            Task {
+                isImportHeaderRefreshing = true
+                defer { isImportHeaderRefreshing = false }
+                await importContainer.refreshSelectedLocalFolder()
+            }
+        }
     }
 
     private var settingsButton: some View {
@@ -2679,7 +2741,7 @@ extension MainView {
     nonisolated static let nonHomeHeaderTrailingPadding: CGFloat = homeMainHeaderSidePadding
     nonisolated static let importHeaderMinimumSearchFieldWidth: CGFloat = 196
     nonisolated static let importHeaderHorizontalPadding: CGFloat = nonHomeHeaderLeadingPadding + nonHomeHeaderTrailingPadding
-    nonisolated static let importHeaderRegularItemSpacing: CGFloat = 12
+    nonisolated static let importHeaderRegularItemSpacing: CGFloat = 8
     nonisolated static let importHeaderCompactItemSpacing: CGFloat = 6
     nonisolated static let importHeaderCompactLeadingWidth: CGFloat = 84
     private static let importHeaderModeButtonHorizontalPadding: CGFloat = 22
@@ -2779,7 +2841,7 @@ extension MainView {
         let spacingCount: CGFloat = includesSearchAction ? 8 : 7
         return importHeaderLeadingWidth(forWindowWidth: width)
             + searchActionWidth
-            + toolbarButtonSize
+            + (toolbarButtonSize * 2)
             + importHeaderModeAndActionButtonWidth(for: locale)
             + importHeaderHorizontalPadding
             + (spacing * spacingCount)
