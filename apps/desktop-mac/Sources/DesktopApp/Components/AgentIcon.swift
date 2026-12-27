@@ -59,6 +59,7 @@ enum AgentIconLibrary {
     private static let templateCache = NSCache<NSString, NSImage>()
     private static let cachedResourceDirectories = resourceDirectories()
     private static var renderAssetCache: [RenderAssetCacheKey: AgentIconRenderAsset] = [:]
+    private static var templateRenderAssetByTargetId: [String: AgentIconRenderAsset] = [:]
     private static var missingBaseImageFileNames = Set<String>()
     private static var missingTemplateFileNames = Set<String>()
     private static let templateRenderTargetIds: Set<String> = [
@@ -66,6 +67,15 @@ enum AgentIconLibrary {
         "pi", "openclaw", "deepseek-harness", "antigravity", "goose", "junie",
         "kilo-code", "mistral-vibe", "openhands", "qoder", "qwen-code", "zencoder",
     ]
+    private static let templateFileNameByTargetId: [String: String] = {
+        var result: [String: String] = [:]
+        for targetId in templateRenderTargetIds {
+            guard let svgFileName = iconFileNames[targetId] else { continue }
+            let base = svgFileName.hasSuffix(".svg") ? String(svgFileName.dropLast(4)) : svgFileName
+            result[targetId] = "\(base)-template.png"
+        }
+        return result
+    }()
 
     static func fileName(for targetId: String) -> String? {
         iconFileNames[targetId]
@@ -99,8 +109,13 @@ enum AgentIconLibrary {
         foreground: NSColor,
         cropToVisibleBounds: Bool = false
     ) -> AgentIconRenderAsset? {
+        if let cachedTemplate = templateRenderAssetByTargetId[targetId] {
+            return cachedTemplate
+        }
         if let image = templateImage(for: targetId) {
-            return AgentIconRenderAsset(image: image, usesTemplateRendering: true)
+            let asset = AgentIconRenderAsset(image: image, usesTemplateRendering: true)
+            templateRenderAssetByTargetId[targetId] = asset
+            return asset
         }
 
         guard iconFileNames[targetId] != nil else {
@@ -130,14 +145,9 @@ enum AgentIconLibrary {
     }
 
     private static func templateImage(for targetId: String) -> NSImage? {
-        guard
-            templateRenderTargetIds.contains(targetId),
-            let svgFileName = fileName(for: targetId)
-        else {
+        guard let fileName = templateFileNameByTargetId[targetId] else {
             return nil
         }
-
-        let fileName = "\(URL(fileURLWithPath: svgFileName).deletingPathExtension().lastPathComponent)-template.png"
         let cacheKey = fileName as NSString
         if let cached = templateCache.object(forKey: cacheKey) {
             return cached
@@ -344,7 +354,9 @@ enum AgentIconLibrary {
     }
 
     private static func quantizedRGBA(_ color: NSColor) -> UInt32 {
-        let rgb = color.usingColorSpace(.deviceRGB) ?? color
+        let rgb: NSColor = color.colorSpace.colorSpaceModel == .rgb
+            ? color
+            : (color.usingColorSpace(.deviceRGB) ?? color)
         let r = UInt32(UInt8(clamping: Int(round(rgb.redComponent * 255))))
         let g = UInt32(UInt8(clamping: Int(round(rgb.greenComponent * 255))))
         let b = UInt32(UInt8(clamping: Int(round(rgb.blueComponent * 255))))

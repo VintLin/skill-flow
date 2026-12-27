@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import SwiftUI
 import XCTest
 
 @testable import SkillFlowDesktop
@@ -273,6 +274,104 @@ final class PerformanceOptimizationTests: XCTestCase {
         XCTAssertNotNil(firstAsset)
         XCTAssertEqual(firstAsset?.image, secondAsset?.image)
         XCTAssertNil(AgentIconLibrary.renderAsset(for: "nonexistent-custom-agent-id", foreground: foreground, cropToVisibleBounds: true))
+    }
+
+    func testSharedGroupCardCreatesZeroNestedScrollViewsInGrid() {
+        _ = NSApplication.shared
+        let cards = (0..<6).map { index in
+            makeCard(id: "card-\(index)", title: "Group \(index)")
+        }
+        let grid = ScrollView(.vertical, showsIndicators: false) {
+            LazyVGrid(columns: [GridItem(.fixed(304), spacing: 14), GridItem(.fixed(304), spacing: 14)], spacing: 12) {
+                ForEach(cards) { card in
+                    self.makeSharedGroupCard(card: card, isUpdating: false).equatable()
+                }
+            }
+            .padding(16)
+        }
+        .environment(\.locale, Locale(identifier: "en"))
+        .frame(width: 700, height: 600)
+
+        let hostingView = NSHostingView(rootView: grid)
+        hostingView.frame = NSRect(x: 0, y: 0, width: 700, height: 600)
+        hostingView.layoutSubtreeIfNeeded()
+
+        var scrollViewCount = 0
+        var stack: [NSView] = [hostingView]
+        while let view = stack.popLast() {
+            if view is NSScrollView {
+                scrollViewCount += 1
+            }
+            stack.append(contentsOf: view.subviews)
+        }
+        XCTAssertLessThanOrEqual(
+            scrollViewCount,
+            1,
+            "SharedGroupCard rows must not mount nested NSScrollViews inside the Home/Import grid."
+        )
+    }
+
+    func testDetailInfoIconLibraryCachesImagesAndWordCountMatchesLegacyResult() throws {
+        let firstVersion = try XCTUnwrap(DetailInfoIconLibrary.image(for: .version))
+        let secondVersion = try XCTUnwrap(DetailInfoIconLibrary.image(for: .version))
+        XCTAssertTrue(firstVersion === secondVersion)
+
+        let firstWord = try XCTUnwrap(DetailInfoIconLibrary.image(for: .wordCount))
+        let secondWord = try XCTUnwrap(DetailInfoIconLibrary.image(for: .wordCount))
+        XCTAssertTrue(firstWord === secondWord)
+
+        let markdown = "# Title\nUse `swift test` for **fast** > verification.\n"
+        XCTAssertEqual(DetailInfoLayout.wordCount(from: markdown), 7)
+        XCTAssertEqual(DetailInfoLayout.wordCount(from: markdown), 7)
+        XCTAssertNil(DetailInfoLayout.wordCount(from: "   ### ``` *** >>>  "))
+    }
+
+    func testMainViewModelGroupCardsCacheInvalidatesOnPinAndConfigurationChanges() async throws {
+        let query = PerfMockQueryFacade(
+            sourceIds: ["alpha", "beta"],
+            recorder: BoundedEnrichmentRecorder(),
+            enrichmentDelayNanoseconds: 0
+        )
+        let state = DesktopAppState()
+        let model = MainViewModel(
+            bridgeClient: BridgeClient(),
+            queryFacade: query,
+            commandFacade: PausableApplyCommandFacade(),
+            recommendationsProvider: { [] }
+        )
+        model.bindRouteState(state)
+        await model.bootstrap()
+
+        let firstCards = model.groupCards
+        let firstRevision = model.groupCardsCacheRevision
+        let secondCards = model.groupCards
+        XCTAssertEqual(firstCards, secondCards)
+        XCTAssertEqual(model.groupCardsCacheRevision, firstRevision, "Repeated reads without mutations must hit cache.")
+
+        await model.setTargetEnabled("claude-code", enabled: true, sourceId: "alpha", expectedCurrentEnabled: false)
+        let afterToggle = model.groupCards
+        XCTAssertGreaterThan(model.groupCardsCacheRevision, firstRevision)
+        XCTAssertTrue(
+            afterToggle.first(where: { $0.id == "alpha" })?.targets.first(where: { $0.id == "claude-code" })?.isEnabled == true
+        )
+    }
+
+    func testWorkspaceMemoryStoreCacheSeesExternalDiskUpdates() throws {
+        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("sf-perf-cache-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        let suiteName = "perf.cache.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let storeA = DesktopWorkspaceMemoryStore(stateRootURL: tmpDir, suiteUserDefaults: defaults, legacyDomainNames: [])
+        storeA.ensureMigratedFromLegacyDomains()
+        XCTAssertNil(storeA.privateNote(for: "source:alpha"))
+
+        let storeB = DesktopWorkspaceMemoryStore(stateRootURL: tmpDir, suiteUserDefaults: defaults, legacyDomainNames: [])
+        XCTAssertTrue(storeB.savePrivateNote("Cached note", for: "source:alpha"))
+        XCTAssertEqual(storeA.privateNote(for: "source:alpha")?.text, "Cached note")
     }
 
     private func makeCard(

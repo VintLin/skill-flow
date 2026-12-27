@@ -66,15 +66,25 @@ enum AgentDisplayCatalog {
         customAgents: [CustomAgentDefinition] = []
     ) -> [AgentDisplayPreference] {
         let orderedIds = orderedTargetIds(customAgents: customAgents)
-        let knownTargetIds = Set(orderedIds)
-        let validPreferences = rawPreferences.filter { knownTargetIds.contains($0.targetId) }
-        let rawByTargetId = Dictionary(validPreferences.map { ($0.targetId, $0) }, uniquingKeysWith: { _, latest in latest })
+        var defaultIndexById: [String: Int] = [:]
+        defaultIndexById.reserveCapacity(orderedIds.count)
+        for (idx, id) in orderedIds.enumerated() {
+            if defaultIndexById[id] == nil {
+                defaultIndexById[id] = idx
+            }
+        }
+        let fallbackIndex = orderedIds.count
+        var rawByTargetId: [String: AgentDisplayPreference] = [:]
+        rawByTargetId.reserveCapacity(rawPreferences.count)
+        for pref in rawPreferences where defaultIndexById[pref.targetId] != nil {
+            rawByTargetId[pref.targetId] = pref
+        }
         let baseOrder = rawByTargetId.values
             .sorted {
                 if $0.sortOrder != $1.sortOrder {
                     return $0.sortOrder < $1.sortOrder
                 }
-                return defaultIndex(for: $0.targetId, customAgents: customAgents) < defaultIndex(for: $1.targetId, customAgents: customAgents)
+                return (defaultIndexById[$0.targetId] ?? fallbackIndex) < (defaultIndexById[$1.targetId] ?? fallbackIndex)
             }
             .map(\.targetId)
         let missingTargets = orderedIds.filter { rawByTargetId[$0] == nil }

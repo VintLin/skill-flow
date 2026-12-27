@@ -118,7 +118,10 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
     private let importLogic: ImportLogic
     private let settingsStore: DesktopSettingsStore
     private let workspaceMemoryStore: DesktopWorkspaceMemoryStore
-    private var privateNotesByKey: [String: PrivateNote]
+    private var privateNotesByKey: [String: PrivateNote] {
+        didSet { privateNotesRevision &+= 1 }
+    }
+    private var privateNotesRevision: UInt64 = 0
     @ObservationIgnored private lazy var detailLogic = DetailLogic()
     private let collectionLogic: CollectionLogic
     let bridgeClient: BridgeClient
@@ -154,9 +157,63 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
     private let legacyPinnedSourceIdsKey = "desktop.pinnedSourceIds"
     private let pinnedSourceIdsMigrationKey = "desktop.pinnedSourceIds.migratedToRuntimePreferences"
     private var detectedTargets: Set<String> = []
-    private var detailProjectionBySource: [ScopedSourceKey: DetailProjection] = [:]
-    private var detailEnrichmentPayloadBySourceId: [String: [String: Any]] = [:]
+    private var detailProjectionBySource: [ScopedSourceKey: DetailProjection] = [:] {
+        didSet { detailProjectionRevision &+= 1 }
+    }
+    private var detailProjectionRevision: UInt64 = 0
+    private struct DetailSnapshotCacheKey: Equatable {
+        let sourceId: String
+        let scope: ProjectScopeSelection
+        let projectPath: String?
+        let localeIdentifier: String
+        let sourceRevision: UInt64
+        let configRevision: UInt64
+        let enrichmentRevision: UInt64
+        let projectionRevision: UInt64
+        let preparedRevision: UInt64
+        let visibleTargetIds: [String]
+        let customAgents: [CustomAgentDefinition]
+    }
+    @ObservationIgnored private var detailSnapshotCacheKey: DetailSnapshotCacheKey?
+    @ObservationIgnored private var cachedDetailSnapshot: DetailViewModel.Snapshot?
+    private var detailEnrichmentPayloadBySourceId: [String: [String: Any]] = [:] {
+        didSet { detailEnrichmentRevision &+= 1 }
+    }
+    private var detailEnrichmentRevision: UInt64 = 0
     @ObservationIgnored private var parsedSourceSnapshotBySourceId: [String: SourceSnapshotData] = [:]
+    private struct VisibleTargetsCacheKey: Equatable {
+        let preferences: [AgentDisplayPreference]
+        let customAgents: [CustomAgentDefinition]
+        let detectedTargets: Set<String>
+    }
+    private struct GroupCardsCacheKey: Equatable {
+        let query: String
+        let scope: ProjectScopeSelection
+        let localeIdentifier: String
+        let sourceRevision: UInt64
+        let configRevision: UInt64
+        let enrichmentRevision: UInt64
+        let privateNotesRevision: UInt64
+        let pinnedSourceIds: [String]
+        let visibleTargetIds: [String]
+        let customAgents: [CustomAgentDefinition]
+    }
+    private struct SidebarOptionsCacheKey: Equatable {
+        let cardsRevision: UInt64
+        let visibleTargetIds: [String]
+        let customAgents: [CustomAgentDefinition]
+    }
+    @ObservationIgnored private var visibleTargetsCacheKey: VisibleTargetsCacheKey?
+    @ObservationIgnored private var cachedVisibleTargetIds: [String] = []
+    @ObservationIgnored private var groupCardsCacheKey: GroupCardsCacheKey?
+    @ObservationIgnored private var cachedGroupCards: [GroupCardModel] = []
+    @ObservationIgnored private(set) var groupCardsCacheRevision: UInt64 = 0
+    @ObservationIgnored private var cachedHomeAgentFilterKey: SidebarOptionsCacheKey?
+    @ObservationIgnored private var cachedHomeAgentFilterOptions: [HomeAgentFilterOption] = []
+    @ObservationIgnored private var cachedHomeStatusFilterRevision: UInt64?
+    @ObservationIgnored private var cachedHomeStatusFilterOptions: [HomeSidebarFilterOption] = []
+    @ObservationIgnored private var cachedHomeSourceTypeFilterRevision: UInt64?
+    @ObservationIgnored private var cachedHomeSourceTypeFilterOptions: [HomeSidebarFilterOption] = []
     @ObservationIgnored private let enrichmentPrefetchLimiter = EnrichmentPrefetchLimiter(maxConcurrent: 2)
     @ObservationIgnored private var detailEnrichmentTasksBySourceId: [String: Task<Void, Never>] = [:]
     @ObservationIgnored private var detailEnrichmentTokensBySourceId: [String: UInt64] = [:]
@@ -687,6 +744,10 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
         visibleTargetIds()
     }
 
+    var importMutationRevision: UInt64 {
+        importLogic.mutationRevision
+    }
+
     func importTargetLabel(for targetId: String) -> String {
         AgentDisplayCatalog.label(for: targetId, customAgents: routeState?.settings.customAgents ?? [])
     }
@@ -696,17 +757,45 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
     }
 
     func homeAgentFilterOptions(from cards: [GroupCardModel]) -> [HomeAgentFilterOption] {
-        let enabledGroupCountsByTargetId = Dictionary(
-            grouping: cards.flatMap { card in
-                card.targets.filter(\.isEnabled).map { target in (target.id, card.id) }
-            },
-            by: { $0.0 }
-        ).mapValues { entries in Set(entries.map(\.1)).count }
+        let visibleIds = visibleTargetIds()
+        let customAgents = routeState?.settings.customAgents ?? []
+        let isCachedSource = cards.count == cachedGroupCards.count
+            && cards.first?.id == cachedGroupCards.first?.id
+            && cards.last?.id == cachedGroupCards.last?.id
+            && groupCardsCacheKey != nil
+        if isCachedSource {
+            let key = SidebarOptionsCacheKey(
+                cardsRevision: groupCardsCacheRevision,
+                visibleTargetIds: visibleIds,
+                customAgents: customAgents
+            )
+            if cachedHomeAgentFilterKey == key {
+                return cachedHomeAgentFilterOptions
+            }
+            let computed = computeHomeAgentFilterOptions(from: cards, visibleIds: visibleIds, customAgents: customAgents)
+            cachedHomeAgentFilterKey = key
+            cachedHomeAgentFilterOptions = computed
+            return computed
+        }
+        return computeHomeAgentFilterOptions(from: cards, visibleIds: visibleIds, customAgents: customAgents)
+    }
 
-        return visibleTargetIds().map { targetId in
+    private func computeHomeAgentFilterOptions(
+        from cards: [GroupCardModel],
+        visibleIds: [String],
+        customAgents: [CustomAgentDefinition]
+    ) -> [HomeAgentFilterOption] {
+        var enabledGroupCountsByTargetId: [String: Int] = [:]
+        enabledGroupCountsByTargetId.reserveCapacity(visibleIds.count)
+        for card in cards {
+            for target in card.targets where target.isEnabled {
+                enabledGroupCountsByTargetId[target.id, default: 0] += 1
+            }
+        }
+        return visibleIds.map { targetId in
             HomeAgentFilterOption(
                 id: targetId,
-                label: AgentDisplayCatalog.label(for: targetId, customAgents: routeState?.settings.customAgents ?? []),
+                label: AgentDisplayCatalog.label(for: targetId, customAgents: customAgents),
                 enabledGroupCount: enabledGroupCountsByTargetId[targetId] ?? 0
             )
         }
@@ -717,10 +806,24 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
     }
 
     func homeStatusFilterOptions(from cards: [GroupCardModel]) -> [HomeSidebarFilterOption] {
-        return [
+        let isCachedSource = cards.count == cachedGroupCards.count
+            && cards.first?.id == cachedGroupCards.first?.id
+            && cards.last?.id == cachedGroupCards.last?.id
+            && groupCardsCacheKey != nil
+        if isCachedSource, cachedHomeStatusFilterRevision == groupCardsCacheRevision {
+            return cachedHomeStatusFilterOptions
+        }
+        var pinnedCount = 0
+        for card in cards where card.isPinned { pinnedCount += 1 }
+        let options = [
             HomeSidebarFilterOption(id: "all", count: cards.count),
-            HomeSidebarFilterOption(id: "pinned", count: cards.filter(\.isPinned).count),
+            HomeSidebarFilterOption(id: "pinned", count: pinnedCount),
         ]
+        if isCachedSource {
+            cachedHomeStatusFilterRevision = groupCardsCacheRevision
+            cachedHomeStatusFilterOptions = options
+        }
+        return options
     }
 
     var homeSourceTypeFilterOptions: [HomeSidebarFilterOption] {
@@ -728,12 +831,34 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
     }
 
     func homeSourceTypeFilterOptions(from cards: [GroupCardModel]) -> [HomeSidebarFilterOption] {
-        return [
+        let isCachedSource = cards.count == cachedGroupCards.count
+            && cards.first?.id == cachedGroupCards.first?.id
+            && cards.last?.id == cachedGroupCards.last?.id
+            && groupCardsCacheKey != nil
+        if isCachedSource, cachedHomeSourceTypeFilterRevision == groupCardsCacheRevision {
+            return cachedHomeSourceTypeFilterOptions
+        }
+        var localCount = 0
+        var remoteCount = 0
+        var collectionCount = 0
+        for card in cards {
+            switch Self.homeSourceType(for: card) {
+            case "local": localCount += 1
+            case "collection": collectionCount += 1
+            default: remoteCount += 1
+            }
+        }
+        let options = [
             HomeSidebarFilterOption(id: "all", count: cards.count),
-            HomeSidebarFilterOption(id: "local", count: cards.filter(Self.isLocalHomeSource).count),
-            HomeSidebarFilterOption(id: "remote", count: cards.filter(Self.isRemoteHomeSource).count),
-            HomeSidebarFilterOption(id: "collection", count: cards.filter(Self.isCollectionHomeSource).count),
+            HomeSidebarFilterOption(id: "local", count: localCount),
+            HomeSidebarFilterOption(id: "remote", count: remoteCount),
+            HomeSidebarFilterOption(id: "collection", count: collectionCount),
         ]
+        if isCachedSource {
+            cachedHomeSourceTypeFilterRevision = groupCardsCacheRevision
+            cachedHomeSourceTypeFilterOptions = options
+        }
+        return options
     }
 
     var effectiveSelectedHomeAgentFilterId: String? {
@@ -890,16 +1015,43 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
     }
 
     func groupCards(matching rawQuery: String) -> [GroupCardModel] {
+        let scope = currentProjectScope()
+        let customAgents = routeState?.settings.customAgents ?? []
+        let resolvedVisibleTargetIds = visibleTargetIds()
+        let currentPinned = pinnedSourceIds
+        let sourceRev = sourceManagement.mutationRevision
+        let configRev = groupConfiguration.mutationRevision
+        let enrichRev = detailEnrichmentRevision
+        let notesRev = privateNotesRevision
+
+        let cacheKey = GroupCardsCacheKey(
+            query: rawQuery,
+            scope: scope,
+            localeIdentifier: Self.presentationLocale.identifier,
+            sourceRevision: sourceRev,
+            configRevision: configRev,
+            enrichmentRevision: enrichRev,
+            privateNotesRevision: notesRev,
+            pinnedSourceIds: currentPinned,
+            visibleTargetIds: resolvedVisibleTargetIds,
+            customAgents: customAgents
+        )
+        if groupCardsCacheKey == cacheKey {
+            return cachedGroupCards
+        }
+
         let normalizedQuery = rawQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         let queryKey = normalizedQuery.isEmpty
             ? ""
             : normalizedQuery.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
         let rows = sourceRows(matching: rawQuery)
-        guard !rows.isEmpty else { return [] }
+        guard !rows.isEmpty else {
+            groupCardsCacheKey = cacheKey
+            cachedGroupCards = []
+            groupCardsCacheRevision &+= 1
+            return []
+        }
 
-        let scope = currentProjectScope()
-        let customAgents = routeState?.settings.customAgents ?? []
-        let resolvedVisibleTargetIds = visibleTargetIds()
         let visibleTargetTemplates: [(id: String, label: String, shortLabel: String)] = resolvedVisibleTargetIds.map { targetId in
             (
                 id: targetId,
@@ -907,7 +1059,7 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
                 shortLabel: AgentDisplayCatalog.shortLabel(for: targetId, customAgents: customAgents)
             )
         }
-        let pinnedSet = Set(pinnedSourceIds)
+        let pinnedSet = Set(currentPinned)
         let recentlyUpdatedSet = sourceManagement.recentlyUpdatedSourceIds(scope: scope)
         let needsSourceTitles = rows.contains {
             let normalized = $0.kind.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -917,7 +1069,7 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
             ? Dictionary(uniqueKeysWithValues: sourceManagement.summaries().map { ($0.sourceId, $0.sourceDisplayName) })
             : [:]
 
-        return rows.compactMap { row -> GroupCardModel? in
+        let builtCards = rows.compactMap { row -> GroupCardModel? in
             guard let summary = sourceManagement.summary(for: row.id),
                   let configState = groupConfiguration.state(for: row.id, scope: scope) else {
                 return nil
@@ -1030,6 +1182,10 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
                 isExternalOwnership: isExternal
             )
         }
+        groupCardsCacheKey = cacheKey
+        cachedGroupCards = builtCards
+        groupCardsCacheRevision &+= 1
+        return builtCards
     }
 
     func sourceCanonicalRepo(for sourceId: String) -> String? {
@@ -2808,8 +2964,34 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
     }
 
     func detailSnapshot(for sourceId: String) -> DetailViewModel.Snapshot? {
-        guard let detail = detailViewData(for: sourceId) else { return nil }
-        return DetailViewModel.Snapshot(detail: detail)
+        let scope = currentProjectScope()
+        let visibleIds = visibleTargetIds()
+        let customAgents = routeState?.settings.customAgents ?? []
+        let cacheKey = DetailSnapshotCacheKey(
+            sourceId: sourceId,
+            scope: scope,
+            projectPath: currentProjectPath(),
+            localeIdentifier: Self.presentationLocale.identifier,
+            sourceRevision: sourceManagement.mutationRevision,
+            configRevision: groupConfiguration.mutationRevision,
+            enrichmentRevision: detailEnrichmentRevision,
+            projectionRevision: detailProjectionRevision,
+            preparedRevision: detailLogic.preparedContentRevision,
+            visibleTargetIds: visibleIds,
+            customAgents: customAgents
+        )
+        if detailSnapshotCacheKey == cacheKey {
+            return cachedDetailSnapshot
+        }
+        guard let detail = detailViewData(for: sourceId) else {
+            detailSnapshotCacheKey = cacheKey
+            cachedDetailSnapshot = nil
+            return nil
+        }
+        let snapshot = DetailViewModel.Snapshot(detail: detail)
+        detailSnapshotCacheKey = cacheKey
+        cachedDetailSnapshot = snapshot
+        return snapshot
     }
 
     func groupDocument(for sourceId: String, documentId: String) async -> DocumentTab? {
@@ -3079,12 +3261,29 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
     }
 
     func visibleTargetIds() -> [String] {
-        let preferences = AgentDisplayCatalog.normalize(routeState?.settings.agentDisplayPreferences ?? [], customAgents: routeState?.settings.customAgents ?? [])
-        let visibleTargetIds = preferences.filter(\.isVisible).map(\.targetId)
-        let customTargetIds = Set((routeState?.settings.customAgents ?? []).map(\.id))
-
-        if detectedTargets.isEmpty { return visibleTargetIds }
-        return visibleTargetIds.filter { detectedTargets.contains($0) || customTargetIds.contains($0) }
+        let rawPrefs = routeState?.settings.agentDisplayPreferences ?? []
+        let customAgents = routeState?.settings.customAgents ?? []
+        let detected = detectedTargets
+        let cacheKey = VisibleTargetsCacheKey(
+            preferences: rawPrefs,
+            customAgents: customAgents,
+            detectedTargets: detected
+        )
+        if visibleTargetsCacheKey == cacheKey {
+            return cachedVisibleTargetIds
+        }
+        let preferences = AgentDisplayCatalog.normalize(rawPrefs, customAgents: customAgents)
+        let visibleIds = preferences.filter(\.isVisible).map(\.targetId)
+        let result: [String]
+        if detected.isEmpty {
+            result = visibleIds
+        } else {
+            let customTargetIds = Set(customAgents.map(\.id))
+            result = visibleIds.filter { detected.contains($0) || customTargetIds.contains($0) }
+        }
+        visibleTargetsCacheKey = cacheKey
+        cachedVisibleTargetIds = result
+        return result
     }
 
     private func visibleEnabledTargets(for sourceId: String, within targetIds: [String]) -> [String] {
@@ -3454,12 +3653,15 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
                 }
                 if let payload = response.data?.value as? [String: Any] {
                     let normalizedPayload = self.metadataOnlyEnrichmentPayload(payload)
-                    let mergedPayload = DetailPayloadOverlay.merge(
-                        self.detailEnrichmentPayloadBySourceId[sourceId] ?? [:],
-                        with: normalizedPayload
-                    )
-                    self.detailEnrichmentPayloadBySourceId[sourceId] = mergedPayload
-                    self.updateParsedSourceSnapshotCache(for: sourceId, payload: mergedPayload)
+                    let existingPayload = self.detailEnrichmentPayloadBySourceId[sourceId] ?? [:]
+                    if !normalizedPayload.isEmpty || !existingPayload.isEmpty {
+                        let mergedPayload = DetailPayloadOverlay.merge(
+                            existingPayload,
+                            with: normalizedPayload
+                        )
+                        self.detailEnrichmentPayloadBySourceId[sourceId] = mergedPayload
+                        self.updateParsedSourceSnapshotCache(for: sourceId, payload: mergedPayload)
+                    }
                 }
                 self.refreshedDetailEnrichmentSourceIds.insert(sourceId)
                 if !response.warnings.isEmpty || !self.stateManager.latestWarnings.isEmpty {

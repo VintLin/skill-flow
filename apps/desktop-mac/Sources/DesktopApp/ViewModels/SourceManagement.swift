@@ -193,12 +193,19 @@ final class SourceManagement {
     private let mutationCoordinator: DesktopMutationCoordinator
     private weak var delegate: SourceManagementDelegate?
 
-    private var allSummaries: [WorkflowSummary] = []
+    private(set) var mutationRevision: UInt64 = 0
+    private var allSummaries: [WorkflowSummary] = [] {
+        didSet { mutationRevision &+= 1 }
+    }
     @ObservationIgnored private var summariesById: [String: WorkflowSummary] = [:]
     private var detectedTargets: Set<String> = []
     private(set) var externalCandidates: [ExternalSkillCandidate] = []
-    private var recentlyUpdatedSourceKeys: Set<ScopedSourceKey> = []
-    private var updateStatusesBySourceId: [String: String] = [:]
+    private var recentlyUpdatedSourceKeys: Set<ScopedSourceKey> = [] {
+        didSet { mutationRevision &+= 1 }
+    }
+    private var updateStatusesBySourceId: [String: String] = [:] {
+        didSet { mutationRevision &+= 1 }
+    }
     private var renamedSourceDisplayNameOverridesBySourceId: [String: String] = [:]
     private var renamedSourceOriginalDisplayNameOverridesBySourceId: [String: String] = [:]
 

@@ -9,8 +9,22 @@ final class HomeScreenContainer {
         let name: String
     }
 
+    private struct VisibleCardsCacheKey: Equatable {
+        let groupCardsRevision: UInt64
+        let cardCount: Int
+        let firstCardId: String?
+        let lastCardId: String?
+        let snapshotRevision: UInt64
+        let statusFilterId: String
+        let sourceTypeFilterId: String
+        let agentFilterId: String?
+        let pinnedSourceIds: [String]
+    }
+
     private let state: DesktopAppState
     private let groupTagController: GroupTagController
+    private var visibleCardsCacheKey: VisibleCardsCacheKey?
+    private var cachedVisibleCards: [GroupCardModel] = []
     let viewModel: HomeViewModel
     let mainViewModel: MainViewModel
     let settingsViewModel: SettingsViewModel
@@ -85,15 +99,35 @@ final class HomeScreenContainer {
         from cards: [GroupCardModel],
         snapshot: GroupTagController.HomeSnapshot
     ) -> [GroupCardModel] {
+        let pinned = mainViewModel.pinnedSourceIds
+        let cacheKey = VisibleCardsCacheKey(
+            groupCardsRevision: mainViewModel.groupCardsCacheRevision,
+            cardCount: cards.count,
+            firstCardId: cards.first?.id,
+            lastCardId: cards.last?.id,
+            snapshotRevision: snapshot.revision,
+            statusFilterId: mainViewModel.selectedHomeStatusFilterId,
+            sourceTypeFilterId: mainViewModel.selectedHomeSourceTypeFilterId,
+            agentFilterId: mainViewModel.effectiveSelectedHomeAgentFilterId,
+            pinnedSourceIds: pinned
+        )
+        if snapshot.revision > 0, visibleCardsCacheKey == cacheKey {
+            return cachedVisibleCards
+        }
         let filtered = cards.filter { card in
             snapshot.contains(sourceId: card.id)
                 && mainViewModel.matchesHomeSidebarFilters(card)
         }
-        return Self.sortedHomeGroupCards(
+        let sorted = Self.sortedHomeGroupCards(
             filtered,
             snapshot: snapshot,
-            pinnedSourceIds: mainViewModel.pinnedSourceIds
+            pinnedSourceIds: pinned
         )
+        if snapshot.revision > 0 {
+            visibleCardsCacheKey = cacheKey
+            cachedVisibleCards = sorted
+        }
+        return sorted
     }
 
     static func sortedHomeGroupCards(

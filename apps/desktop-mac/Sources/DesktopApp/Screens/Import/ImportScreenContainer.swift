@@ -51,10 +51,22 @@ final class ImportScreenContainer {
         let importPhases: [String: GroupOperationQueue.Phase]
     }
 
+    private struct SnapshotCacheKey: Equatable {
+        let localeIdentifier: String
+        let importMutationRevision: UInt64
+        let targetIds: [String]
+        let importingGroupId: String?
+        let importPhases: [String: GroupOperationQueue.Phase]
+        let ignoredLocalPaths: Set<String>
+    }
+
     private let state: DesktopAppState
     private let mainViewModel: MainViewModel
     private let recommendations: [ImportRecommendationEntry]
     private let previewLimiter = ImportPreviewLimiter(maxConcurrent: 2)
+    private let workspaceMemoryStore = DesktopWorkspaceMemoryStore.makeShared()
+    private var cachedSnapshotKey: SnapshotCacheKey?
+    private var cachedSnapshot: Snapshot?
 
     let screenState = ImportScreenState()
 
@@ -228,7 +240,10 @@ final class ImportScreenContainer {
     }
 
     var localDiscoveryBadgeCount: Int {
-        let localItems = mainViewModel.localImportGroups.filter { !$0.isInstalledLocally && !isIgnoredLocalGroup($0) }
+        let ignoredPaths = ignoredLocalCandidatePaths()
+        let localItems = mainViewModel.localImportGroups.filter {
+            !$0.isInstalledLocally && !isIgnoredLocalGroup($0, ignoredPaths: ignoredPaths)
+        }
         if !localItems.isEmpty {
             return localItems.count
         }
@@ -244,17 +259,25 @@ final class ImportScreenContainer {
         return paths
     }
 
-    private func isIgnoredLocalGroup(_ item: ImportGroupItem) -> Bool {
-        guard item.provider == "local" else { return false }
-        let dispositions = DesktopWorkspaceMemoryStore.makeShared().externalCandidateDispositions
-        guard !dispositions.isEmpty else { return false }
-        let paths = Set(item.localImport?.detectedSkills.map(\.localPath) ?? [item.locator])
-        guard !paths.isEmpty else { return false }
-        return paths.allSatisfy { path in
-            dispositions.values.contains { disposition in
-                disposition.disposition == "ignored" && disposition.realPath == path
-            }
+    private func ignoredLocalCandidatePaths() -> Set<String> {
+        let dispositions = workspaceMemoryStore.externalCandidateDispositions
+        guard !dispositions.isEmpty else { return [] }
+        var paths = Set<String>()
+        paths.reserveCapacity(dispositions.count)
+        for disposition in dispositions.values where disposition.disposition == "ignored" {
+            paths.insert(disposition.realPath)
         }
+        return paths
+    }
+
+    private func isIgnoredLocalGroup(_ item: ImportGroupItem, ignoredPaths: Set<String>) -> Bool {
+        guard item.provider == "local", !ignoredPaths.isEmpty else { return false }
+        let detected = item.localImport?.detectedSkills
+        if let detected, !detected.isEmpty {
+            return detected.allSatisfy { ignoredPaths.contains($0.localPath) }
+        }
+        guard !item.locator.isEmpty else { return false }
+        return ignoredPaths.contains(item.locator)
     }
 
     func snapshot(locale: Locale) -> Snapshot? {
@@ -262,13 +285,29 @@ final class ImportScreenContainer {
             return nil
         }
         let isLocalScanMode = mainViewModel.importSubmittedQuery.isEmpty && mainViewModel.importPageMode == .localScan
+        let ignoredPaths = isLocalScanMode ? ignoredLocalCandidatePaths() : []
+        let targetIds = mainViewModel.importPageTargetIds
+        let importingGroupId = mainViewModel.importingImportGroupId
+        let importPhases = mainViewModel.importOperationPhases
+        let cacheKey = SnapshotCacheKey(
+            localeIdentifier: locale.identifier,
+            importMutationRevision: mainViewModel.importMutationRevision,
+            targetIds: targetIds,
+            importingGroupId: importingGroupId,
+            importPhases: importPhases,
+            ignoredLocalPaths: ignoredPaths
+        )
+        if cachedSnapshotKey == cacheKey, let cachedSnapshot {
+            return cachedSnapshot
+        }
+
         let rawItems = isLocalScanMode
-            ? mainViewModel.importDisplayGroups.filter { !isIgnoredLocalGroup($0) }
+            ? mainViewModel.importDisplayGroups.filter { !isIgnoredLocalGroup($0, ignoredPaths: ignoredPaths) }
             : mainViewModel.importDisplayGroups
         let viewModel = ImportViewModel(
             items: rawItems,
             locale: locale,
-            targetVisibility: .settingsVisible(mainViewModel.importPageTargetIds),
+            targetVisibility: .settingsVisible(targetIds),
             submittedQuery: mainViewModel.importSubmittedQuery,
             recommendations: recommendations
         )
@@ -276,13 +315,16 @@ final class ImportScreenContainer {
             isLocalScanMode
                 ? mainViewModel.localImportScanPhase
                 : mainViewModel.importSearchPhase
-        return Snapshot(
+        let built = Snapshot(
             searchPhase: effectivePhase,
             submittedQuery: mainViewModel.importSubmittedQuery,
             content: viewModel.content,
-            importingGroupId: mainViewModel.importingImportGroupId,
-            importPhases: mainViewModel.importOperationPhases
+            importingGroupId: importingGroupId,
+            importPhases: importPhases
         )
+        cachedSnapshotKey = cacheKey
+        cachedSnapshot = built
+        return built
     }
 
     nonisolated static func resolvedExistingLocalDirectoryPath(from query: String) -> String? {

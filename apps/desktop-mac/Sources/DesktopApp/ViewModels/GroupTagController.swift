@@ -75,6 +75,7 @@ enum HomeTagMovePlacement {
 @MainActor
 final class GroupTagController {
     struct HomeSnapshot {
+        let revision: UInt64
         let availableTags: [GroupTagDisplayItem]
         let tagCountsByID: [String: Int]
         let selectedKey: String?
@@ -84,6 +85,28 @@ final class GroupTagController {
         let tagRankByID: [String: Int]
 
         let visibleSourceIDSet: Set<String>
+
+        init(
+            revision: UInt64 = 0,
+            availableTags: [GroupTagDisplayItem],
+            tagCountsByID: [String: Int],
+            selectedKey: String?,
+            visibleSourceIDs: [String],
+            tagsBySourceID: [String: [GroupTagDisplayItem]],
+            suggestionsBySourceID: [String: [GroupTagDisplayItem]],
+            tagRankByID: [String: Int],
+            visibleSourceIDSet: Set<String>
+        ) {
+            self.revision = revision
+            self.availableTags = availableTags
+            self.tagCountsByID = tagCountsByID
+            self.selectedKey = selectedKey
+            self.visibleSourceIDs = visibleSourceIDs
+            self.tagsBySourceID = tagsBySourceID
+            self.suggestionsBySourceID = suggestionsBySourceID
+            self.tagRankByID = tagRankByID
+            self.visibleSourceIDSet = visibleSourceIDSet
+        }
 
         func contains(sourceId: String) -> Bool {
             visibleSourceIDSet.contains(sourceId)
@@ -127,6 +150,13 @@ final class GroupTagController {
         let tagCollection: GroupTagCollection
     }
 
+    private struct FastHomeSnapshotCacheKey: Equatable {
+        let sourceIds: [String]
+        let localeIdentifier: String
+        let selectedFilterKey: String?
+        let tagCollectionRevision: UInt64
+    }
+
     private let state: DesktopAppState
     private let store: DesktopGroupTagStore
     private let recommendationsProvider: () -> [ImportRecommendationEntry]
@@ -136,7 +166,11 @@ final class GroupTagController {
     private let randomAccent: () -> DesktopAccentColor
     private var lastMigrationCacheKey: MigrationCacheKey?
     private var cachedHomeSnapshotKey: HomeSnapshotCacheKey?
+    private var cachedFastHomeSnapshotKey: FastHomeSnapshotCacheKey?
     private var cachedHomeSnapshot: HomeSnapshot?
+    private var tagCollectionRevision: UInt64 = 0
+    private var lastObservedTagCollection: GroupTagCollection?
+    private var snapshotRevisionSeed: UInt64 = 0
 
     init(
         state: DesktopAppState,
@@ -225,10 +259,25 @@ final class GroupTagController {
     }
 
     func homeSnapshot(sourceIds: [String], locale: Locale) -> HomeSnapshot {
+        let currentTagCollection = state.groupTags.tagCollection
+        if lastObservedTagCollection != currentTagCollection {
+            lastObservedTagCollection = currentTagCollection
+            tagCollectionRevision &+= 1
+        }
+        let fastKey = FastHomeSnapshotCacheKey(
+            sourceIds: sourceIds,
+            localeIdentifier: locale.identifier,
+            selectedFilterKey: state.groupTags.selectedHomeFilterKey,
+            tagCollectionRevision: tagCollectionRevision
+        )
+        if cachedFastHomeSnapshotKey == fastKey, let cachedHomeSnapshot {
+            return cachedHomeSnapshot
+        }
+
         let sourceKeys = sourceIds.map { groupKey(forSourceId: $0) }
         let memberLists = sourceIds.map { normalizedSourceIds(collectionMemberSourceIds($0)) }
         let allDirectKeysPresent = zip(sourceKeys, memberLists).allSatisfy { key, members in
-            !members.isEmpty || state.groupTags.tagCollection.tagsByGroupKey[key] != nil
+            !members.isEmpty || currentTagCollection.tagsByGroupKey[key] != nil
         }
 
         if allDirectKeysPresent {
@@ -238,9 +287,10 @@ final class GroupTagController {
                 memberSourceIds: memberLists,
                 localeIdentifier: locale.identifier,
                 selectedFilterKey: state.groupTags.selectedHomeFilterKey,
-                tagCollection: state.groupTags.tagCollection
+                tagCollection: currentTagCollection
             )
             if cachedHomeSnapshotKey == cacheKey, let cachedHomeSnapshot {
+                cachedFastHomeSnapshotKey = fastKey
                 return cachedHomeSnapshot
             }
         }
@@ -301,7 +351,9 @@ final class GroupTagController {
                 : []
         }
 
+        snapshotRevisionSeed &+= 1
         let snapshot = HomeSnapshot(
+            revision: snapshotRevisionSeed,
             availableTags: orderedTags,
             tagCountsByID: tagCountsByID,
             selectedKey: selectedKey,
@@ -311,13 +363,24 @@ final class GroupTagController {
             tagRankByID: tagRankByID,
             visibleSourceIDSet: visibleSourceIDSet
         )
+        let finalTagCollection = state.groupTags.tagCollection
+        if lastObservedTagCollection != finalTagCollection {
+            lastObservedTagCollection = finalTagCollection
+            tagCollectionRevision &+= 1
+        }
         cachedHomeSnapshotKey = HomeSnapshotCacheKey(
             sourceIds: sourceIds,
             sourceKeys: sourceKeys,
             memberSourceIds: memberLists,
             localeIdentifier: locale.identifier,
             selectedFilterKey: state.groupTags.selectedHomeFilterKey,
-            tagCollection: state.groupTags.tagCollection
+            tagCollection: finalTagCollection
+        )
+        cachedFastHomeSnapshotKey = FastHomeSnapshotCacheKey(
+            sourceIds: sourceIds,
+            localeIdentifier: locale.identifier,
+            selectedFilterKey: state.groupTags.selectedHomeFilterKey,
+            tagCollectionRevision: tagCollectionRevision
         )
         cachedHomeSnapshot = snapshot
         return snapshot

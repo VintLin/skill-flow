@@ -97,16 +97,15 @@ struct EditableGroupTagSection: View {
 
     private var displayRow: some View {
         HStack(spacing: rowSpacing) {
-            if shouldShowAddButton {
-                addButton(isVisible: showsHoverAddButton)
+            if shouldShowAddButton && showsHoverAddButton {
+                addButton(isVisible: true)
             }
 
             if !tagItems.isEmpty {
                 tagRow(items: tagItems, showsDeleteControls: isDeleteMode)
-                    .offset(x: showsHoverAddButton ? GroupCardTagMetrics.hoverEditSpacing : 0)
             }
         }
-        .animation(.easeOut(duration: DesktopMotionTokens.hoverDuration), value: showsHoverAddButton)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private var shouldShowAddButton: Bool {
@@ -218,6 +217,7 @@ struct EditableGroupTagSection: View {
             }
         }
         .buttonStyle(.plain)
+        .focusEffectDisabled()
         .desktopMotionChip(
             kind: .pill,
             theme: theme,
@@ -225,10 +225,7 @@ struct EditableGroupTagSection: View {
             isEnabled: canAddMore && isVisible,
             isSelected: false
         )
-        .frame(width: isVisible ? pillHeight : 0, height: pillHeight, alignment: .leading)
-        .opacity(isVisible ? 1 : 0)
-        .allowsHitTesting(isVisible)
-        .clipped()
+        .frame(width: pillHeight, height: pillHeight, alignment: .leading)
         .disabled(!canAddMore || !isVisible)
         .help(L10n.string("group_tag.action.add", locale: locale))
         .onHover { isHovering in
@@ -255,44 +252,36 @@ struct EditableGroupTagSection: View {
     }
 
     private func tagRow(items: [GroupTagDisplayItem], showsDeleteControls: Bool) -> some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            LazyHStack(spacing: rowSpacing) {
-                ForEach(items) { item in
-                    if showsDeleteControls {
-                        tagPill(item, showsDeleteControl: showsDeleteControls)
-                    } else if onSelect != nil {
-                        editableSelectableTag(item)
-                    } else {
-                        tagPill(item, showsDeleteControl: false)
-                    }
+        HStack(spacing: rowSpacing) {
+            ForEach(items) { item in
+                if showsDeleteControls {
+                    tagPill(item, showsDeleteControl: showsDeleteControls)
+                } else if onSelect != nil {
+                    editableSelectableTag(item)
+                } else {
+                    tagPill(item, showsDeleteControl: false)
                 }
             }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .clipped()
     }
 
     private func editableSelectableTag(_ item: GroupTagDisplayItem) -> some View {
-        Button {
-            onSelect?(item)
-        } label: {
-            tagTextLabel(item)
-        }
-        .buttonStyle(.plain)
-        .desktopMotionChip(
-            kind: .pill,
-            theme: theme,
-            accent: item.accent,
-            isEnabled: true,
-            isSelected: false
-        )
-        .onHover { isHovering in
-            guard canAddMore, !isDeleteMode else { return }
-            if isHovering {
-                cancelHoverCollapse()
-                hoveredEditableTagID = item.id
-            } else {
-                scheduleHoverCollapse()
+        tagTextLabel(item)
+            .onTapGesture {
+                onSelect?(item)
             }
-        }
+            .accessibilityAddTraits(.isButton)
+            .onHover { isHovering in
+                guard canAddMore, !isDeleteMode else { return }
+                if isHovering {
+                    cancelHoverCollapse()
+                    hoveredEditableTagID = item.id
+                } else {
+                    scheduleHoverCollapse()
+                }
+            }
     }
 
     private func scheduleHoverCollapse() {

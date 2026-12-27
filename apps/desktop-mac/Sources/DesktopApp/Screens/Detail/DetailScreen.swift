@@ -250,7 +250,7 @@ struct DetailScreen: View {
                             .animation(.spring(response: 0.22, dampingFraction: 0.82), value: selectedItemId)
                     }
 
-                    VStack(alignment: .leading, spacing: 0) {
+                    LazyVStack(alignment: .leading, spacing: 0) {
                         detailGroupListRow(
                             groupId: groupId,
                             detail: detail,
@@ -1449,6 +1449,7 @@ struct DetailScreen: View {
                     .contentShape(RoundedRectangle(cornerRadius: 8))
             }
             .buttonStyle(.plain)
+            .focusEffectDisabled()
             .disabled(isConfigurationReadOnly)
             .desktopMotionChip(
                 kind: .switch,
@@ -1504,10 +1505,19 @@ struct DetailScreen: View {
         }
     }
 
-    private func formattedCount(_ value: Int) -> String {
+    private static let decimalNumberFormatter: NumberFormatter = {
         let formatter = NumberFormatter()
         formatter.numberStyle = .decimal
-        return formatter.string(from: NSNumber(value: value)) ?? String(value)
+        return formatter
+    }()
+
+    private static let lightEnabledAgentIconNSColor = NSColor(deviceRed: 15.0 / 255.0, green: 23.0 / 255.0, blue: 42.0 / 255.0, alpha: 1)
+    private static let lightDisabledAgentIconNSColor = NSColor(deviceRed: 100.0 / 255.0, green: 116.0 / 255.0, blue: 139.0 / 255.0, alpha: 1)
+    private static let darkEnabledAgentIconNSColor = NSColor(deviceRed: 241.0 / 255.0, green: 245.0 / 255.0, blue: 249.0 / 255.0, alpha: 1)
+    private static let darkDisabledAgentIconNSColor = NSColor(deviceRed: 148.0 / 255.0, green: 163.0 / 255.0, blue: 184.0 / 255.0, alpha: 1)
+
+    private func formattedCount(_ value: Int) -> String {
+        Self.decimalNumberFormatter.string(from: NSNumber(value: value)) ?? String(value)
     }
 
     private func detailStatItem(icon: DetailHeaderStatIcon, text: String) -> some View {
@@ -1760,32 +1770,62 @@ struct DetailScreen: View {
         }
     }
 
+    private struct FlattenedFileTreeRow: Identifiable {
+        let item: DetailViewModel.FileTreeItem
+        let depth: Int
+        let ancestryHasTrailingSiblings: [Bool]
+        let isLast: Bool
+        var id: String { item.id }
+    }
+
+    private func flattenedVisibleFileTreeRows(
+        items: [DetailViewModel.FileTreeItem],
+        collapsedIds: Set<String>
+    ) -> [FlattenedFileTreeRow] {
+        var result: [FlattenedFileTreeRow] = []
+        func append(_ nodes: [DetailViewModel.FileTreeItem], depth: Int, ancestry: [Bool]) {
+            let lastIndex = nodes.count - 1
+            for (index, node) in nodes.enumerated() {
+                let isLast = depth == 0 ? true : (index == lastIndex)
+                result.append(
+                    FlattenedFileTreeRow(
+                        item: node,
+                        depth: depth,
+                        ancestryHasTrailingSiblings: ancestry,
+                        isLast: isLast
+                    )
+                )
+                if node.isDirectory && !collapsedIds.contains(node.id) && !node.children.isEmpty {
+                    append(node.children, depth: depth + 1, ancestry: ancestry + [!isLast])
+                }
+            }
+        }
+        append(items, depth: 0, ancestry: [])
+        return result
+    }
+
     private func detailFileTreeCard(groupId: String, detail: DetailViewModel) -> some View {
-        detailContentCard {
-            VStack(alignment: .leading, spacing: 2) {
-                ForEach(detail.fileTree) { item in
-                    detailFileTreeItemRow(
+        let collapsedIds = Set(screenState.detailCollapsedTreeItemIdsByGroup[groupId] ?? [])
+        let rows = flattenedVisibleFileTreeRows(items: detail.fileTree, collapsedIds: collapsedIds)
+        return detailContentCard {
+            LazyVStack(alignment: .leading, spacing: 2) {
+                ForEach(rows) { row in
+                    detailFileTreeFlatRow(
                         groupId: groupId,
                         detail: detail,
-                        item: item,
-                        depth: 0,
-                        ancestryHasTrailingSiblings: [],
-                        isLast: true
+                        row: row
                     )
                 }
             }
         }
     }
 
-    private func detailFileTreeItemRow(
+    private func detailFileTreeFlatRow(
         groupId: String,
         detail: DetailViewModel,
-        item: DetailViewModel.FileTreeItem,
-        depth: Int,
-        ancestryHasTrailingSiblings: [Bool],
-        isLast: Bool
-    ) -> AnyView {
-        let isExpanded = detailIsTreeItemExpanded(groupId: groupId, itemId: item.id, defaultExpanded: item.isDirectory)
+        row: FlattenedFileTreeRow
+    ) -> some View {
+        let item = row.item
         let isSelected = detailIsTreeItemSelected(groupId: groupId, item: item, detail: detail)
         let isSkillRoot = item.isSkillRoot && item.skillId != nil
         let showsSkillLink = isSkillRoot || item.isSkillDocument
@@ -1793,67 +1833,53 @@ struct DetailScreen: View {
             ? AppTheme.brand(for: accent, in: theme)
             : AppTheme.textMuted(for: theme).opacity(0.45)
 
-        return AnyView(VStack(alignment: .leading, spacing: 2) {
-            Button {
-                handleTreeItemSelection(groupId: groupId, item: item, detail: detail)
-            } label: {
-                HStack(spacing: 0) {
-                    ForEach(Array(ancestryHasTrailingSiblings.enumerated()), id: \.offset) { _, hasTrailingSibling in
-                        detailTreeVerticalGuide(isVisible: hasTrailingSibling)
-                    }
-
-                    detailTreeNodeLead(depth: depth, isLast: isLast)
-
-                    HStack(spacing: DetailTreeLayout.contentSpacing) {
-                        Image(systemName: item.isDirectory ? "folder.fill" : "doc.text")
-                            .font(.system(size: 12, weight: .medium))
-                            .foregroundStyle(isSkillRoot ? AppTheme.brand(for: accent, in: theme) : AppTheme.textMuted(for: theme))
-                            .frame(
-                                width: DetailTreeLayout.iconColumnWidth,
-                                alignment: .leading
-                            )
-
-                        Text(item.title)
-                            .font(.system(size: 11, weight: showsSkillLink ? .semibold : .regular))
-                            .foregroundStyle(isSelected ? AppTheme.brand(for: accent, in: theme) : AppTheme.textPrimary(for: theme))
-                            .lineLimit(1)
-                    }
-                    .padding(.trailing, DetailTreeLayout.rowTrailingPadding)
-                    .frame(height: DetailTreeLayout.rowHeight, alignment: .leading)
-                    .background(
-                        RoundedRectangle(cornerRadius: 8)
-                            .fill(
-                                isSelected
-                                    ? AppTheme.brand(for: accent, in: theme).opacity(theme == .dark ? 0.22 : 0.16)
-                                    : Color.clear
-                            )
-                    )
-                    .overlay(alignment: .leading) {
-                        RoundedRectangle(cornerRadius: 999)
-                            .fill(indicatorColor)
-                            .frame(width: 2, height: 16)
-                            .opacity(isSelected ? 1 : 0)
-                            .padding(.leading, 4)
-                    }
+        return Button {
+            handleTreeItemSelection(groupId: groupId, item: item, detail: detail)
+        } label: {
+            HStack(spacing: 0) {
+                ForEach(Array(row.ancestryHasTrailingSiblings.enumerated()), id: \.offset) { _, hasTrailingSibling in
+                    detailTreeVerticalGuide(isVisible: hasTrailingSibling)
                 }
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .desktopRowHover(theme: theme, accent: accent, isEnabled: true, isSelected: isSelected)
 
-            if item.isDirectory && isExpanded {
-                ForEach(Array(item.children.enumerated()), id: \.element.id) { index, child in
-                    detailFileTreeItemRow(
-                        groupId: groupId,
-                        detail: detail,
-                        item: child,
-                        depth: depth + 1,
-                        ancestryHasTrailingSiblings: ancestryHasTrailingSiblings + [!isLast],
-                        isLast: index == item.children.count - 1
-                    )
+                detailTreeNodeLead(depth: row.depth, isLast: row.isLast)
+
+                HStack(spacing: DetailTreeLayout.contentSpacing) {
+                    Image(systemName: item.isDirectory ? "folder.fill" : "doc.text")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(isSkillRoot ? AppTheme.brand(for: accent, in: theme) : AppTheme.textMuted(for: theme))
+                        .frame(
+                            width: DetailTreeLayout.iconColumnWidth,
+                            alignment: .leading
+                        )
+
+                    Text(item.title)
+                        .font(.system(size: 11, weight: showsSkillLink ? .semibold : .regular))
+                        .foregroundStyle(isSelected ? AppTheme.brand(for: accent, in: theme) : AppTheme.textPrimary(for: theme))
+                        .lineLimit(1)
+                }
+                .padding(.trailing, DetailTreeLayout.rowTrailingPadding)
+                .frame(height: DetailTreeLayout.rowHeight, alignment: .leading)
+                .background(
+                    RoundedRectangle(cornerRadius: 8)
+                        .fill(
+                            isSelected
+                                ? AppTheme.brand(for: accent, in: theme).opacity(theme == .dark ? 0.22 : 0.16)
+                                : Color.clear
+                        )
+                )
+                .overlay(alignment: .leading) {
+                    RoundedRectangle(cornerRadius: 999)
+                        .fill(indicatorColor)
+                        .frame(width: 2, height: 16)
+                        .opacity(isSelected ? 1 : 0)
+                        .padding(.leading, 4)
                 }
             }
-        })
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .focusEffectDisabled()
+        .desktopRowHover(theme: theme, accent: accent, isEnabled: true, isSelected: isSelected)
     }
 
     @ViewBuilder
@@ -1942,13 +1968,9 @@ struct DetailScreen: View {
     private func agentIconForeground(isEnabled: Bool) -> NSColor {
         switch theme {
         case .light:
-            return isEnabled
-                ? NSColor(calibratedRed: 15.0 / 255.0, green: 23.0 / 255.0, blue: 42.0 / 255.0, alpha: 1)
-                : NSColor(calibratedRed: 100.0 / 255.0, green: 116.0 / 255.0, blue: 139.0 / 255.0, alpha: 1)
+            return isEnabled ? Self.lightEnabledAgentIconNSColor : Self.lightDisabledAgentIconNSColor
         case .dark:
-            return isEnabled
-                ? NSColor(calibratedRed: 241.0 / 255.0, green: 245.0 / 255.0, blue: 249.0 / 255.0, alpha: 1)
-                : NSColor(calibratedRed: 148.0 / 255.0, green: 163.0 / 255.0, blue: 184.0 / 255.0, alpha: 1)
+            return isEnabled ? Self.darkEnabledAgentIconNSColor : Self.darkDisabledAgentIconNSColor
         }
     }
 
@@ -2360,20 +2382,49 @@ enum DetailInfoLayout {
         let text: String
     }
 
+    private final class WordCountCache: @unchecked Sendable {
+        static let shared = WordCountCache()
+        private let lock = NSLock()
+        private var counts: [String: Int] = [:]
+
+        func get(_ content: String) -> Int? {
+            lock.lock()
+            let value = counts[content]
+            lock.unlock()
+            return value
+        }
+
+        func set(_ count: Int, for content: String) {
+            lock.lock()
+            if counts.count >= 512 {
+                counts.removeAll(keepingCapacity: true)
+            }
+            counts[content] = count
+            lock.unlock()
+        }
+    }
+
     static func wordCount(from content: String?) -> Int? {
-        guard let content else {
+        guard let content, !content.isEmpty else {
             return nil
         }
-        let normalized = content
-            .replacingOccurrences(of: "#", with: " ")
-            .replacingOccurrences(of: "`", with: " ")
-            .replacingOccurrences(of: "*", with: " ")
-            .replacingOccurrences(of: ">", with: " ")
-        let components = normalized
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .components(separatedBy: .whitespacesAndNewlines)
-            .filter { !$0.isEmpty }
-        return components.isEmpty ? nil : components.count
+        if let cached = WordCountCache.shared.get(content) {
+            return cached == 0 ? nil : cached
+        }
+        var count = 0
+        var inWord = false
+        for scalar in content.unicodeScalars {
+            let isSeparator = scalar == "#" || scalar == "`" || scalar == "*" || scalar == ">"
+                || CharacterSet.whitespacesAndNewlines.contains(scalar)
+            if isSeparator {
+                inWord = false
+            } else if !inWord {
+                count += 1
+                inWord = true
+            }
+        }
+        WordCountCache.shared.set(count, for: content)
+        return count == 0 ? nil : count
     }
 
     static func headerItems(version: String?, documentContent: String?, locale: Locale) -> [Item] {

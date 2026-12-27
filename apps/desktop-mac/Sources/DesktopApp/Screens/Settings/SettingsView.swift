@@ -1103,10 +1103,14 @@ struct SettingsView: View {
         .frame(width: controlColumnWidth)
     }
 
-    private static func formattedInt(_ value: Int) -> String {
+    private static let decimalNumberFormatter: NumberFormatter = {
         let formatter = NumberFormatter()
         formatter.numberStyle = .decimal
-        return formatter.string(from: NSNumber(value: value)) ?? "\(value)"
+        return formatter
+    }()
+
+    private static func formattedInt(_ value: Int) -> String {
+        decimalNumberFormatter.string(from: NSNumber(value: value)) ?? "\(value)"
     }
 
     private var routerTokenBudgetControl: some View {

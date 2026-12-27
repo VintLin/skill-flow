@@ -79,7 +79,7 @@ final class DetailLogic {
     @ObservationIgnored
     private var detailWarmupTokenSeed: UInt64 = 0
 
-    private var preparedContentRevision: UInt64 = 0
+    private(set) var preparedContentRevision: UInt64 = 0
 
     @ObservationIgnored
     var detailWarmupDelay: Duration = .milliseconds(40)
@@ -125,16 +125,29 @@ final class DetailLogic {
             scheduleDetailContentWarmupIfNeeded(input: input)
         }
 
+        let summaryLeafsById = Dictionary(uniqueKeysWithValues: summary.leafs.map { ($0.id, $0) })
+        var leafPayloadsById: [String: [String: Any]] = [:]
+        leafPayloadsById.reserveCapacity(leafPayloads.count)
+        for lp in leafPayloads {
+            if let id = lp["id"] as? String, leafPayloadsById[id] == nil {
+                leafPayloadsById[id] = lp
+            }
+        }
+        let snapshotSkillsById = Dictionary(
+            (sourceSnapshot?.skills ?? []).map { ($0.skillId, $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
+
         let skills: [DetailSkill] = Self.sortedDetailSkills(preferredLeafIds.compactMap { leafId -> DetailSkill? in
-            guard let leaf = summary.leafs.first(where: { $0.id == leafId }) else {
+            guard let leaf = summaryLeafsById[leafId] else {
                 return nil
             }
-            let leafPayload = leafPayloads.first(where: { ($0["id"] as? String) == leafId }) ?? [:]
+            let leafPayload = leafPayloadsById[leafId] ?? [:]
             let preparedSkill = preparedDetailContent?.skillsByLeafId[leafId]
             let skillFilePath = leafPayload["skillFilePath"] as? String
             let leafRelativePath = leafPayload["relativePath"] as? String
             let linkName = leafPayload["linkName"] as? String ?? leaf.linkName
-            let snapshotSkill = sourceSnapshot?.skills.first(where: { $0.skillId == linkName })
+            let snapshotSkill = snapshotSkillsById[linkName]
             let projectedName = projectedNamesByLeafId[leaf.id]
             let title = Self.preferredDetailSkillTitle(
                 preparedTitle: preparedSkill?.title,
@@ -725,10 +738,14 @@ final class DetailLogic {
         return trimmed.split(separator: "/").last.map(String.init) ?? sourceId
     }
 
-    private static func formattedCount(_ value: Int) -> String {
+    private static let decimalNumberFormatter: NumberFormatter = {
         let formatter = NumberFormatter()
         formatter.numberStyle = .decimal
-        return formatter.string(from: NSNumber(value: value)) ?? "\(value)"
+        return formatter
+    }()
+
+    private static func formattedCount(_ value: Int) -> String {
+        decimalNumberFormatter.string(from: NSNumber(value: value)) ?? "\(value)"
     }
 
     private static func authorName(locator: String, kind: String) -> String {
@@ -778,27 +795,25 @@ final class DetailLogic {
         return lhsId.localizedStandardCompare(rhsId) == .orderedAscending
     }
 
+    nonisolated private static let authorHandleRegexes: [NSRegularExpression] = [
+        #"github\.com/([^/\s]+)/"#,
+        #"git@github\.com:([^/\s]+)/"#,
+        #"clawhub/([^/\s]+)/"#,
+    ].compactMap { try? NSRegularExpression(pattern: $0) }
+
     nonisolated private static func authorHandle(from locator: String) -> String? {
         let trimmed = locator.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
             return nil
         }
 
-        let patterns = [
-            #"github\.com/([^/\s]+)/"#,
-            #"git@github\.com:([^/\s]+)/"#,
-            #"clawhub/([^/\s]+)/"#,
-        ]
-
-        for pattern in patterns {
-            if let regex = try? NSRegularExpression(pattern: pattern) {
-                let nsRange = NSRange(trimmed.startIndex..<trimmed.endIndex, in: trimmed)
-                if let match = regex.firstMatch(in: trimmed, range: nsRange),
-                   match.numberOfRanges > 1,
-                   let range = Range(match.range(at: 1), in: trimmed)
-                {
-                    return "@\(trimmed[range])"
-                }
+        let nsRange = NSRange(trimmed.startIndex..<trimmed.endIndex, in: trimmed)
+        for regex in authorHandleRegexes {
+            if let match = regex.firstMatch(in: trimmed, range: nsRange),
+               match.numberOfRanges > 1,
+               let range = Range(match.range(at: 1), in: trimmed)
+            {
+                return "@\(trimmed[range])"
             }
         }
 

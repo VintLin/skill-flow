@@ -241,9 +241,8 @@ struct ImportViewModel: Equatable {
         locale: Locale
     ) -> [Card] {
         let localCards = cards.filter { $0.provider == "local" || $0.localValidationStatus != nil }
-        let remoteCards = cards.filter { card in
-            !localCards.contains(where: { $0.id == card.id })
-        }
+        let localCardIds = Set(localCards.map(\.id))
+        let remoteCards = cards.filter { !localCardIds.contains($0.id) }
         let cardsByCanonicalRepo = cardsByRecommendationKey(remoteCards, key: \.canonicalRepo)
         let cardsByLocator = cardsByRecommendationKey(remoteCards, key: \.locator)
         let recommendedRemoteCards = recommendations
@@ -526,6 +525,18 @@ struct ImportViewModel: Equatable {
         }
     }
 
+    private static let subtitleOwnerRegexes: [NSRegularExpression] = [
+        #"github\.com/([^/\s]+)/"#,
+        #"git@github\.com:([^/\s]+)/"#,
+        #"^([^/\s]+)/"#,
+    ].compactMap { try? NSRegularExpression(pattern: $0) }
+
+    private static let decimalNumberFormatter: NumberFormatter = {
+        let formatter = NumberFormatter()
+        formatter.numberStyle = .decimal
+        return formatter
+    }()
+
     private static func subtitle(for item: ImportGroupItem, locale: Locale) -> String {
         if item.provider == "local-folder" {
             return localized("source.author.local", locale: locale)
@@ -536,17 +547,9 @@ struct ImportViewModel: Equatable {
 
         let locator = item.locator
         let trimmed = locator.trimmingCharacters(in: .whitespacesAndNewlines)
-        let patterns = [
-            #"github\.com/([^/\s]+)/"#,
-            #"git@github\.com:([^/\s]+)/"#,
-            #"^([^/\s]+)/"#,
-        ]
+        let range = NSRange(trimmed.startIndex..<trimmed.endIndex, in: trimmed)
 
-        for pattern in patterns {
-            guard let regex = try? NSRegularExpression(pattern: pattern) else {
-                continue
-            }
-            let range = NSRange(trimmed.startIndex..<trimmed.endIndex, in: trimmed)
+        for regex in subtitleOwnerRegexes {
             guard let match = regex.firstMatch(in: trimmed, range: range),
                   match.numberOfRanges > 1,
                   let ownerRange = Range(match.range(at: 1), in: trimmed) else {
@@ -573,9 +576,7 @@ struct ImportViewModel: Equatable {
     }
 
     private static func formattedCount(_ value: Int) -> String {
-        let formatter = NumberFormatter()
-        formatter.numberStyle = .decimal
-        return formatter.string(from: NSNumber(value: value)) ?? String(value)
+        decimalNumberFormatter.string(from: NSNumber(value: value)) ?? String(value)
     }
 
     private static func normalizedMatchKey(_ value: String) -> String {

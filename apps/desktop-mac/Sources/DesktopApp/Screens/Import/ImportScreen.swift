@@ -394,6 +394,7 @@ struct ImportScreen: View {
                 ? { container.openSecurityReview(for: card) }
                 : nil
         )
+        .equatable()
     }
 
     private func securityReviewDialog(_ card: ImportViewModel.Card) -> some View {
@@ -786,6 +787,7 @@ struct ImportScreen: View {
                 ? { container.openSecurityReview(for: card) }
                 : nil
         )
+        .equatable()
     }
 
     private func localScanProvenanceSubtitle(for card: ImportViewModel.Card) -> String? {
@@ -899,6 +901,7 @@ struct ImportScreen: View {
                     ? { container.openSecurityReview(for: card) }
                     : nil
             )
+            .equatable()
         }
     }
 

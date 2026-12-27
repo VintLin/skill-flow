@@ -1,4 +1,78 @@
+import Darwin
 import Foundation
+
+private final class DesktopWorkspaceFileCache: @unchecked Sendable {
+    struct FileSignature: Equatable {
+        let mtimeSec: Int
+        let mtimeNsec: Int
+        let fileSize: Int64
+        let inode: UInt64
+    }
+
+    struct Entry {
+        let signature: FileSignature
+        let file: DesktopWorkspaceFile
+        let unknownTopLevelValues: [String: Any]
+    }
+
+    static let shared = DesktopWorkspaceFileCache()
+
+    private let lock = NSLock()
+    private var entriesByPath: [String: Entry] = [:]
+    private var verifiedMigrationPaths: Set<String> = []
+
+    static func fileSignature(atPath path: String) -> FileSignature? {
+        var st = stat()
+        guard stat(path, &st) == 0 else { return nil }
+        return FileSignature(
+            mtimeSec: st.st_mtimespec.tv_sec,
+            mtimeNsec: st.st_mtimespec.tv_nsec,
+            fileSize: st.st_size,
+            inode: st.st_ino
+        )
+    }
+
+    func cachedEntry(forPath path: String, signature: FileSignature) -> Entry? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let entry = entriesByPath[path], entry.signature == signature else {
+            return nil
+        }
+        return entry
+    }
+
+    func store(_ entry: Entry, forPath path: String) {
+        lock.lock()
+        entriesByPath[path] = entry
+        verifiedMigrationPaths.insert(path)
+        lock.unlock()
+    }
+
+    func invalidate(forPath path: String) {
+        lock.lock()
+        entriesByPath.removeValue(forKey: path)
+        verifiedMigrationPaths.remove(path)
+        lock.unlock()
+    }
+
+    func isMigrationVerified(forPath path: String) -> Bool {
+        lock.lock()
+        let verified = verifiedMigrationPaths.contains(path)
+        lock.unlock()
+        guard verified else { return false }
+        if Self.fileSignature(atPath: path) != nil {
+            return true
+        }
+        invalidate(forPath: path)
+        return false
+    }
+
+    func markMigrationVerified(forPath path: String) {
+        lock.lock()
+        verifiedMigrationPaths.insert(path)
+        lock.unlock()
+    }
+}
 
 private final class DesktopTagCollectionSnapshot {
     var value: GroupTagCollection?
@@ -172,6 +246,13 @@ struct DesktopWorkspaceMemoryStore {
     private let encoder = JSONEncoder()
     private let decoder = JSONDecoder()
 
+    nonisolated(unsafe) private static let sharedSuiteDefaults: UserDefaults = {
+        guard let defaults = UserDefaults(suiteName: suiteName) else {
+            preconditionFailure("DesktopWorkspaceMemoryStore: failed to open shared suite \(suiteName)")
+        }
+        return defaults
+    }()
+
     static func makeShared() -> DesktopWorkspaceMemoryStore {
         let store = DesktopWorkspaceMemoryStore(
             stateRootURL: defaultStateRootURL(),
@@ -182,10 +263,7 @@ struct DesktopWorkspaceMemoryStore {
     }
 
     static func makeSharedSuiteUserDefaults() -> UserDefaults {
-        guard let defaults = UserDefaults(suiteName: suiteName) else {
-            preconditionFailure("DesktopWorkspaceMemoryStore: failed to open shared suite \(suiteName)")
-        }
-        return defaults
+        sharedSuiteDefaults
     }
 
     static func defaultLegacyDomainNames() -> [String] {
@@ -387,16 +465,23 @@ struct DesktopWorkspaceMemoryStore {
         }
         guard !fileMigrationState.blocked, !fileMigrationState.verified else { return }
         let fileURL = desktopFileURL(for: stateRootURL)
-        guard !FileManager.default.fileExists(atPath: fileURL.path) else {
+        let path = fileURL.standardizedFileURL.path
+        if DesktopWorkspaceFileCache.shared.isMigrationVerified(forPath: path) {
+            fileMigrationState.verified = true
+            return
+        }
+        guard !FileManager.default.fileExists(atPath: path) else {
             if readDesktopFile() == nil {
                 fileMigrationState.blocked = true
             } else {
                 fileMigrationState.verified = true
+                DesktopWorkspaceFileCache.shared.markMigrationVerified(forPath: path)
             }
             return
         }
         writeDesktopFile(migrateLegacyCandidates(legacyCandidates()))
         fileMigrationState.verified = true
+        DesktopWorkspaceFileCache.shared.markMigrationVerified(forPath: path)
     }
 
     func suiteHasWorkspaceMemoryData() -> Bool {
@@ -407,8 +492,15 @@ struct DesktopWorkspaceMemoryStore {
         guard let stateRootURL else { return nil }
         guard !fileMigrationState.blocked else { return nil }
         let fileURL = desktopFileURL(for: stateRootURL)
+        let path = fileURL.standardizedFileURL.path
+        if let signature = DesktopWorkspaceFileCache.fileSignature(atPath: path),
+           let cached = DesktopWorkspaceFileCache.shared.cachedEntry(forPath: path, signature: signature) {
+            unknownTopLevelSnapshot.values = cached.unknownTopLevelValues
+            return cached.file
+        }
         guard let data = try? Data(contentsOf: fileURL) else {
-            if FileManager.default.fileExists(atPath: fileURL.path) { backupInvalidDesktopFile(fileURL, stateRootURL: stateRootURL) }
+            DesktopWorkspaceFileCache.shared.invalidate(forPath: path)
+            if FileManager.default.fileExists(atPath: path) { backupInvalidDesktopFile(fileURL, stateRootURL: stateRootURL) }
             return nil
         }
         if let file = try? decoder.decode(DesktopWorkspaceFile.self, from: data),
@@ -416,6 +508,16 @@ struct DesktopWorkspaceMemoryStore {
            file.migrationGeneration.hasPrefix("mg_"),
            file.groupTags.schemaVersion <= GroupTagCollection.currentSchemaVersion {
             captureUnknownTopLevelFields(from: data)
+            if let signature = DesktopWorkspaceFileCache.fileSignature(atPath: path) {
+                DesktopWorkspaceFileCache.shared.store(
+                    DesktopWorkspaceFileCache.Entry(
+                        signature: signature,
+                        file: file,
+                        unknownTopLevelValues: unknownTopLevelSnapshot.values
+                    ),
+                    forPath: path
+                )
+            }
             return file
         }
         if var legacy = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
@@ -427,21 +529,47 @@ struct DesktopWorkspaceMemoryStore {
                migrated.migrationGeneration.hasPrefix("mg_") {
                 captureUnknownTopLevelFields(from: migratedData)
                 try? migratedData.write(to: fileURL, options: .atomic)
+                if let signature = DesktopWorkspaceFileCache.fileSignature(atPath: path) {
+                    DesktopWorkspaceFileCache.shared.store(
+                        DesktopWorkspaceFileCache.Entry(
+                            signature: signature,
+                            file: migrated,
+                            unknownTopLevelValues: unknownTopLevelSnapshot.values
+                        ),
+                        forPath: path
+                    )
+                }
                 return migrated
             }
         }
-        if FileManager.default.fileExists(atPath: fileURL.path) { backupInvalidDesktopFile(fileURL, stateRootURL: stateRootURL) }
+        DesktopWorkspaceFileCache.shared.invalidate(forPath: path)
+        if FileManager.default.fileExists(atPath: path) { backupInvalidDesktopFile(fileURL, stateRootURL: stateRootURL) }
         return nil
     }
 
     private func writeDesktopFile(_ file: DesktopWorkspaceFile) {
         guard let stateRootURL, !fileMigrationState.blocked else { return }
+        let fileURL = desktopFileURL(for: stateRootURL)
+        let path = fileURL.standardizedFileURL.path
         do {
             try FileManager.default.createDirectory(at: stateRootURL, withIntermediateDirectories: true)
             try withDesktopFileLock(stateRootURL: stateRootURL) {
-                try encodeDesktopFilePreservingUnknownFields(file).write(to: desktopFileURL(for: stateRootURL), options: .atomic)
+                try encodeDesktopFilePreservingUnknownFields(file).write(to: fileURL, options: .atomic)
+                if let signature = DesktopWorkspaceFileCache.fileSignature(atPath: path) {
+                    DesktopWorkspaceFileCache.shared.store(
+                        DesktopWorkspaceFileCache.Entry(
+                            signature: signature,
+                            file: file,
+                            unknownTopLevelValues: unknownTopLevelSnapshot.values
+                        ),
+                        forPath: path
+                    )
+                } else {
+                    DesktopWorkspaceFileCache.shared.invalidate(forPath: path)
+                }
             }
         } catch {
+            DesktopWorkspaceFileCache.shared.invalidate(forPath: path)
             assertionFailure("DesktopWorkspaceMemoryStore failed to write desktop.json: \(error)")
         }
     }
@@ -449,14 +577,29 @@ struct DesktopWorkspaceMemoryStore {
     @discardableResult
     private func updateDesktopFile(_ update: (DesktopWorkspaceFile) -> DesktopWorkspaceFile) -> DesktopWorkspaceFile? {
         guard let stateRootURL, !fileMigrationState.blocked else { return nil }
+        let fileURL = desktopFileURL(for: stateRootURL)
+        let path = fileURL.standardizedFileURL.path
         do {
             return try withDesktopFileLock(stateRootURL: stateRootURL) {
                 guard let current = readDesktopFile() else { return nil }
                 let updated = update(current)
-                try encodeDesktopFilePreservingUnknownFields(updated).write(to: desktopFileURL(for: stateRootURL), options: .atomic)
+                try encodeDesktopFilePreservingUnknownFields(updated).write(to: fileURL, options: .atomic)
+                if let signature = DesktopWorkspaceFileCache.fileSignature(atPath: path) {
+                    DesktopWorkspaceFileCache.shared.store(
+                        DesktopWorkspaceFileCache.Entry(
+                            signature: signature,
+                            file: updated,
+                            unknownTopLevelValues: unknownTopLevelSnapshot.values
+                        ),
+                        forPath: path
+                    )
+                } else {
+                    DesktopWorkspaceFileCache.shared.invalidate(forPath: path)
+                }
                 return updated
             }
         } catch {
+            DesktopWorkspaceFileCache.shared.invalidate(forPath: path)
             assertionFailure("DesktopWorkspaceMemoryStore failed to update desktop.json: \(error)")
             return nil
         }

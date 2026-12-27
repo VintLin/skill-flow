@@ -117,16 +117,24 @@ final class GroupConfiguration {
 
     @Observable
     fileprivate final class Entry {
+        @ObservationIgnored var onMutate: (() -> Void)?
         var snapshot: SourceSnapshot
         var saved: Configuration
-        var desired: Configuration
-        var phase: Phase
-        var detail: String?
+        var desired: Configuration {
+            didSet { if desired != oldValue { onMutate?() } }
+        }
+        var phase: Phase {
+            didSet { if phase != oldValue { onMutate?() } }
+        }
+        var detail: String? {
+            didSet { if detail != oldValue { onMutate?() } }
+        }
         var failureResponse: BridgeResponse?
         var inFlightConfiguration: Configuration?
         var task: Task<Void, Never>?
 
-        init(snapshot: SourceSnapshot, configuration: Configuration, phase: Phase) {
+        init(snapshot: SourceSnapshot, configuration: Configuration, phase: Phase, onMutate: (() -> Void)? = nil) {
+            self.onMutate = onMutate
             self.snapshot = snapshot
             self.saved = configuration
             self.desired = configuration
@@ -136,11 +144,31 @@ final class GroupConfiguration {
         }
     }
 
+    private struct EnabledCountCacheKey: Hashable {
+        let mutationRevision: UInt64
+        let scope: ProjectScopeSelection
+        let sourceIds: [String]
+    }
+
     private let commandFacade: any DesktopSourceApplying
-    private var snapshotsBySourceId: [String: SourceSnapshot] = [:]
-    private var entries: [Key: Entry] = [:]
-    private var persistedConfigurations: [Key: Configuration] = [:]
+    private(set) var mutationRevision: UInt64 = 0
+    private var snapshotsBySourceId: [String: SourceSnapshot] = [:] {
+        didSet { mutationRevision &+= 1 }
+    }
+    private var entries: [Key: Entry] = [:] {
+        didSet { mutationRevision &+= 1 }
+    }
+    private var persistedConfigurations: [Key: Configuration] = [:] {
+        didSet { mutationRevision &+= 1 }
+    }
     private var availableTargets: Set<String>?
+    @ObservationIgnored private var enabledGroupCountCache: [EnabledCountCacheKey: Int] = [:]
+
+    private func makeEntry(snapshot: SourceSnapshot, configuration: Configuration, phase: Phase) -> Entry {
+        Entry(snapshot: snapshot, configuration: configuration, phase: phase) { [weak self] in
+            self?.mutationRevision &+= 1
+        }
+    }
 
     var availableTargetsProvider: (() -> Set<String>?)?
     var onWarnings: (([BridgeIssue]) -> Void)?
@@ -195,7 +223,7 @@ final class GroupConfiguration {
             let globalKey = Key(sourceId: snapshot.sourceId, scope: .global)
             if entries[globalKey] == nil {
                 let configuration = baseline(for: snapshot)
-                entries[globalKey] = Entry(
+                entries[globalKey] = makeEntry(
                     snapshot: snapshot,
                     configuration: configuration,
                     phase: phase(for: snapshot)
@@ -250,7 +278,7 @@ final class GroupConfiguration {
             let key = Key(sourceId: snapshot.sourceId, scope: scope)
             guard entries[key] == nil else { continue }
             let configuration = persistedConfigurations[key] ?? emptyProjectConfiguration()
-            entries[key] = Entry(snapshot: snapshot, configuration: configuration, phase: phase(for: snapshot))
+            entries[key] = makeEntry(snapshot: snapshot, configuration: configuration, phase: phase(for: snapshot))
             if persistedConfigurations[key] == nil {
                 didInitialize = true
             }
@@ -264,6 +292,11 @@ final class GroupConfiguration {
     }
 
     func enabledGroupCount(for scope: ProjectScopeSelection, sourceIds: [String]) -> Int {
+        let rev = mutationRevision
+        let cacheKey = EnabledCountCacheKey(mutationRevision: rev, scope: scope, sourceIds: sourceIds)
+        if let cached = enabledGroupCountCache[cacheKey] {
+            return cached
+        }
         var count = 0
         for sourceId in sourceIds {
             let key = Key(sourceId: sourceId, scope: scope)
@@ -283,6 +316,10 @@ final class GroupConfiguration {
                 count += 1
             }
         }
+        if enabledGroupCountCache.count >= 64 {
+            enabledGroupCountCache.removeAll(keepingCapacity: true)
+        }
+        enabledGroupCountCache[cacheKey] = count
         return count
     }
 
@@ -395,7 +432,7 @@ final class GroupConfiguration {
         let configuration = key.scope == .global
             ? (persistedConfigurations[key] ?? baseline(for: snapshot))
             : (persistedConfigurations[key] ?? emptyProjectConfiguration())
-        let entry = Entry(snapshot: snapshot, configuration: configuration, phase: phase(for: snapshot))
+        let entry = makeEntry(snapshot: snapshot, configuration: configuration, phase: phase(for: snapshot))
         entries[key] = entry
         return entry
     }

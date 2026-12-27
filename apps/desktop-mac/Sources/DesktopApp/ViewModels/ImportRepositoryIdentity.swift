@@ -1,6 +1,28 @@
 import Foundation
 
 enum ImportRepositoryIdentity {
+    private static let sshGitHubRegex = try? NSRegularExpression(
+        pattern: #"^git@github\.com:([a-z0-9](?:[a-z0-9-]*[a-z0-9])?)/([a-z0-9._-]+)/?$"#,
+        options: []
+    )
+    private static let shorthandGitHubRegex = try? NSRegularExpression(
+        pattern: #"^([a-z0-9](?:[a-z0-9-]*[a-z0-9])?)/([a-z0-9._-]+)/?$"#,
+        options: []
+    )
+    private static let ownerRegex = try? NSRegularExpression(
+        pattern: #"^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$"#,
+        options: []
+    )
+    private static let repoRegex = try? NSRegularExpression(
+        pattern: #"^[a-z0-9][a-z0-9._-]*$"#,
+        options: []
+    )
+    private static let reservedOwners: Set<String> = [
+        ".", "..", "app", "apps", "build", "dist", "doc", "docs",
+        "package", "packages", "script", "scripts", "source", "sources",
+        "src", "test", "tests"
+    ]
+
     static func normalizedGitHubRepo(_ value: String?) -> String? {
         let trimmed = (value ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
@@ -9,7 +31,8 @@ enum ImportRepositoryIdentity {
 
         let lowered = trimmed.lowercased()
 
-        if let components = URLComponents(string: lowered),
+        if lowered.hasPrefix("https://github.com/"),
+           let components = URLComponents(string: lowered),
            components.scheme == "https",
            components.host == "github.com",
            components.query == nil,
@@ -21,19 +44,22 @@ enum ImportRepositoryIdentity {
             }
         }
 
-        if let sshRepo = normalizedRegexGitHubRepo(
-            lowered,
-            pattern: #"^git@github\.com:([a-z0-9](?:[a-z0-9-]*[a-z0-9])?)/([a-z0-9._-]+)/?$"#,
-            rejectsReservedOwner: false
-        ) {
+        if lowered.hasPrefix("git@github.com:"),
+           let sshRepo = normalizedRegexGitHubRepo(
+               lowered,
+               regex: sshGitHubRegex,
+               rejectsReservedOwner: false
+           ) {
             return sshRepo
         }
 
-        if let shorthandRepo = normalizedRegexGitHubRepo(
-            lowered,
-            pattern: #"^([a-z0-9](?:[a-z0-9-]*[a-z0-9])?)/([a-z0-9._-]+)/?$"#,
-            rejectsReservedOwner: true
-        ) {
+        if lowered.contains("/"),
+           !lowered.contains("://"),
+           let shorthandRepo = normalizedRegexGitHubRepo(
+               lowered,
+               regex: shorthandGitHubRegex,
+               rejectsReservedOwner: true
+           ) {
             return shorthandRepo
         }
 
@@ -51,10 +77,10 @@ enum ImportRepositoryIdentity {
 
     private static func normalizedRegexGitHubRepo(
         _ lowered: String,
-        pattern: String,
+        regex: NSRegularExpression?,
         rejectsReservedOwner: Bool
     ) -> String? {
-        guard let regex = try? NSRegularExpression(pattern: pattern, options: []) else {
+        guard let regex else {
             return nil
         }
 
@@ -74,18 +100,23 @@ enum ImportRepositoryIdentity {
 
     private static func normalizedRepo(owner: String, repo rawRepo: String, rejectsReservedOwner: Bool) -> String? {
         let repo = rawRepo.hasSuffix(".git") ? String(rawRepo.dropLast(4)) : rawRepo
-        let reservedOwners = Set([".", "..", "app", "apps", "build", "dist", "doc", "docs", "package", "packages", "script", "scripts", "source", "sources", "src", "test", "tests"])
         guard !owner.isEmpty,
               owner.count <= 39,
-              owner.range(of: #"^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$"#, options: .regularExpression) != nil,
+              matches(owner, regex: ownerRegex),
               (!rejectsReservedOwner || !reservedOwners.contains(owner)),
               !repo.isEmpty,
               repo != ".",
               repo != "..",
-              repo.range(of: #"^[a-z0-9][a-z0-9._-]*$"#, options: .regularExpression) != nil else {
+              matches(repo, regex: repoRegex) else {
             return nil
         }
 
         return importRecommendationAlias("\(owner)/\(repo)")
+    }
+
+    private static func matches(_ text: String, regex: NSRegularExpression?) -> Bool {
+        guard let regex else { return false }
+        let range = NSRange(text.startIndex..<text.endIndex, in: text)
+        return regex.firstMatch(in: text, options: [], range: range) != nil
     }
 }

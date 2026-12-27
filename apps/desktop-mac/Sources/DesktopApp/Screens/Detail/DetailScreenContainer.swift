@@ -62,6 +62,8 @@ final class DetailScreenContainer {
     var onOpenGroupDetail: ((String) -> Void)?
     var onUpgradeLegacyCollection: ((String) -> Void)?
     private var cachedDetailViewModel: DetailViewModel?
+    private var cachedPrivateNotesRevision: UInt64?
+    private var cachedPrivateNotes: [String: PrivateNote] = [:]
     private var cachedDocumentsByRenderCacheKey: [String: DocumentTab] = [:]
     private var documentTasksByRenderCacheKey: [String: Task<DocumentTab?, Never>] = [:]
     private var securityScanTokensByLeafId: [String: UInt64] = [:]
@@ -251,9 +253,13 @@ final class DetailScreenContainer {
     }
 
     func privateNote(sourceId: String, leafId: String? = nil) -> String {
-        _ = screenState.privateNoteRevision
+        let revision = screenState.privateNoteRevision
+        if cachedPrivateNotesRevision != revision {
+            cachedPrivateNotes = workspaceMemoryStore.privateNotes
+            cachedPrivateNotesRevision = revision
+        }
         let key = leafId.map { "skill:\(sourceId)\u{0}\($0)" } ?? "source:\(sourceId)"
-        return workspaceMemoryStore.privateNote(for: key)?.text ?? ""
+        return cachedPrivateNotes[key]?.text ?? ""
     }
 
     @discardableResult
@@ -348,6 +354,9 @@ final class DetailScreenContainer {
 
     var detailRevision: String? {
         guard let sourceId else { return nil }
+        if cachedDetailSourceId == sourceId, let cachedDetailRevision {
+            return cachedDetailRevision
+        }
         return detailSnapshot(sourceId)?.revision
     }
 

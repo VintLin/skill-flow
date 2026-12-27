@@ -14,15 +14,30 @@ final class ImportLogic {
     private var importPreparationTokensByGroupId: [String: UInt64] = [:]
     private var importPreparationTokenSeed: UInt64 = 0
 
-    var importSubmittedQuery: String = ""
-    var importSearchPhase: ImportLoadPhase = .idle
-    var importPageMode: ImportPageMode = .recommended
-    var recommendedImportGroups: [ImportGroupItem] = []
-    var localImportGroups: [ImportGroupItem] = []
-    var localImportScanPhase: ImportLoadPhase = .idle
+    private(set) var mutationRevision: UInt64 = 0
+    var importSubmittedQuery: String = "" {
+        didSet { if importSubmittedQuery != oldValue { mutationRevision &+= 1 } }
+    }
+    var importSearchPhase: ImportLoadPhase = .idle {
+        didSet { if importSearchPhase != oldValue { mutationRevision &+= 1 } }
+    }
+    var importPageMode: ImportPageMode = .recommended {
+        didSet { if importPageMode != oldValue { mutationRevision &+= 1 } }
+    }
+    var recommendedImportGroups: [ImportGroupItem] = [] {
+        didSet { mutationRevision &+= 1 }
+    }
+    var localImportGroups: [ImportGroupItem] = [] {
+        didSet { mutationRevision &+= 1 }
+    }
+    var localImportScanPhase: ImportLoadPhase = .idle {
+        didSet { if localImportScanPhase != oldValue { mutationRevision &+= 1 } }
+    }
     var localFolderPreviewItem: ImportGroupItem?
     var localFolderPreviewPhase: ImportLoadPhase = .idle
-    var searchImportGroups: [ImportGroupItem] = []
+    var searchImportGroups: [ImportGroupItem] = [] {
+        didSet { mutationRevision &+= 1 }
+    }
     private let queryFacade: any DesktopImportQuerying
     private let commandFacade: any DesktopImportCommanding
     private let recommendationsProvider: () -> [ImportRecommendationEntry]
@@ -584,6 +599,12 @@ final class ImportLogic {
             }
     }
 
+    private static let recommendationKeyRegexes: [NSRegularExpression] = [
+        #"^https?://github\.com/([^/\s]+)/([^/\s]+?)(?:\.git)?$"#,
+        #"^git@github\.com:([^/\s]+)/([^/\s]+?)(?:\.git)$"#,
+        #"^([^/\s]+)/([^/\s]+?)(?:\.git)?$"#,
+    ].compactMap { try? NSRegularExpression(pattern: $0, options: [.caseInsensitive]) }
+
     private static func normalizedImportRecommendationKey(_ value: String) -> String {
         if let normalizedRepo = ImportRepositoryIdentity.normalizedGitHubRepo(value) {
             return normalizedRepo
@@ -597,17 +618,9 @@ final class ImportLogic {
         let lowered = trimmed
             .lowercased()
             .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        let patterns = [
-            #"^https?://github\.com/([^/\s]+)/([^/\s]+?)(?:\.git)?$"#,
-            #"^git@github\.com:([^/\s]+)/([^/\s]+?)(?:\.git)$"#,
-            #"^([^/\s]+)/([^/\s]+?)(?:\.git)?$"#,
-        ]
+        let range = NSRange(lowered.startIndex..<lowered.endIndex, in: lowered)
 
-        for pattern in patterns {
-            guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else {
-                continue
-            }
-            let range = NSRange(lowered.startIndex..<lowered.endIndex, in: lowered)
+        for regex in recommendationKeyRegexes {
             guard let match = regex.firstMatch(in: lowered, options: [], range: range),
                   let ownerRange = Range(match.range(at: 1), in: lowered),
                   let repoRange = Range(match.range(at: 2), in: lowered) else {

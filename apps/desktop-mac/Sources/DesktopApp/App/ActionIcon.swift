@@ -60,12 +60,56 @@ enum ActionIcon: String, Equatable {
         guard let resolvedImage else {
             return nil
         }
-        resolvedImage.isTemplate = isTemplate
-        if let size {
-            resolvedImage.size = NSSize(width: size, height: size)
+        let finalImage: NSImage
+        if let size, isTemplate, self != .searchSubmitEnter, self != .rename {
+            finalImage = Self.rasterizedBitmap(from: resolvedImage, pointSize: size, isTemplate: true)
+        } else {
+            resolvedImage.isTemplate = isTemplate
+            if let size {
+                resolvedImage.size = NSSize(width: size, height: size)
+            }
+            finalImage = resolvedImage
         }
-        Self.imageVariantCache.setObject(resolvedImage, forKey: cacheKey as NSString)
-        return resolvedImage
+        Self.imageVariantCache.setObject(finalImage, forKey: cacheKey as NSString)
+        return finalImage
+    }
+
+    private static func rasterizedBitmap(from source: NSImage, pointSize: CGFloat, isTemplate: Bool) -> NSImage {
+        let scale: CGFloat = 2.0
+        let pixelSize = max(1, Int(ceil(pointSize * scale)))
+        guard let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
+              let context = CGContext(
+                  data: nil,
+                  width: pixelSize,
+                  height: pixelSize,
+                  bitsPerComponent: 8,
+                  bytesPerRow: pixelSize * 4,
+                  space: colorSpace,
+                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+              )
+        else {
+            source.isTemplate = isTemplate
+            source.size = NSSize(width: pointSize, height: pointSize)
+            return source
+        }
+        let graphicsContext = NSGraphicsContext(cgContext: context, flipped: false)
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = graphicsContext
+        source.draw(
+            in: NSRect(x: 0, y: 0, width: pixelSize, height: pixelSize),
+            from: .zero,
+            operation: .sourceOver,
+            fraction: 1.0
+        )
+        NSGraphicsContext.restoreGraphicsState()
+        guard let cgImage = context.makeImage() else {
+            source.isTemplate = isTemplate
+            source.size = NSSize(width: pointSize, height: pointSize)
+            return source
+        }
+        let bitmap = NSImage(cgImage: cgImage, size: NSSize(width: pointSize, height: pointSize))
+        bitmap.isTemplate = isTemplate
+        return bitmap
     }
 
     func symbolImage(size: CGFloat? = nil, foreground: NSColor) -> NSImage? {

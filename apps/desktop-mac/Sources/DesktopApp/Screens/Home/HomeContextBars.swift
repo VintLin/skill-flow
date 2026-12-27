@@ -287,10 +287,14 @@ struct HomeAgentContextBar: View {
         L10n.string(key, locale: locale, arguments: arguments)
     }
 
-    private static func formattedNumber(_ value: Int) -> String {
+    private static let decimalNumberFormatter: NumberFormatter = {
         let formatter = NumberFormatter()
         formatter.numberStyle = .decimal
-        return formatter.string(from: NSNumber(value: value)) ?? "\(value)"
+        return formatter
+    }()
+
+    private static func formattedNumber(_ value: Int) -> String {
+        decimalNumberFormatter.string(from: NSNumber(value: value)) ?? "\(value)"
     }
 }
 

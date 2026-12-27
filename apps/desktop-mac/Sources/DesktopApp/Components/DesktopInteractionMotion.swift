@@ -53,58 +53,9 @@ private struct DesktopMotionButtonStyle: ButtonStyle {
     let isActive: Bool
 
     func makeBody(configuration: Configuration) -> some View {
-        DesktopMotionButtonStyledLabel(
-            label: configuration.label,
-            kind: kind,
-            theme: theme,
-            accent: accent,
-            isEnabled: isEnabled,
-            isActive: isActive,
-            isPressed: configuration.isPressed
-        )
-    }
-}
-
-private struct DesktopMotionButtonStyledLabel<Label: View>: View {
-    let label: Label
-    let kind: DesktopMotionButtonKind
-    let theme: DesktopThemeMode
-    let accent: DesktopAccentColor
-    let isEnabled: Bool
-    let isActive: Bool
-    let isPressed: Bool
-
-    @State private var isHovered = false
-
-    private var overlayOpacity: Double {
-        guard isEnabled, !isActive else { return 0 }
-        return isHovered ? DesktopMotionTokens.rowHoverOpacityDelta : 0
-    }
-
-    private var scale: CGFloat {
-        guard isEnabled else { return 1 }
-        return isPressed ? DesktopMotionTokens.buttonPressScale : 1
-    }
-
-    var body: some View {
-        label
-            .scaleEffect(scale)
-            .overlay {
-                if overlayOpacity > 0 {
-                    RoundedRectangle(cornerRadius: kind.cornerRadius)
-                        .fill(AppTheme.toolbarButtonBackground(for: theme))
-                        .opacity(overlayOpacity)
-                }
-            }
-            .animation(.easeOut(duration: DesktopMotionTokens.hoverDuration), value: isHovered)
-            .animation(.easeInOut(duration: DesktopMotionTokens.pressDuration), value: isPressed)
-            .onHover { hovering in
-                guard isEnabled, !isActive else {
-                    if isHovered { isHovered = false }
-                    return
-                }
-                if isHovered != hovering { isHovered = hovering }
-            }
+        configuration.label
+            .scaleEffect(isEnabled && configuration.isPressed ? DesktopMotionTokens.buttonPressScale : 1)
+            .opacity(isEnabled && configuration.isPressed ? 0.86 : 1)
     }
 }
 
@@ -192,14 +143,9 @@ private struct DesktopMotionChipStyle: ButtonStyle {
     let isSelected: Bool
 
     func makeBody(configuration: Configuration) -> some View {
-        DesktopMotionChipStyledLabel(
-            label: configuration.label,
-            theme: theme,
-            accent: accent,
-            isEnabled: isEnabled,
-            isSelected: isSelected,
-            isPressed: configuration.isPressed
-        )
+        configuration.label
+            .scaleEffect(isEnabled && configuration.isPressed ? DesktopMotionTokens.chipPressScale : 1)
+            .opacity(isEnabled && configuration.isPressed ? 0.88 : 1)
     }
 }
 
@@ -211,50 +157,5 @@ private struct DesktopRowHoverPassthroughModifier: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-    }
-}
-
-private struct DesktopMotionChipStyledLabel<Label: View>: View {
-    let label: Label
-    let theme: DesktopThemeMode
-    let accent: DesktopAccentColor
-    let isEnabled: Bool
-    let isSelected: Bool
-    let isPressed: Bool
-
-    @State private var isHovered = false
-
-    private var scale: CGFloat {
-        guard isEnabled else { return 1 }
-        return isPressed ? DesktopMotionTokens.chipPressScale : 1
-    }
-
-    private var overlayOpacity: Double {
-        guard isEnabled else { return 0 }
-        if isSelected {
-            return isHovered ? 0.03 : 0
-        }
-        return isHovered ? DesktopMotionTokens.rowHoverOpacityDelta : 0
-    }
-
-    var body: some View {
-        label
-            .scaleEffect(scale)
-            .overlay {
-                if overlayOpacity > 0 {
-                    RoundedRectangle(cornerRadius: 8)
-                        .fill(AppTheme.toolbarButtonBackground(for: theme))
-                        .opacity(overlayOpacity)
-                }
-            }
-            .animation(.easeOut(duration: DesktopMotionTokens.hoverDuration), value: isHovered)
-            .animation(.easeInOut(duration: DesktopMotionTokens.pressDuration), value: isPressed)
-            .onHover { hovering in
-                guard isEnabled else {
-                    if isHovered { isHovered = false }
-                    return
-                }
-                if isHovered != hovering { isHovered = hovering }
-            }
     }
 }
