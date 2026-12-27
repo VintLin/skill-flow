@@ -86,7 +86,12 @@ final class ImportScreenContainer {
     /// Resolves the latest rescanned `ImportViewModel.Card` by stable ID at action time so
     /// closures captured across `.equatable()` view skips never submit stale hashes/payloads.
     func latestCard(id: String, fallback: ImportViewModel.Card) -> ImportViewModel.Card {
-        cachedCardsById[id] ?? fallback
+        if let folderItem = mainViewModel.localFolderPreviewItem,
+           folderItem.id == id,
+           let folderCard = localFolderPreviewCard(locale: .current) {
+            return folderCard
+        }
+        return cachedCardsById[id] ?? fallback
     }
 
     func refreshIgnoredLocalPaths() {
@@ -227,7 +232,7 @@ final class ImportScreenContainer {
                     ExternalCandidateDisposition(
                         candidateId: "\(cardId):\(path)",
                         realPath: path,
-                        contentHash: "",
+                        contentHash: "local-ignore:\(path)",
                         disposition: "ignored",
                         updatedAt: now
                     )
@@ -245,6 +250,7 @@ final class ImportScreenContainer {
     }
 
     func ignoreExternalCandidates(_ candidates: [SourceManagement.ExternalSkillCandidate]) {
+        screenState.ignoredLocalPaths.formUnion(candidates.map(\.path))
         for candidate in candidates {
             mainViewModel.ignoreExternalCandidate(candidate)
         }

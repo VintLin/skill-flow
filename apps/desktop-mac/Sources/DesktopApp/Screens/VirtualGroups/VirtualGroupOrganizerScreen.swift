@@ -223,6 +223,30 @@ struct VirtualGroupOrganizerDraft: Equatable, Sendable {
         return VirtualGroupUpsertInput(groupId: groupId, displayName: trimmedName)
     }
 
+    /// Merges a rename into any pending or previously failed full-membership upsert for the same group
+    /// so renaming after a failed membership save never drops the unpersisted membership edits.
+    static func mergeRename(
+        displayName: String,
+        groupId: String,
+        pending: VirtualGroupUpsertInput?,
+        lastFailed: VirtualGroupUpsertInput?
+    ) -> VirtualGroupUpsertInput {
+        let baseFull = [pending, lastFailed]
+            .compactMap { $0 }
+            .first { $0.groupId == groupId && ($0.wholeSourceIds != nil || $0.leafRefs != nil) }
+        if let baseFull {
+            return VirtualGroupUpsertInput(
+                groupId: baseFull.groupId,
+                displayName: displayName,
+                wholeSourceIds: baseFull.wholeSourceIds,
+                leafRefs: baseFull.leafRefs,
+                explicitOriginLeafRefs: baseFull.explicitOriginLeafRefs,
+                includeExceptions: baseFull.includeExceptions
+            )
+        }
+        return VirtualGroupUpsertInput(groupId: groupId, displayName: displayName)
+    }
+
     func buildUpsertInput(in catalog: VirtualGroupCatalogPayload) -> VirtualGroupUpsertInput {
         let trimmedName = displayName.trimmingCharacters(in: .whitespacesAndNewlines)
         let sortedWholeSourceIds = wholeSourceIds.sorted()
@@ -542,7 +566,7 @@ struct VirtualGroupOrganizerScreen: View {
                                 let isSelected = selection == .legacyCollection(legacy.id)
                                 Button {
                                     Task {
-                                        await flushPendingAutoSave()
+                                        guard await flushPendingAutoSave() else { return }
                                         selectLegacyCollection(legacy.id)
                                     }
                                 } label: {
@@ -1594,8 +1618,10 @@ struct VirtualGroupOrganizerScreen: View {
             guard await flushPendingAutoSave() else { return }
         }
         if silentToast {
-            _ = await viewModel.loadVirtualGroupCatalog()
-            guard VirtualGroupOrganizerDraft.isConfirmedRulelessEmptyGroup(group.id, in: viewModel.virtualGroupCatalog) else {
+            guard let refreshedCatalog = await viewModel.loadVirtualGroupCatalog() else {
+                return
+            }
+            guard VirtualGroupOrganizerDraft.isConfirmedRulelessEmptyGroup(group.id, in: refreshedCatalog) else {
                 groupPendingDissolve = group
                 isDissolveConfirmPresented = true
                 return
@@ -1664,20 +1690,12 @@ struct VirtualGroupOrganizerScreen: View {
     }
 
     private func enqueueNameOnlyAutoSave(displayName: String, groupId: String) {
-        if let pending = pendingAutoSaveInput,
-           pending.groupId == groupId,
-           pending.wholeSourceIds != nil || pending.leafRefs != nil {
-            pendingAutoSaveInput = VirtualGroupUpsertInput(
-                groupId: pending.groupId,
-                displayName: displayName,
-                wholeSourceIds: pending.wholeSourceIds,
-                leafRefs: pending.leafRefs,
-                explicitOriginLeafRefs: pending.explicitOriginLeafRefs,
-                includeExceptions: pending.includeExceptions
-            )
-        } else {
-            pendingAutoSaveInput = VirtualGroupUpsertInput(groupId: groupId, displayName: displayName)
-        }
+        pendingAutoSaveInput = VirtualGroupOrganizerDraft.mergeRename(
+            displayName: displayName,
+            groupId: groupId,
+            pending: pendingAutoSaveInput,
+            lastFailed: lastFailedAutoSaveInput
+        )
         lastFailedAutoSaveInput = nil
         autoSaveState = .saving
         startAutoSaveWorkerIfNeeded()

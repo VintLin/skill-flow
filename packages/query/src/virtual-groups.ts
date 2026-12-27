@@ -69,9 +69,18 @@ export function editGroup(state: StateStoreState, input: VirtualGroupInput, appe
     if (input.includeExceptions) {
       rules[sourceId] = { defaultGroupId: id };
     } else if (!append && existingRule?.leafOwners) {
-      // Clear stale origin exclusions (null) on full upsert; explicitOriginLeafRefs below re-asserts active ones.
+      // Clear stale origin exclusions (null) only for currently visible leaves;
+      // explicitOriginLeafRefs below re-asserts active visible exclusions while preserving
+      // explicit origin exclusions for temporarily missing skills.
+      const visiblePathsForSource = new Set(
+        lockFile.leafInventory
+          .filter(item => item.valid && item.sourceId === sourceId)
+          .map(item => normalizedRelativePath(item.relativePath)),
+      );
       const keptLeafOwners = Object.fromEntries(
-        Object.entries(existingRule.leafOwners).filter(([, owner]) => owner !== null),
+        Object.entries(existingRule.leafOwners).filter(([key, owner]) =>
+          owner !== null || !visiblePathsForSource.has(normalizedRelativePath(key)),
+        ),
       );
       rules[sourceId] = {
         ...existingRule,

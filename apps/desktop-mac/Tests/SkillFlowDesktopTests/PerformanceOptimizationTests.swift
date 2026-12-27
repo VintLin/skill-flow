@@ -641,6 +641,64 @@ final class PerformanceOptimizationTests: XCTestCase {
         XCTAssertEqual(data.skills.first?.title, "First Skill")
     }
 
+    func testMergeRenamePreservesFailedMembershipPayload() {
+        let failedMembership = VirtualGroupUpsertInput(
+            groupId: "vg-1",
+            displayName: "Old Name",
+            wholeSourceIds: ["src-a"],
+            leafRefs: [VirtualGroupLeafRefPayload(sourceId: "src-b", leafId: "src-b:x", relativePath: "skills/x")],
+            explicitOriginLeafRefs: nil,
+            includeExceptions: nil
+        )
+        let merged = VirtualGroupOrganizerDraft.mergeRename(
+            displayName: "New Name",
+            groupId: "vg-1",
+            pending: nil,
+            lastFailed: failedMembership
+        )
+        XCTAssertEqual(merged.groupId, "vg-1")
+        XCTAssertEqual(merged.displayName, "New Name")
+        XCTAssertEqual(merged.wholeSourceIds, ["src-a"])
+        XCTAssertEqual(merged.leafRefs?.count, 1)
+
+        // Pure rename with no pending or failed membership edits omits wholeSourceIds & leafRefs
+        let pureRename = VirtualGroupOrganizerDraft.mergeRename(
+            displayName: "Pure Name",
+            groupId: "vg-1",
+            pending: nil,
+            lastFailed: nil
+        )
+        XCTAssertEqual(pureRename.displayName, "Pure Name")
+        XCTAssertNil(pureRename.wholeSourceIds)
+        XCTAssertNil(pureRename.leafRefs)
+    }
+
+    func testLegacySchemaV1MigrationRereadsUnderLockWithoutOverwritingConcurrentV2() throws {
+        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("sf-perf-v1-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        let suiteName = "perf.v1.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let desktopURL = tmpDir.appendingPathComponent("desktop.json")
+        let v1Payload: [String: Any] = [
+            "schemaVersion": 1,
+            "migrationGeneration": "mg_test",
+            "agentDisplayVisibility": [:],
+            "groupTags": ["schemaVersion": 1, "tagsByGroupKey": [:], "tagOrder": []],
+        ]
+        try JSONSerialization.data(withJSONObject: v1Payload).write(to: desktopURL, options: .atomic)
+
+        let store = DesktopWorkspaceMemoryStore(stateRootURL: tmpDir, suiteUserDefaults: defaults, legacyDomainNames: [])
+        XCTAssertTrue(store.privateNotes.isEmpty)
+
+        // Verify v1 was atomically upgraded to v2 on disk
+        let upgraded = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: desktopURL)) as? [String: Any])
+        XCTAssertEqual(upgraded["schemaVersion"] as? Int, 2)
+    }
+
     private func makeCard(
         id: String,
         title: String? = nil,

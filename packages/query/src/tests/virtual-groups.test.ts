@@ -258,4 +258,39 @@ describe.sequential("virtual groups", () => {
       "skills/one", "skills/two",
     ]);
   });
+
+  test("preserves explicit origin exclusions (null) for temporarily missing skills across unrelated edits", async () => {
+    const app = new SkillFlowApp();
+    const root = await source(app, "pkg", ["one", "two", "three"]);
+    const { group } = unwrap(await app.upsertVirtualGroup({
+      displayName: "Whole With Exclusion",
+      wholeSourceIds: ["pkg"],
+      explicitOriginLeafRefs: [{ sourceId: "pkg", relativePath: "skills/two" }],
+    }));
+    expect((await read()).manifest.groupOwnershipBySourceId?.pkg?.leafOwners?.["skills/two"]).toBeNull();
+
+    // Skill "two" temporarily disappears on disk and source updates
+    await fs.rm(path.join(root, "skills", "two"), { recursive: true, force: true });
+    unwrap(await app.updateSource("pkg"));
+    expect((await read()).manifest.groupOwnershipBySourceId?.pkg?.leafOwners?.["skills/two"]).toBeNull();
+
+    // Unrelated membership edit on the whole-source group (UI only sees visible leaves one & three)
+    unwrap(await app.upsertVirtualGroup({
+      groupId: group.id,
+      displayName: "Whole With Exclusion",
+      wholeSourceIds: ["pkg"],
+      leafRefs: [],
+      explicitOriginLeafRefs: [{ sourceId: "pkg", relativePath: "skills/three" }],
+    }));
+    expect((await read()).manifest.groupOwnershipBySourceId?.pkg?.leafOwners?.["skills/two"]).toBeNull();
+    expect((await read()).manifest.groupOwnershipBySourceId?.pkg?.leafOwners?.["skills/three"]).toBeNull();
+
+    // When skill "two" returns, it must remain in its original source (null), not be sucked back into the group
+    await writeRepoFiles(root, file("two"));
+    unwrap(await app.updateSource("pkg"));
+    expect(unwrap(await app.inspectSource(group.id)).leafs.map(leaf => leaf.relativePath)).toEqual(["skills/one"]);
+    expect(unwrap(await app.inspectSource("pkg")).leafs.map(leaf => leaf.relativePath).sort()).toEqual([
+      "skills/three", "skills/two",
+    ]);
+  });
 });

@@ -563,40 +563,72 @@ struct DesktopWorkspaceMemoryStore {
             }
             return file
         }
-        if var legacy = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+        if let legacy = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
            (legacy["schemaVersion"] as? Int) == 1 {
-            legacy["schemaVersion"] = DesktopWorkspaceFile.currentSchemaVersion
-            legacy["privateNotesByKey"] = [String: Any]()
-            if let migratedData = try? JSONSerialization.data(withJSONObject: legacy),
-               let migrated = try? decoder.decode(DesktopWorkspaceFile.self, from: migratedData),
-               migrated.migrationGeneration.hasPrefix("mg_") {
-                captureUnknownTopLevelFields(from: migratedData)
-                let persistMigrated: () throws -> Void = {
-                    try migratedData.write(to: fileURL, options: .atomic)
-                    if let writtenSignature = DesktopWorkspaceFileCache.fileSignature(atPath: path) {
+            let migrateLocked: () throws -> DesktopWorkspaceFile? = {
+                // Re-read under lock so a concurrent v2 writer is never overwritten by a stale v1 snapshot.
+                guard let lockedRead = DesktopWorkspaceFileCache.readFileWithBoundSignature(atPath: path) else {
+                    DesktopWorkspaceFileCache.shared.invalidate(forPath: path)
+                    return nil
+                }
+                if let currentV2 = try? self.decoder.decode(DesktopWorkspaceFile.self, from: lockedRead.data),
+                   currentV2.schemaVersion == DesktopWorkspaceFile.currentSchemaVersion,
+                   currentV2.migrationGeneration.hasPrefix("mg_"),
+                   currentV2.groupTags.schemaVersion <= GroupTagCollection.currentSchemaVersion {
+                    self.captureUnknownTopLevelFields(from: lockedRead.data)
+                    if let lockedSig = lockedRead.signature {
                         DesktopWorkspaceFileCache.shared.store(
                             DesktopWorkspaceFileCache.Entry(
-                                signature: writtenSignature,
-                                file: migrated,
+                                signature: lockedSig,
+                                file: currentV2,
                                 unknownTopLevelValues: self.unknownTopLevelSnapshot.values
                             ),
                             forPath: path
                         )
-                    } else {
-                        DesktopWorkspaceFileCache.shared.invalidate(forPath: path)
                     }
+                    return currentV2
                 }
-                do {
-                    if isLockHeld {
-                        try persistMigrated()
-                    } else {
-                        try withDesktopFileLock(stateRootURL: stateRootURL, persistMigrated)
-                    }
-                } catch {
+                guard var lockedLegacy = (try? JSONSerialization.jsonObject(with: lockedRead.data)) as? [String: Any],
+                      (lockedLegacy["schemaVersion"] as? Int) == 1 else {
+                    DesktopWorkspaceFileCache.shared.invalidate(forPath: path)
+                    return nil
+                }
+                lockedLegacy["schemaVersion"] = DesktopWorkspaceFile.currentSchemaVersion
+                if lockedLegacy["privateNotesByKey"] == nil {
+                    lockedLegacy["privateNotesByKey"] = [String: Any]()
+                }
+                guard let migratedData = try? JSONSerialization.data(withJSONObject: lockedLegacy),
+                      let migrated = try? self.decoder.decode(DesktopWorkspaceFile.self, from: migratedData),
+                      migrated.migrationGeneration.hasPrefix("mg_") else {
+                    DesktopWorkspaceFileCache.shared.invalidate(forPath: path)
+                    return nil
+                }
+                self.captureUnknownTopLevelFields(from: migratedData)
+                try migratedData.write(to: fileURL, options: .atomic)
+                if let writtenSignature = DesktopWorkspaceFileCache.fileSignature(atPath: path) {
+                    DesktopWorkspaceFileCache.shared.store(
+                        DesktopWorkspaceFileCache.Entry(
+                            signature: writtenSignature,
+                            file: migrated,
+                            unknownTopLevelValues: self.unknownTopLevelSnapshot.values
+                        ),
+                        forPath: path
+                    )
+                } else {
                     DesktopWorkspaceFileCache.shared.invalidate(forPath: path)
                 }
                 return migrated
             }
+            do {
+                if let result = isLockHeld
+                    ? try migrateLocked()
+                    : try withDesktopFileLock(stateRootURL: stateRootURL, migrateLocked) {
+                    return result
+                }
+            } catch {
+                DesktopWorkspaceFileCache.shared.invalidate(forPath: path)
+            }
+            return nil
         }
         DesktopWorkspaceFileCache.shared.invalidate(forPath: path)
         if FileManager.default.fileExists(atPath: path) { backupInvalidDesktopFile(fileURL, stateRootURL: stateRootURL) }
