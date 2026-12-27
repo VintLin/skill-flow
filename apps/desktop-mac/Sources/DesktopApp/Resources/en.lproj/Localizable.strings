@@ -157,6 +157,9 @@
 "settings.section.application_update" = "Application Update";
 "settings.row.current_version.title" = "Current version";
 "settings.row.current_version.description" = "Version bundled in this app build.";
+"settings.row.app_version.title" = "App version";
+"settings.row.auto_check_updates.title" = "Auto check updates";
+"settings.row.auto_check_updates.description" = "Automatically check GitHub Releases on launch and notify you when an update is available.";
 "settings.row.check_updates.title" = "Check for updates";
 "settings.row.check_updates.description.idle" = "Check the latest GitHub release for a newer version.";
 "settings.row.check_updates.description.checking" = "Checking GitHub Releases...";
@@ -356,7 +359,8 @@
 "update.feedback.updated" = "Updated";
 "update.feedback.up_to_date" = "Up to date";
 "import.mode.recommended" = "Recommended";
-"import.mode.local_scan" = "Local Discovery";
+"import.mode.local_scan" = "Agent Skills";
+"import.mode.local_import" = "Local Import";
 "import.local.button" = "Import Local";
 "import.local.button.help" = "Scan a local skill directory.";
 "import.local.panel.prompt" = "Import";
@@ -720,7 +724,7 @@
 "import.local.scanned_groups.title" = "Scanned Local Skill Packs";
 "import.local.scanned_groups.subtitle" = "Select skills and target agents to import into your workspace.";
 "import.empty.local_scan.title" = "All Local Skills Managed";
-"import.empty.local_scan.subtitle" = "Switch to Import Folder to add another local directory.";
+"import.empty.local_scan.subtitle" = "Switch to Local Import to add another local directory.";
 "import.local.status.version_conflict" = "Multiple versions found — choose one";
 "import.local.status.matched_origin" = "Upstream match found — choose version";
 "import.local.discovery.subtitle" = "Found in local agent folders";

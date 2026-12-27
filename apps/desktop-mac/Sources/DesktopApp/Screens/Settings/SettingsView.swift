@@ -20,7 +20,6 @@ struct SettingsView: View {
     private enum DropdownKind: Hashable {
         case accent
         case language
-        case updateMode
         case skillUpdateInterval
     }
 
@@ -120,14 +119,8 @@ struct SettingsView: View {
         viewModel.updateSnapshot.preferences.mode
     }
 
-    private var updateModeOptions: [DropdownOption] {
-        UpdateAutomationMode.allCases.map { mode in
-            DropdownOption(
-                id: mode.rawValue,
-                title: t("settings.option.update_mode.\(mode.rawValue)"),
-                swatch: nil
-            )
-        }
+    private var autoCheckUpdatesEnabled: Bool {
+        currentUpdateMode != .manual
     }
 
     private var skillUpdateIntervalOptions: [DropdownOption] {
@@ -147,15 +140,6 @@ struct SettingsView: View {
     private var appearanceSectionZIndex: Double {
         switch openDropdown {
         case .accent, .language:
-            return 20
-        default:
-            return 0
-        }
-    }
-
-    private var applicationUpdateSectionZIndex: Double {
-        switch openDropdown {
-        case .updateMode:
             return 20
         default:
             return 0
@@ -441,45 +425,64 @@ struct SettingsView: View {
                 settingsSection(
                     title: t("settings.section.app_and_maintenance"),
                     rows: {
-                        settingsRow(title: t("settings.row.current_version.title"), description: t("settings.row.current_version.description")) {
-                            HStack(spacing: 8) {
-                                Text(viewModel.currentVersion)
-                                    .font(.system(size: 12, weight: .semibold))
-                                    .foregroundStyle(AppTheme.textPrimary(for: theme))
-                                Button {
-                                    viewModel.openReleasePage()
-                                } label: {
-                                    HStack(spacing: 3) {
-                                        Text("Releases")
-                                            .font(.system(size: 11, weight: .medium))
-                                        Image(systemName: "arrow.up.forward.square")
-                                            .font(.system(size: 10, weight: .medium))
+                        HStack(alignment: .center, spacing: 16) {
+                            VStack(alignment: .leading, spacing: 3) {
+                                HStack(alignment: .center, spacing: 7) {
+                                    Text(t("settings.row.app_version.title"))
+                                        .font(.system(size: 13, weight: .semibold))
+                                        .foregroundStyle(AppTheme.textPrimary(for: theme))
+
+                                    Text("v\(viewModel.currentVersion)")
+                                        .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                                        .foregroundStyle(AppTheme.textPrimary(for: theme))
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 1.5)
+                                        .background(Self.controlBackground(for: .pageBackground, theme: theme))
+                                        .clipShape(RoundedRectangle(cornerRadius: 5))
+                                        .overlay {
+                                            RoundedRectangle(cornerRadius: 5)
+                                                .stroke(AppTheme.cardBorder(for: theme), lineWidth: 0.5)
+                                        }
+
+                                    Button {
+                                        viewModel.openReleasePage()
+                                    } label: {
+                                        HStack(spacing: 3) {
+                                            Text("Releases")
+                                                .font(.system(size: 11, weight: .medium))
+                                            Image(systemName: "arrow.up.forward.square")
+                                                .font(.system(size: 10, weight: .medium))
+                                        }
+                                        .foregroundStyle(AppTheme.brand(for: currentAccent, in: theme))
                                     }
-                                    .foregroundStyle(AppTheme.brand(for: currentAccent, in: theme))
+                                    .buttonStyle(.plain)
+                                    .help(t("settings.row.open_releases.description"))
                                 }
-                                .buttonStyle(.plain)
-                                .help(t("settings.row.open_releases.description"))
+
+                                Text(updateStatusDescription)
+                                    .font(.system(size: 11, weight: updateStatusIsHighlighted ? .medium : .regular))
+                                    .foregroundStyle(updateStatusColor)
                             }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+
+                            HStack {
+                                Spacer(minLength: 0)
+                                updateActionControl
+                            }
+                            .frame(width: controlColumnWidth, alignment: .trailing)
                         }
 
                         settingsRow(
-                            title: t("settings.row.update_mode.title"),
-                            description: t("settings.row.update_mode.description.\(currentUpdateMode.rawValue)"),
-                            elevated: openDropdown == .updateMode
+                            title: t("settings.row.auto_check_updates.title"),
+                            description: t("settings.row.auto_check_updates.description")
                         ) {
-                            dropdownControl(
-                                kind: .updateMode,
-                                selectionTitle: t("settings.option.update_mode.\(currentUpdateMode.rawValue)"),
-                                selectionSwatch: nil,
-                                options: updateModeOptions,
-                                selectedId: currentUpdateMode.rawValue,
-                                width: controlColumnWidth,
-                                onSelect: { updateAutomationMode($0) }
-                            )
-                        }
-
-                        settingsRow(title: t("settings.row.check_updates.title"), description: updateStatusDescription) {
-                            updateActionControl
+                            Toggle(t("settings.row.auto_check_updates.title"), isOn: Binding(
+                                get: { autoCheckUpdatesEnabled },
+                                set: { enabled in
+                                    setAutoCheckUpdatesEnabled(enabled)
+                                }
+                            ))
+                            .toggleStyle(SkillFlowSwitchToggleStyle(theme: theme, accent: currentAccent))
                         }
 
                         if viewModel.updateSnapshot.isBadgeDismissed && viewModel.updateSnapshot.isActive {
@@ -526,7 +529,6 @@ struct SettingsView: View {
                         }
                     }
                 )
-                .zIndex(applicationUpdateSectionZIndex)
             }
         }
         .frame(maxWidth: 900, alignment: .leading)
@@ -601,11 +603,30 @@ struct SettingsView: View {
         }
     }
 
-    private func updateAutomationMode(_ rawValue: String) {
-        guard let mode = UpdateAutomationMode(rawValue: rawValue) else { return }
+    private func setAutoCheckUpdatesEnabled(_ enabled: Bool) {
         var preferences = viewModel.updateSnapshot.preferences
-        preferences.mode = mode
+        preferences.mode = enabled ? .checkAndNotify : .manual
         viewModel.updater.updatePreferences(preferences)
+    }
+
+    private var updateStatusIsHighlighted: Bool {
+        switch updatePhase {
+        case .available, .readyToInstall:
+            return true
+        default:
+            return false
+        }
+    }
+
+    private var updateStatusColor: Color {
+        switch updatePhase {
+        case .available, .readyToInstall:
+            return AppTheme.brand(for: currentAccent, in: theme)
+        case .failed:
+            return AppTheme.statusWarning(for: theme)
+        default:
+            return AppTheme.textMuted(for: theme)
+        }
     }
 
     private func updateProgressButtonTitle(for step: PrepareStep) -> String {
@@ -683,7 +704,14 @@ struct SettingsView: View {
         case .restarting:
             return t("settings.row.check_updates.description.restarting")
         case let .failed(failure):
-            return failure.detailMessage ?? t("settings.row.check_updates.description.\(failure.stage.rawValue)_failed")
+            switch failure.stage {
+            case .check:
+                return t("settings.row.check_updates.description.failed")
+            case .download:
+                return t("settings.row.check_updates.description.download_failed")
+            case .install:
+                return t("settings.row.check_updates.description.install_failed")
+            }
         }
     }
 

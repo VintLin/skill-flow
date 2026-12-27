@@ -157,6 +157,9 @@
 "settings.section.application_update" = "アプリ更新";
 "settings.row.current_version.title" = "現在のバージョン";
 "settings.row.current_version.description" = "この app ビルドに含まれているバージョンです。";
+"settings.row.app_version.title" = "アプリバージョン";
+"settings.row.auto_check_updates.title" = "アップデートを自動確認";
+"settings.row.auto_check_updates.description" = "起動時や設定画面を開いたときに GitHub Releases の新バージョンを自動確認して通知します。";
 "settings.row.check_updates.title" = "更新を確認";
 "settings.row.check_updates.description.idle" = "GitHub Releases の最新バージョンを確認します。";
 "settings.row.check_updates.description.checking" = "GitHub Releases を確認中...";
@@ -356,7 +359,8 @@
 "update.feedback.updated" = "更新済み";
 "update.feedback.up_to_date" = "最新";
 "import.mode.recommended" = "おすすめ";
-"import.mode.local_scan" = "ローカル検出";
+"import.mode.local_scan" = "Agent 検出";
+"import.mode.local_import" = "ローカル";
 "import.local.button" = "ローカルをインポート";
 "import.local.button.help" = "ローカル Skill ディレクトリをスキャンします。";
 "import.local.panel.prompt" = "インポート";
@@ -718,7 +722,7 @@
 "import.local.scanned_groups.title" = "検出されたローカル Skill パック";
 "import.local.scanned_groups.subtitle" = "ワークスペースへインポートする Skill と対象 Agent を選択できます。";
 "import.empty.local_scan.title" = "未管理の Skill はありません";
-"import.empty.local_scan.subtitle" = "「フォルダをインポート」に切り替えて他のローカルフォルダを追加できます。";
+"import.empty.local_scan.subtitle" = "「ローカル」に切り替えて他のローカルフォルダを追加できます。";
 "import.local.status.version_conflict" = "複数バージョンあり — 1 つ選択";
 "import.local.status.matched_origin" = "上流リポジトリ一致 — バージョン選択";
 "import.local.discovery.subtitle" = "ローカル Agent フォルダから検出";

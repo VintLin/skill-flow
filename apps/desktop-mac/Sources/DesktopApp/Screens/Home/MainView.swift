@@ -1014,17 +1014,43 @@ struct MainView: View {
 
     private func importHeaderActions(forWindowWidth width: CGFloat) -> some View {
         HStack(spacing: Self.importHeaderItemSpacing(forWindowWidth: width)) {
-            importModeButton(.recommended, titleKey: "import.mode.recommended", icon: .importRecommended)
-            importModeButton(.localScan, titleKey: "import.mode.local_scan", icon: .importLocalScan)
+            importHeaderModeButton(
+                titleKey: "import.mode.recommended",
+                icon: .importRecommended,
+                isSelected: importContainer.importPageMode == .recommended,
+                badgeCount: 0
+            ) {
+                importContainer.setImportPageMode(.recommended)
+            }
+            importHeaderModeButton(
+                titleKey: "import.mode.local_scan",
+                icon: .importLocalScan,
+                isSelected: importContainer.importPageMode == .localScan
+                    && importContainer.localSubMode == .agentScan,
+                badgeCount: importContainer.localDiscoveryBadgeCount
+            ) {
+                importContainer.selectAgentScanMode()
+            }
+            importHeaderModeButton(
+                titleKey: "import.mode.local_import",
+                icon: .importLocal,
+                isSelected: importContainer.importPageMode == .localScan
+                    && importContainer.localSubMode == .importFolder,
+                badgeCount: 0
+            ) {
+                importContainer.selectLocalImportMode()
+            }
         }
     }
 
-    private func importModeButton(_ mode: ImportPageMode, titleKey: String, icon: ActionIcon) -> some View {
-        let isSelected = importContainer.importPageMode == mode
-        let badgeCount = mode == .localScan ? importContainer.localDiscoveryBadgeCount : 0
-        return Button {
-            importContainer.setImportPageMode(mode)
-        } label: {
+    private func importHeaderModeButton(
+        titleKey: String,
+        icon: ActionIcon,
+        isSelected: Bool,
+        badgeCount: Int,
+        action: @escaping () -> Void
+    ) -> some View {
+        return Button(action: action) {
             HStack(spacing: 7) {
                 actionIcon(icon, size: 13)
                     .foregroundStyle(isSelected ? AppTheme.brand(for: accent, in: theme) : AppTheme.textPrimary(for: theme))
@@ -2732,6 +2758,7 @@ extension MainView {
         let titles = [
             L10n.string("import.mode.recommended", locale: locale),
             L10n.string("import.mode.local_scan", locale: locale),
+            L10n.string("import.mode.local_import", locale: locale),
         ]
         return titles.reduce(CGFloat(0)) { total, title in
             total
@@ -2749,7 +2776,7 @@ extension MainView {
     ) -> CGFloat {
         let spacing = importHeaderItemSpacing(forWindowWidth: width)
         let searchActionWidth = includesSearchAction ? headerSearchActionButtonSize : 0
-        let spacingCount: CGFloat = includesSearchAction ? 7 : 6
+        let spacingCount: CGFloat = includesSearchAction ? 8 : 7
         return importHeaderLeadingWidth(forWindowWidth: width)
             + searchActionWidth
             + toolbarButtonSize

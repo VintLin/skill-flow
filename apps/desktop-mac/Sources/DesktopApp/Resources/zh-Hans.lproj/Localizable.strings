@@ -157,6 +157,9 @@
 "settings.section.application_update" = "应用更新";
 "settings.row.current_version.title" = "当前版本";
 "settings.row.current_version.description" = "当前应用内置的版本号。";
+"settings.row.app_version.title" = "应用版本";
+"settings.row.auto_check_updates.title" = "自动检查更新";
+"settings.row.auto_check_updates.description" = "启动和打开设置时自动检查 GitHub Releases 新版本，并在顶栏提醒。";
 "settings.row.check_updates.title" = "检查更新";
 "settings.row.check_updates.description.idle" = "检查 GitHub Releases 上是否有更新版本。";
 "settings.row.check_updates.description.checking" = "正在检查 GitHub Releases...";
@@ -355,8 +358,9 @@
 "update.feedback.needs_review" = "待复核";
 "update.feedback.updated" = "已更新";
 "update.feedback.up_to_date" = "已最新";
-"import.mode.recommended" = "在线推荐";
-"import.mode.local_scan" = "本地发现";
+"import.mode.recommended" = "推荐下载";
+"import.mode.local_scan" = "Agent 已有";
+"import.mode.local_import" = "本地导入";
 "import.local.button" = "本地导入";
 "import.local.button.help" = "扫描本地技能目录。";
 "import.local.panel.prompt" = "导入";
@@ -718,7 +722,7 @@
 "import.local.scanned_groups.title" = "本地扫描到的技能包";
 "import.local.scanned_groups.subtitle" = "可直接勾选并导入到当前工作区。";
 "import.empty.local_scan.title" = "暂无未托管的 Skill";
-"import.empty.local_scan.subtitle" = "可切换到「导入本地目录」添加其他本地文件夹。";
+"import.empty.local_scan.subtitle" = "可切换到「本地导入」添加其他本地文件夹。";
 "import.local.status.version_conflict" = "存在多个版本，请选择其一";
 "import.local.status.matched_origin" = "已匹配上游仓库，可选择版本";
 "import.local.discovery.subtitle" = "发现自本机 Agent 目录";

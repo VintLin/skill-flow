@@ -51,33 +51,42 @@ struct ImportScreen: View {
                     )
                     .padding(16)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
+                } else if isLocalScanMode && !isLocalFolderSubMode && Self.usesCenteredStandaloneState(searchPhase: searchPhase, cardCount: totalVisibleItemCount) {
+                    centeredStateContent(
+                        searchPhase: searchPhase,
+                        submittedQuery: submittedQuery,
+                        isLocalScanMode: true
+                    )
+                    .padding(16)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
+                } else if isLocalFolderSubMode && container.localFolderPreviewCard(locale: locale) == nil {
+                    localFolderSubModeContent(importPhases: importPhases)
+                        .padding(16)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
                 } else {
                     ScrollView(.vertical, showsIndicators: false) {
-                        VStack(alignment: .leading, spacing: 16) {
-                            if isLocalScanMode {
-                                localModeHeaderBar(
+                        VStack(alignment: .leading, spacing: 14) {
+                            if isLocalFolderSubMode {
+                                localFolderUtilityStrip
+                                localFolderSubModeContent(importPhases: importPhases)
+                            } else if isLocalScanMode {
+                                agentScanUtilityStrip(
                                     cards: displayedCards,
                                     isScanning: {
                                         if case .loading = searchPhase { return true }
                                         return false
                                     }()
                                 )
-                            }
-
-                            if isLocalFolderSubMode {
-                                localFolderSubModeContent(importPhases: importPhases)
-                            } else if isLocalScanMode && Self.usesCenteredStandaloneState(searchPhase: searchPhase, cardCount: totalVisibleItemCount) {
-                                centeredStateContent(
-                                    searchPhase: searchPhase,
-                                    submittedQuery: submittedQuery,
+                                contentBody(
+                                    cards: displayedCards,
+                                    importPhases: importPhases,
                                     isLocalScanMode: true
                                 )
-                                .frame(maxWidth: .infinity, minHeight: 260, alignment: .center)
                             } else if !displayedCards.isEmpty {
                                 contentBody(
                                     cards: displayedCards,
                                     importPhases: importPhases,
-                                    isLocalScanMode: isLocalScanMode
+                                    isLocalScanMode: false
                                 )
                             }
                         }
@@ -107,65 +116,47 @@ struct ImportScreen: View {
         }
     }
 
-    private func localModeHeaderBar(cards: [ImportViewModel.Card], isScanning: Bool) -> some View {
-        let actionableCards = container.batchManageableLocalScanCards(from: cards)
-        let isCompactHeader = gridFrameWidth < 520
-        let hasLoadedFolderCard = container.localFolderPreviewCard(locale: locale) != nil
-        let subModeSwitcher = SkillFlowSegmentedControl(
-            selection: Binding(
-                get: { container.localSubMode },
-                set: { container.setLocalSubMode($0) }
-            ),
-            options: [
-                .init(value: ImportLocalSubMode.importFolder, title: t("import.local.submode.folder")),
-                .init(value: ImportLocalSubMode.agentScan, title: t("import.local.submode.agent_scan")),
-            ],
-            theme: theme,
-            accent: accent,
-            size: .regular
-        )
-        .frame(maxWidth: 272)
-
-        let actionsBlock = HStack(spacing: 8) {
-            if container.localSubMode == .importFolder {
-                if let onChooseLocalDirectory {
+    @ViewBuilder
+    private var localFolderUtilityStrip: some View {
+        if let onChooseLocalDirectory {
+            HStack {
+                Spacer(minLength: 0)
+                HStack(spacing: 8) {
+                    Spacer(minLength: 0)
                     Button(action: onChooseLocalDirectory) {
                         HStack(spacing: 5) {
                             actionIcon(.importLocal, size: 12)
-                                .foregroundStyle(
-                                    hasLoadedFolderCard
-                                        ? AppTheme.brand(for: accent, in: theme)
-                                        : AppTheme.pageBackground(for: theme)
-                                )
+                                .foregroundStyle(AppTheme.brand(for: accent, in: theme))
                             Text(t("import.local.choose_folder"))
                                 .font(.system(size: 11.5, weight: .semibold))
-                                .foregroundStyle(
-                                    hasLoadedFolderCard
-                                        ? AppTheme.brand(for: accent, in: theme)
-                                        : AppTheme.pageBackground(for: theme)
-                                )
+                                .foregroundStyle(AppTheme.brand(for: accent, in: theme))
                                 .lineLimit(1)
                         }
                         .padding(.horizontal, 11)
-                        .frame(height: 32)
-                        .background(
-                            hasLoadedFolderCard
-                                ? AppTheme.pageBackground(for: theme)
-                                : AppTheme.brand(for: accent, in: theme)
-                        )
+                        .frame(height: 30)
+                        .background(AppTheme.surface(for: theme))
                         .clipShape(RoundedRectangle(cornerRadius: 8))
                         .overlay {
-                            if hasLoadedFolderCard {
-                                RoundedRectangle(cornerRadius: 8)
-                                    .stroke(AppTheme.cardBorder(for: theme), lineWidth: 0.5)
-                            }
+                            RoundedRectangle(cornerRadius: 8)
+                                .stroke(AppTheme.cardBorder(for: theme), lineWidth: 0.5)
                         }
                     }
                     .buttonStyle(.plain)
                     .fixedSize(horizontal: true, vertical: false)
                     .help(t("import.local.button.help"))
                 }
-            } else {
+                .frame(maxWidth: gridFrameWidth, alignment: .trailing)
+                Spacer(minLength: 0)
+            }
+        }
+    }
+
+    private func agentScanUtilityStrip(cards: [ImportViewModel.Card], isScanning: Bool) -> some View {
+        let actionableCards = container.batchManageableLocalScanCards(from: cards)
+        return HStack {
+            Spacer(minLength: 0)
+            HStack(spacing: 8) {
+                Spacer(minLength: 0)
                 if actionableCards.count > 1 {
                     Button {
                         Task {
@@ -177,7 +168,7 @@ struct ImportScreen: View {
                             .foregroundStyle(AppTheme.pageBackground(for: theme))
                             .lineLimit(1)
                             .padding(.horizontal, 11)
-                            .frame(height: 32)
+                            .frame(height: 30)
                             .background(AppTheme.brand(for: accent, in: theme))
                             .clipShape(RoundedRectangle(cornerRadius: 8))
                     }
@@ -199,8 +190,8 @@ struct ImportScreen: View {
                                 .foregroundStyle(AppTheme.textMuted(for: theme))
                         }
                     }
-                    .frame(width: 32, height: 32)
-                    .background(AppTheme.pageBackground(for: theme))
+                    .frame(width: 30, height: 30)
+                    .background(AppTheme.surface(for: theme))
                     .clipShape(RoundedRectangle(cornerRadius: 8))
                     .overlay {
                         RoundedRectangle(cornerRadius: 8)
@@ -211,33 +202,7 @@ struct ImportScreen: View {
                 .disabled(isScanning)
                 .help(t("import.local.rescan_help"))
             }
-        }
-
-        return HStack {
-            Spacer(minLength: 0)
-            Group {
-                if isCompactHeader {
-                    VStack(alignment: .leading, spacing: 8) {
-                        subModeSwitcher
-                        actionsBlock
-                    }
-                } else {
-                    HStack(alignment: .center, spacing: 10) {
-                        subModeSwitcher
-                        Spacer(minLength: 0)
-                        actionsBlock
-                    }
-                }
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 10)
-            .background(AppTheme.surface(for: theme))
-            .clipShape(RoundedRectangle(cornerRadius: 10))
-            .overlay {
-                RoundedRectangle(cornerRadius: 10)
-                    .stroke(AppTheme.cardBorder(for: theme), lineWidth: 0.5)
-            }
-            .frame(maxWidth: gridFrameWidth, alignment: .leading)
+            .frame(maxWidth: gridFrameWidth, alignment: .trailing)
             Spacer(minLength: 0)
         }
     }
@@ -606,8 +571,10 @@ struct ImportScreen: View {
                 title: t("import.empty.local_scan.title"),
                 subtitle: t("import.empty.local_scan.subtitle"),
                 chromed: Self.usesChromedEmptyState(searchPhase: searchPhase, cardCount: 0),
-                actionTitle: t("import.local.submode.folder"),
-                onAction: { container.setLocalSubMode(.importFolder) }
+                actionTitle: t("import.mode.local_import"),
+                onAction: { container.selectLocalImportMode() },
+                secondaryActionTitle: t("import.local.rescan_help"),
+                onSecondaryAction: { Task { await container.rescanLocalDiscovery() } }
             )
         } else {
             emptyState(
@@ -1129,7 +1096,9 @@ struct ImportScreen: View {
         subtitle: String,
         chromed: Bool = true,
         actionTitle: String? = nil,
-        onAction: (() -> Void)? = nil
+        onAction: (() -> Void)? = nil,
+        secondaryActionTitle: String? = nil,
+        onSecondaryAction: (() -> Void)? = nil
     ) -> some View {
         VStack(spacing: 8) {
             Text(title)
@@ -1139,21 +1108,41 @@ struct ImportScreen: View {
                 .font(.system(size: 12, weight: .regular))
                 .foregroundStyle(AppTheme.textMuted(for: theme))
                 .multilineTextAlignment(.center)
-            if let actionTitle, let onAction {
-                Button(action: onAction) {
-                    Text(actionTitle)
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(AppTheme.brand(for: accent, in: theme))
-                        .padding(.horizontal, 14)
-                        .frame(height: 30)
-                        .background(AppTheme.surface(for: theme))
-                        .clipShape(RoundedRectangle(cornerRadius: 8))
-                        .overlay {
-                            RoundedRectangle(cornerRadius: 8)
-                                .stroke(AppTheme.cardBorder(for: theme), lineWidth: 0.5)
+            if actionTitle != nil || secondaryActionTitle != nil {
+                HStack(spacing: 8) {
+                    if let actionTitle, let onAction {
+                        Button(action: onAction) {
+                            Text(actionTitle)
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(AppTheme.brand(for: accent, in: theme))
+                                .padding(.horizontal, 14)
+                                .frame(height: 30)
+                                .background(AppTheme.surface(for: theme))
+                                .clipShape(RoundedRectangle(cornerRadius: 8))
+                                .overlay {
+                                    RoundedRectangle(cornerRadius: 8)
+                                        .stroke(AppTheme.cardBorder(for: theme), lineWidth: 0.5)
+                                }
                         }
+                        .buttonStyle(.plain)
+                    }
+                    if let secondaryActionTitle, let onSecondaryAction {
+                        Button(action: onSecondaryAction) {
+                            Image(systemName: "arrow.clockwise")
+                                .font(.system(size: 11.5, weight: .semibold))
+                                .foregroundStyle(AppTheme.textMuted(for: theme))
+                                .frame(width: 30, height: 30)
+                                .background(AppTheme.surface(for: theme))
+                                .clipShape(RoundedRectangle(cornerRadius: 8))
+                                .overlay {
+                                    RoundedRectangle(cornerRadius: 8)
+                                        .stroke(AppTheme.cardBorder(for: theme), lineWidth: 0.5)
+                                }
+                        }
+                        .buttonStyle(.plain)
+                        .help(secondaryActionTitle)
+                    }
                 }
-                .buttonStyle(.plain)
                 .padding(.top, 4)
             }
         }

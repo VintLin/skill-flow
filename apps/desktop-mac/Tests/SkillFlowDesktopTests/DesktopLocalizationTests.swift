@@ -474,6 +474,7 @@ final class DesktopLocalizationTests: XCTestCase {
         let requiredKeys = [
             "import.mode.recommended",
             "import.mode.local_scan",
+            "import.mode.local_import",
             "import.local.button",
             "import.local.button.help",
             "import.local.panel.prompt",
@@ -542,6 +543,9 @@ final class DesktopLocalizationTests: XCTestCase {
 
     func testUpdaterPhaseKeysExistInAllSupportedLocales() {
         let requiredKeys = [
+            "settings.row.app_version.title",
+            "settings.row.auto_check_updates.title",
+            "settings.row.auto_check_updates.description",
             "settings.row.update_mode.title",
             "settings.row.update_mode.description.manual",
             "settings.row.update_mode.description.check_and_notify",

@@ -21,8 +21,7 @@ struct DesktopUpdateDetailView: View {
                         .foregroundStyle(AppTheme.textMuted(for: theme))
                 }
                 Spacer()
-                Button(t("common.action.close"), action: onClose)
-                    .buttonStyle(.bordered)
+                secondaryButton(t("common.action.close"), action: onClose)
             }
 
             statusContent
@@ -49,8 +48,7 @@ struct DesktopUpdateDetailView: View {
             }
 
             HStack {
-                Button(Self.openReleasesButtonTitle(locale: locale)) { viewModel.updater.openReleasePage() }
-                    .buttonStyle(.bordered)
+                secondaryButton(Self.openReleasesButtonTitle(locale: locale)) { viewModel.updater.openReleasePage() }
                 Spacer()
                 actionButtons
             }
@@ -99,8 +97,7 @@ struct DesktopUpdateDetailView: View {
             case .blockedByOperation:
                 primaryButton(t("settings.action.restart_when_finished")) { Task { await viewModel.updater.install(mode: .whenIdle) } }
             case .waitingForIdle:
-                Button(t("settings.action.cancel_waiting")) { viewModel.updater.cancelPendingRestart() }
-                    .buttonStyle(.bordered)
+                secondaryButton(t("settings.action.cancel_waiting")) { viewModel.updater.cancelPendingRestart() }
                 primaryButton(t("settings.action.restart_now")) { Task { await viewModel.updater.install(mode: .now) } }
             case .ready:
                 if case .manualOnly = installability {
@@ -126,9 +123,33 @@ struct DesktopUpdateDetailView: View {
     }
 
     private func primaryButton(_ title: String, action: @escaping () -> Void) -> some View {
-        Button(title, action: action)
-            .buttonStyle(.borderedProminent)
-            .tint(AppTheme.brand(for: accent, in: theme))
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(Color.white)
+                .padding(.horizontal, 14)
+                .frame(height: 30)
+                .background(AppTheme.brand(for: accent, in: theme))
+                .clipShape(RoundedRectangle(cornerRadius: 8))
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func secondaryButton(_ title: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(AppTheme.brand(for: accent, in: theme))
+                .padding(.horizontal, 12)
+                .frame(height: 30)
+                .background(AppTheme.surface(for: theme))
+                .clipShape(RoundedRectangle(cornerRadius: 8))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 8)
+                        .stroke(AppTheme.cardBorder(for: theme), lineWidth: 0.5)
+                }
+        }
+        .buttonStyle(.plain)
     }
 
     private var versionSummary: String {

@@ -95,6 +95,22 @@ final class ImportScreenContainer {
         screenState.localSubMode = mode
     }
 
+    func selectAgentScanMode() {
+        screenState.localSubMode = .agentScan
+        mainViewModel.importPageMode = .localScan
+        if !mainViewModel.importSubmittedQuery.isEmpty || !screenState.searchText.isEmpty {
+            Task { await clearSearch() }
+        }
+    }
+
+    func selectLocalImportMode() {
+        screenState.localSubMode = .importFolder
+        mainViewModel.importPageMode = .localScan
+        if !mainViewModel.importSubmittedQuery.isEmpty || !screenState.searchText.isEmpty {
+            Task { await clearSearch() }
+        }
+    }
+
     var folderLocalMode: LocalImportMode {
         screenState.folderLocalMode
     }
