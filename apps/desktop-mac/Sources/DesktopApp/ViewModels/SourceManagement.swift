@@ -39,6 +39,10 @@ final class SourceManagement {
         }
 
         let sourceId: String
+        let sourceMetadata: SourceSummaryPayload?
+        var localMode: String? { sourceMetadata?.localMode }
+        var availability: String? { sourceMetadata?.availability }
+        var duplicateLeafs: [DuplicateLeafPayload]? { sourceMetadata?.duplicateLeafs }
         let sourceKind: String
         let ownership: String
         let sourceDisplayName: String
@@ -71,8 +75,10 @@ final class SourceManagement {
             health: String,
             warningCount: Int,
             errorCount: Int,
-            updatedAt: String
+            updatedAt: String,
+            sourceMetadata: SourceSummaryPayload? = nil
         ) {
+            self.sourceMetadata = sourceMetadata
             self.sourceId = sourceId
             self.sourceKind = sourceKind
             self.ownership = ownership
@@ -108,7 +114,8 @@ final class SourceManagement {
                 health: health,
                 warningCount: warningCount,
                 errorCount: errorCount,
-                updatedAt: updatedAt
+                updatedAt: updatedAt,
+                sourceMetadata: sourceMetadata
             )
         }
     }
@@ -863,7 +870,8 @@ final class SourceManagement {
                 health: summary["health"] as? String ?? "UNKNOWN",
                 warningCount: warningCount,
                 errorCount: errorCount,
-                updatedAt: updatedAt
+                updatedAt: updatedAt,
+                sourceMetadata: BridgePayloadDecoder.sourceSummary(from: source, lock: lock)
             )
         }
     }

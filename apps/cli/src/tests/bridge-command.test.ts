@@ -1,4 +1,5 @@
 import { describe, expect, test, vi } from "vitest";
+import { StateStore } from "@skill-flow/storage/state-store";
 import { SkillFlowApp } from "@skill-flow/query/runtime";
 import * as githubCatalog from "@skill-flow/integration/utils/github-catalog";
 import { ok } from "@skill-flow/integration/utils/result";
@@ -14,6 +15,44 @@ describe.sequential("bridge command dispatcher", () => {
 
   test("has one CLI handler for every supported bridge command", () => {
     expect(getBridgeCommandHandlerNames()).toEqual(BRIDGE_COMMAND_NAMES);
+  });
+
+  test.each(["exact", "name-drift"])("absorb revalidates %s matches and replaces only the scanned directory", async matchKind => {
+    const app = new SkillFlowApp();
+    const repo = await createRepo(sandbox.sandboxRoot, {
+      "skills/demo/SKILL.md": skillDoc("demo", "Installed content."),
+      "skills/other/SKILL.md": skillDoc("other", "Other skill."),
+    });
+    expect((await app.addSource(repo, { project: false, sourceIdOverride: "pack" })).ok).toBe(true);
+    const dir = path.join(process.env.SKILL_FLOW_TARGET_CODEX!, "demo");
+    await writeRepoFiles(dir, { "SKILL.md": skillDoc("demo", matchKind === "exact" ? "Installed content." : "Unmanaged changes.") });
+    const scan = await app.scanLocalImportGroups();
+    expect(scan.ok).toBe(true);
+    if (!scan.ok) return;
+    const variant = scan.data.localScanGroups[0]!.skills[0]!.variants[0]!;
+    const payload = {
+      candidateId: variant.candidateId!, expectedContentHash: variant.contentHash, targetIds: ["codex"],
+      commitStrategy: "attach-existing", sourcePath: variant.path, matchedSourceId: "pack", matchKind,
+    };
+    const request = { protocolVersion: PROTOCOL_VERSION, command: "absorb-local-scan-skill" as const, payload };
+    for (const invalid of [{ sourcePath: repo }, { matchKind: matchKind === "exact" ? "name-drift" : "exact" }]) {
+      expect(await executeBridgeRequest(app, { ...request, payload: { ...payload, ...invalid } })).toMatchObject({
+        ok: false, errors: [{ code: "CANDIDATE_STALE" }],
+      });
+    }
+    expect((await fs.lstat(dir)).isDirectory()).toBe(true);
+    const result = await executeBridgeRequest(app, request);
+    expect(result).toMatchObject({ ok: true, data: { workspace: expect.any(Object), absorbedSources: [{
+      sourceId: "pack", leafId: "pack:skills/demo", backupIds: [expect.any(String)],
+    }] } });
+    const { manifest, lockFile } = await new StateStore(sandbox.stateRoot).readState();
+    expect(manifest.sources).toHaveLength(1);
+    expect(manifest.bindings.pack).toMatchObject({ selectedLeafIds: ["pack:skills/demo"], enabledTargets: ["codex"] });
+    expect(await fs.readlink(dir)).toBe(path.join(lockFile.sources.pack!.localPath, "skills/demo"));
+    expect(await fs.readFile(path.join(dir, "SKILL.md"), "utf8")).toContain("Installed content.");
+    const backup = (await app.backupStore.list()).flatMap(item => item.records).find(item => item.originalPath === dir);
+    expect(await fs.readFile(path.join(backup!.backupPath, "SKILL.md"), "utf8"))
+      .toContain(matchKind === "exact" ? "Installed content." : "Unmanaged changes.");
   });
 
   test("returns unsupported command response before handler lookup", async () => {
@@ -1467,5 +1506,53 @@ describe.sequential("bridge command dispatcher", () => {
 
     expect(response.ok).toBe(true);
     expect(response.data).toHaveProperty("status", "ready");
+  });
+});
+
+describe.sequential("portable bridge dispatch", () => {
+  useSkillFlowSandbox();
+  const protocolVersion = "1.0";
+  test("persists settings and exports string files, without bootstrapping previews", async () => {
+    const app = new SkillFlowApp();
+    const bootstrap = vi.spyOn(app, "bootstrapWorkspaceState");
+    const changed = await executeBridgeRequest(app, { protocolVersion, command: "set-portable-sync-enabled", payload: { enabled: true } });
+    expect(changed.data).toMatchObject({ enabled: true });
+    expect((await executeBridgeRequest(app, { protocolVersion, command: "portable-sync-status" })).data).toEqual(changed.data);
+    const exported = await executeBridgeRequest(app, { protocolVersion, command: "export-portable-sync-bundle" });
+    const remoteFiles = (exported.data as { files: Record<string, string> }).files;
+    expect(typeof remoteFiles["manifest-meta.json"]).toBe("string");
+    const { contentDigest, revision } = exported.data as { contentDigest: string; revision: number };
+    const confirmation = await executeBridgeRequest(app, {
+      protocolVersion, command: "confirm-portable-sync-commit", payload: { expectedDigest: contentDigest, revision },
+    });
+    expect(confirmation.data).toMatchObject({ lastSyncedContentDigest: contentDigest, lastSyncedRevision: revision });
+    const preview = await executeBridgeRequest(app, { protocolVersion, command: "reconcile-portable-sync-bundle", payload: { remoteFiles, dryRun: true } });
+    expect(preview.ok).toBe(true);
+    expect(bootstrap).not.toHaveBeenCalled();
+  });
+  test("includes workspace for relocate and changed reconcile only", async () => {
+    const app = {
+      bootstrapWorkspaceState: vi.fn(async () => ok({ summaries: [] })),
+      relocateLocalSource: vi.fn(async () => ok({ sourceId: "a" })),
+      reconcilePortableSyncBundle: vi.fn().mockResolvedValueOnce({ changed: false, warnings: [] })
+        .mockResolvedValueOnce({ changed: true, warnings: [] }),
+    };
+    const runtime = app as unknown as SkillFlowApp;
+    const moved = await executeBridgeRequest(runtime, { protocolVersion, command: "relocate-local-source", payload: { sourceId: "a", newPath: "~/b" } });
+    expect(moved.data).toEqual({ sourceId: "a", workspace: { summaries: [] } });
+    expect(app.relocateLocalSource).toHaveBeenCalledWith("a", "~/b");
+    const request = { protocolVersion, command: "reconcile-portable-sync-bundle" as const, payload: { remoteFiles: {} } };
+    expect((await executeBridgeRequest(runtime, request)).data).not.toHaveProperty("workspace");
+    expect((await executeBridgeRequest(runtime, request)).data).toHaveProperty("workspace");
+    expect(app.bootstrapWorkspaceState).toHaveBeenCalledTimes(2);
+  });
+  test("forwards live import options and explicit forced restore", async () => {
+    const app = new SkillFlowApp();
+    const prepare = vi.spyOn(app, "prepareImportSource").mockResolvedValue(ok({ status: "failed", reasonCode: "test", retryable: false }));
+    const restore = vi.spyOn(app, "restoreCollectionSources");
+    await executeBridgeRequest(app, { protocolVersion, command: "prepare-import-source", payload: { locator: "~/a", localMode: "live" } });
+    expect(prepare).toHaveBeenCalledWith("~/a", { localMode: "live" });
+    await executeBridgeRequest(app, { protocolVersion, command: "restore-collection-sources", payload: { collectionId: "a", force: true } });
+    expect(restore).toHaveBeenCalledWith("a", { force: true });
   });
 });

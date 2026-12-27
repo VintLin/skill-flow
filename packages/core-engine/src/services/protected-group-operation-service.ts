@@ -1,5 +1,6 @@
 import type { Failure, Result, SourceKind, Warning } from "@skill-flow/domain/types";
 import { fail, ok } from "@skill-flow/integration/utils/result";
+import type { RecoveryCheckoutOwnership } from "@skill-flow/storage/recovery-journal-store";
 import {
   OperationRecoveryService,
   type OperationRecoveryTransaction,
@@ -9,6 +10,7 @@ export type ProtectedGroupOperationInput = {
   kind: "import" | "update";
   sourceId: string;
   sourceKind: SourceKind;
+  checkoutOwnership?: RecoveryCheckoutOwnership;
   checkoutPath?: string;
   preparationId?: string;
 };

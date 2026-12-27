@@ -217,13 +217,31 @@ struct DetailScreen: View {
         fallbackRow: SourceRow?
     ) -> some View {
         let skills = detail?.skills ?? []
+        let filter = DetailSkillListFilter(
+            query: screenState.skillSearchQueryByGroup[groupId] ?? "",
+            mode: screenState.skillFilterModeByGroup[groupId] ?? .all
+        )
+        let filterCounts = filter.counts(for: skills)
+        let filteredSkills = filter.filteredSkills(from: skills)
         let isConfigurationReadOnly = detail?.saveState.phase == .readOnly
         let selectedItemId = DetailRouteBootstrap.selectedSidebarItemId(state: screenState, sourceId: groupId)
 
         return VStack(alignment: .leading, spacing: 0) {
+            if !skills.isEmpty {
+                detailSkillMiniFilterBar(
+                    groupId: groupId,
+                    counts: filterCounts,
+                    filteredSkillIds: filteredSkills.map(\.id),
+                    isConfigurationReadOnly: isConfigurationReadOnly
+                )
+                Rectangle()
+                    .fill(AppTheme.border(for: theme))
+                    .frame(height: 0.5)
+            }
+
             ScrollView {
                 ZStack(alignment: .topLeading) {
-                    if let indicatorFrame = detailIndicatorFrame(itemId: selectedItemId, detail: detail) {
+                    if let indicatorFrame = detailIndicatorFrame(itemId: selectedItemId, skillIds: filteredSkills.map(\.id)) {
                         RoundedRectangle(cornerRadius: 999)
                             .fill(AppTheme.brand(for: accent, in: theme))
                             .frame(width: 4, height: indicatorFrame.height)
@@ -239,12 +257,20 @@ struct DetailScreen: View {
                             isConfigurationReadOnly: isConfigurationReadOnly
                         )
                         detailSkillsLabelRow
-                        ForEach(skills) { skill in
-                            detailSkillListRow(
-                                groupId: groupId,
-                                skill: skill,
-                                isConfigurationReadOnly: isConfigurationReadOnly
-                            )
+                        if filteredSkills.isEmpty && !skills.isEmpty {
+                            Text(t("detail.filter.empty"))
+                                .font(.system(size: 11, weight: .regular))
+                                .foregroundStyle(AppTheme.textMuted(for: theme))
+                                .frame(maxWidth: .infinity, alignment: .center)
+                                .padding(.vertical, 18)
+                        } else {
+                            ForEach(filteredSkills) { skill in
+                                detailSkillListRow(
+                                    groupId: groupId,
+                                    skill: skill,
+                                    isConfigurationReadOnly: isConfigurationReadOnly
+                                )
+                            }
                         }
                     }
                     .padding(.leading, 14)
@@ -262,6 +288,96 @@ struct DetailScreen: View {
             RoundedRectangle(cornerRadius: 10)
                 .stroke(AppTheme.cardBorder(for: theme), lineWidth: 0.5)
         }
+    }
+
+    private func detailSkillMiniFilterBar(
+        groupId: String,
+        counts: DetailSkillListFilter.Counts,
+        filteredSkillIds: [String],
+        isConfigurationReadOnly: Bool
+    ) -> some View {
+        let queryBinding = Binding<String>(
+            get: { screenState.skillSearchQueryByGroup[groupId] ?? "" },
+            set: { screenState.skillSearchQueryByGroup[groupId] = $0 }
+        )
+        let modeBinding = Binding<DetailSkillFilterMode>(
+            get: { screenState.skillFilterModeByGroup[groupId] ?? .all },
+            set: { screenState.skillFilterModeByGroup[groupId] = $0 }
+        )
+
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                HStack(spacing: 5) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(AppTheme.textMuted(for: theme))
+                    TextField(t("detail.filter.search_placeholder"), text: queryBinding)
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 11, weight: .regular))
+                        .foregroundStyle(AppTheme.textPrimary(for: theme))
+                    if !(screenState.skillSearchQueryByGroup[groupId] ?? "").isEmpty {
+                        Button {
+                            screenState.skillSearchQueryByGroup[groupId] = ""
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.system(size: 10, weight: .medium))
+                                .foregroundStyle(AppTheme.textMuted(for: theme))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, 8)
+                .frame(height: 26)
+                .background(AppTheme.pageBackground(for: theme))
+                .clipShape(RoundedRectangle(cornerRadius: 7))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 7)
+                        .stroke(AppTheme.cardBorder(for: theme), lineWidth: 0.5)
+                }
+
+                Menu {
+                    Button(t("detail.filter.select_filtered")) {
+                        Task { await container.setSkillsEnabled(filteredSkillIds, enabled: true, sourceId: groupId) }
+                    }
+                    .disabled(isConfigurationReadOnly || filteredSkillIds.isEmpty)
+
+                    Button(t("detail.filter.clear_filtered")) {
+                        Task { await container.setSkillsEnabled(filteredSkillIds, enabled: false, sourceId: groupId) }
+                    }
+                    .disabled(isConfigurationReadOnly || filteredSkillIds.isEmpty)
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(AppTheme.textMuted(for: theme))
+                        .frame(width: 26, height: 26)
+                        .background(AppTheme.pageBackground(for: theme))
+                        .clipShape(RoundedRectangle(cornerRadius: 7))
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 7)
+                                .stroke(AppTheme.cardBorder(for: theme), lineWidth: 0.5)
+                        }
+                }
+                .menuStyle(.button)
+                .buttonStyle(.plain)
+                .menuIndicator(.hidden)
+                .frame(width: 26, height: 26)
+                .help(t("detail.filter.quick_actions"))
+            }
+
+            SkillFlowSegmentedControl(
+                selection: modeBinding,
+                options: [
+                    .init(value: DetailSkillFilterMode.all, title: t("detail.filter.all", counts.all)),
+                    .init(value: DetailSkillFilterMode.enabled, title: t("detail.filter.enabled", counts.enabled)),
+                    .init(value: DetailSkillFilterMode.disabled, title: t("detail.filter.disabled", counts.disabled)),
+                ],
+                theme: theme,
+                accent: accent,
+                size: .compact
+            )
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
     }
 
     private func detailMain(
@@ -545,9 +661,33 @@ struct DetailScreen: View {
                                     }
                                 }
                             } else {
+                                let isLiveSource = container.viewModel?.isLiveLocalSource == true
                                 VStack(alignment: .leading, spacing: 8) {
                                     detailDocumentContent(document: resolvedDocument)
-                                    if resolvedDocument.isEditable {
+                                    if isLiveSource {
+                                        HStack(spacing: 8) {
+                                            Text(t("detail.live.readonly_notice"))
+                                                .font(.system(size: 11))
+                                                .foregroundStyle(AppTheme.textMuted(for: theme))
+                                            Spacer(minLength: 8)
+                                            Button {
+                                                revealInFinder(resolvedDocument.path)
+                                            } label: {
+                                                HStack(spacing: 4) {
+                                                    Image(systemName: "folder")
+                                                        .font(.system(size: 10.5, weight: .semibold))
+                                                    Text(t("detail.live.reveal_in_finder"))
+                                                        .font(.system(size: 11, weight: .semibold))
+                                                }
+                                                .foregroundStyle(AppTheme.brand(for: accent, in: theme))
+                                                .padding(.horizontal, 8)
+                                                .frame(height: 24)
+                                                .background(AppTheme.brand(for: accent, in: theme).opacity(theme == .dark ? 0.18 : 0.12))
+                                                .clipShape(RoundedRectangle(cornerRadius: 6))
+                                            }
+                                            .buttonStyle(.plain)
+                                        }
+                                    } else if resolvedDocument.isEditable {
                                         Button(t("detail.document.edit")) {
                                             container.beginEditing(resolvedDocument)
                                         }
@@ -784,6 +924,19 @@ struct DetailScreen: View {
 
     private func detailHeaderMetadataRow(stats: GroupCardStats, skillCount: Int?) -> some View {
         HStack(spacing: 10) {
+            if container.viewModel?.isLiveLocalSource == true {
+                Text("LIVE")
+                    .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(AppTheme.brand(for: accent, in: theme))
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 1)
+                    .background(AppTheme.brand(for: accent, in: theme).opacity(theme == .dark ? 0.18 : 0.12))
+                    .clipShape(RoundedRectangle(cornerRadius: 4))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 4)
+                            .stroke(AppTheme.brand(for: accent, in: theme).opacity(0.30), lineWidth: 0.5)
+                    }
+            }
             if let skillCount {
                 detailStatItem(icon: .skills, text: formattedCount(skillCount))
             }
@@ -1365,13 +1518,26 @@ struct DetailScreen: View {
         "skill:\(skillId)"
     }
 
-    private func detailIndicatorFrame(itemId: String?, detail: DetailViewModel?) -> CGRect? {
-        DetailSidebarLayout.indicatorFrame(itemId: itemId, skillIds: detail?.skills.map(\.id) ?? [])
+    private func detailIndicatorFrame(itemId: String?, skillIds: [String]) -> CGRect? {
+        if let itemId, itemId.hasPrefix("skill:") {
+            let skillId = itemId.replacingOccurrences(of: "skill:", with: "")
+            guard skillIds.contains(skillId) else { return nil }
+        }
+        return DetailSidebarLayout.indicatorFrame(itemId: itemId, skillIds: skillIds)
     }
 
     private func openPath(_ path: String) {
         let url = URL(fileURLWithPath: path)
         NSWorkspace.shared.open(url)
+    }
+
+    private func revealInFinder(_ path: String) {
+        let url = URL(fileURLWithPath: path)
+        if FileManager.default.fileExists(atPath: url.path) {
+            NSWorkspace.shared.activateFileViewerSelecting([url])
+        } else {
+            NSWorkspace.shared.open(url.deletingLastPathComponent())
+        }
     }
 
     private func openExternalURL(_ rawValue: String) {

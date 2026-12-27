@@ -71,6 +71,45 @@ final class RealBridgeContractTests: XCTestCase {
     }
 
     @MainActor
+    func testLivePreviewImportAndRelocateThroughHelper() async throws {
+        let client = BridgeClient()
+        let source = try createLocalSkillGroupFixture()
+        let preview = try await client.previewImportSource(locator: source.path, localMode: "live")
+        let metadata = try BridgePayloadDecoder.decode(SourceSummaryPayload.self, from: preview)
+        XCTAssertEqual(metadata.localMode, "live")
+        XCTAssertEqual(metadata.availability, "available")
+        let imported = try await client.importSource(
+            locator: source.path, selectedSkills: [], enabledTargets: [],
+            skillSelectionMode: .all, localMode: "live"
+        )
+        let sourceId = try XCTUnwrap((imported.data?.value as? [String: Any])?["sourceId"] as? String)
+        let moved = tempRootURL.appendingPathComponent("moved")
+        try FileManager.default.moveItem(at: source, to: moved)
+        let response = try await client.relocateLocalSource(sourceId: sourceId, newPath: moved.path)
+        let result = try BridgePayloadDecoder.decode(RelocateLocalSourcePayload.self, from: response)
+        XCTAssertEqual(result.availability, "available")
+        XCTAssertEqual(result.leafIds.count, 2)
+        XCTAssertNotNil(result.workspace)
+    }
+
+    @MainActor
+    func testRealPortableSyncBridgeRoundTrip() async throws {
+        let client = BridgeClient()
+        let gateway = BridgePortableSyncGateway(client: client)
+        let enabled = try await client.setPortableSyncEnabled(true)
+        XCTAssertTrue(try BridgePayloadDecoder.decode(PortableSyncStatusPayload.self, from: enabled).enabled)
+        let exported = try await gateway.exportPortableState()
+        XCTAssertNotNil(exported.files["manifest-meta.json"])
+        let outcome = try await gateway.reconcileRemoteBundle(files: exported.files)
+        XCTAssertEqual(outcome.mergedContentDigest, exported.contentDigest)
+        let pending = try await client.portableSyncStatus()
+        XCTAssertNil(try BridgePayloadDecoder.decode(PortableSyncStatusPayload.self, from: pending).lastSyncedContentDigest)
+        try await gateway.confirmSyncCommit(expectedDigest: outcome.mergedContentDigest, revision: outcome.revision)
+        let status = try await client.portableSyncStatus()
+        XCTAssertEqual(try BridgePayloadDecoder.decode(PortableSyncStatusPayload.self, from: status).lastSyncedContentDigest, exported.contentDigest)
+    }
+
+    @MainActor
     func testRealBridgeBootstrapListApplyInspectAndEnrichmentContracts() async throws {
         let localSourceDir = try createLocalSkillGroupFixture()
         let bridgeClient = BridgeClient()

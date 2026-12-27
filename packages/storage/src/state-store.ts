@@ -21,6 +21,8 @@ import { withFileLock } from "@skill-flow/integration/utils/fs";
 
 const MIGRATION_COMMAND = "skill-flow migrate-state --to v2";
 const PROJECTION_STATUSES = new Set<ProjectionRecord["status"]>(["active", "removed", "blocked"]);
+const LOCAL_SOURCE_MODES = new Set(["copy", "live"]);
+const SOURCE_AVAILABILITY_STATUSES = new Set(["available", "missing", "downloading", "blocked"]);
 const AUTHORITY_FILES = [
   "manifest.json",
   "lock.json",
@@ -112,6 +114,7 @@ export class StateStore {
         preferences,
         collections,
       );
+      assertCrossFileSourceInvariants(this.lockPath, manifest, lockFile);
       return { manifest, lockFile, preferences, collections };
     });
   }
@@ -133,6 +136,7 @@ export class StateStore {
         this.readManifestRaw(), this.readLockRaw(), this.readPreferencesRaw(), this.readCollectionsRaw(),
       ]);
       assertMigrationGenerationMatch(this.stateRoot, manifest, lockFile, preferences, collections);
+      assertCrossFileSourceInvariants(this.lockPath, manifest, lockFile);
       return { manifest, lockFile, preferences, collections };
     });
   }
@@ -230,6 +234,7 @@ export class StateStore {
       state.preferences,
       state.collections,
     );
+    assertCrossFileSourceInvariants(this.lockPath, state.manifest, normalizedLock);
     return { ...state, lockFile: normalizedLock };
   }
 
@@ -522,6 +527,17 @@ function assertExternalManifestSources(sources: unknown[], filePath: string): vo
     if (!isRecord(source)) {
       throwInvalidAuthorityField(filePath, `sources[${index}]`, "object");
     }
+    if (source.localMode !== undefined) {
+      if (typeof source.localMode !== "string" || !LOCAL_SOURCE_MODES.has(source.localMode)) {
+        throwInvalidAuthorityField(filePath, `sources[${index}].localMode`, "'copy' or 'live'");
+      }
+      if (source.kind !== "local") {
+        throwInvalidAuthorityField(filePath, `sources[${index}].localMode`, "absent for non-local source");
+      }
+      if (source.ownership === "external" && source.localMode === "live") {
+        throwInvalidAuthorityField(filePath, `sources[${index}].localMode`, "not 'live' when ownership is 'external'");
+      }
+    }
     if (source.ownership === undefined || source.ownership === "managed") return;
     if (source.ownership !== "external") {
       throwInvalidAuthorityField(filePath, `sources[${index}].ownership`, "'managed' or 'external'");
@@ -537,12 +553,54 @@ function assertExternalManifestSources(sources: unknown[], filePath: string): vo
 
 function assertExternalLockSources(sources: Record<string, unknown>, filePath: string): void {
   Object.entries(sources).forEach(([sourceId, source]) => {
-    if (!isRecord(source) || source.ownership === undefined || source.ownership === "managed") return;
+    if (!isRecord(source)) return;
+    if (source.localMode !== undefined) {
+      if (typeof source.localMode !== "string" || !LOCAL_SOURCE_MODES.has(source.localMode)) {
+        throwInvalidAuthorityField(filePath, `sources.${sourceId}.localMode`, "'copy' or 'live'");
+      }
+      const provider = isRecord(source.revision) && typeof source.revision.provider === "string"
+        ? source.revision.provider
+        : undefined;
+      if ((provider !== undefined && provider !== "local") || (typeof source.kind === "string" && source.kind !== "local")) {
+        throwInvalidAuthorityField(filePath, `sources.${sourceId}.localMode`, "absent for non-local source");
+      }
+      if (source.ownership === "external" && source.localMode === "live") {
+        throwInvalidAuthorityField(filePath, `sources.${sourceId}.localMode`, "not 'live' when ownership is 'external'");
+      }
+    }
+    if (source.availability !== undefined) {
+      if (typeof source.availability !== "string" || !SOURCE_AVAILABILITY_STATUSES.has(source.availability)) {
+        throwInvalidAuthorityField(
+          filePath,
+          `sources.${sourceId}.availability`,
+          "'available' | 'missing' | 'downloading' | 'blocked'",
+        );
+      }
+    }
+    if (source.ownership === undefined || source.ownership === "managed") return;
     if (source.ownership !== "external") {
       throwInvalidAuthorityField(filePath, `sources.${sourceId}.ownership`, "'managed' or 'external'");
     }
     assertObservedPaths(source.observedPaths, filePath, `sources.${sourceId}.observedPaths`);
   });
+}
+
+function assertCrossFileSourceInvariants(
+  lockPath: string,
+  manifest: ManifestFile,
+  lockFile: LockFile,
+): void {
+  const manifestById = new Map(manifest.sources.map((source) => [source.id, source]));
+  for (const [sourceId, lockSource] of Object.entries(lockFile.sources)) {
+    const manifestSource = manifestById.get(sourceId);
+    if (!manifestSource) continue;
+    if (lockSource.localMode !== undefined && manifestSource.kind !== "local") {
+      throwInvalidAuthorityField(lockPath, `sources.${sourceId}.localMode`, "absent for non-local source");
+    }
+    if (manifestSource.ownership === "external" && lockSource.localMode === "live") {
+      throwInvalidAuthorityField(lockPath, `sources.${sourceId}.localMode`, "not 'live' when ownership is 'external'");
+    }
+  }
 }
 
 function assertObservedPaths(value: unknown, filePath: string, fieldPath: string): void {

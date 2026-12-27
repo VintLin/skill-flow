@@ -671,6 +671,105 @@ describe.sequential("OperationRecoveryService", () => {
     expect(await fs.readFile(path.join(outsidePath, "sentinel.txt"), "utf8")).toBe("keep\n");
     await expect(fs.access(journalPath)).resolves.toBeUndefined();
   });
+
+  test("live-readonly recovery restores authority and managed targets without touching or fingerprinting user live directory", async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "skill-flow-live-recovery-"));
+    roots.push(root);
+    const stateRoot = path.join(root, "state");
+    const targetRoot = path.join(root, "targets", "codex");
+    const liveWorkspace = path.join(root, "user-live-skills");
+    await fs.mkdir(targetRoot, { recursive: true });
+    await fs.mkdir(path.join(liveWorkspace, "alpha"), { recursive: true });
+    await fs.writeFile(path.join(liveWorkspace, "alpha", "SKILL.md"), "original user file\n", "utf8");
+
+    const stateStore = new StateStore(stateRoot);
+    await stateStore.init();
+    const initialState = await stateStore.readState();
+    await stateStore.writeState({
+      ...initialState,
+      manifest: {
+        ...initialState.manifest,
+        sources: [{
+          id: "live-ws",
+          kind: "local",
+          localMode: "live",
+          locator: liveWorkspace,
+          canonicalLocator: liveWorkspace,
+          displayName: "user-live-skills",
+          enabled: true,
+          createdAt: "2026-08-22T00:00:00.000Z",
+          updatedAt: "2026-08-22T00:00:00.000Z",
+        }],
+        bindings: {
+          "live-ws": {
+            sourceId: "live-ws",
+            selectionMode: "all",
+            selectedLeafIds: [],
+            enabledTargets: ["codex"],
+          },
+        },
+      },
+      lockFile: {
+        ...initialState.lockFile,
+        sources: {
+          "live-ws": {
+            sourceId: "live-ws",
+            canonicalLocator: liveWorkspace,
+            revision: { provider: "local", capturedAt: "2026-08-22T00:00:00.000Z" },
+            localPath: liveWorkspace,
+            localMode: "live",
+            availability: "available",
+            leafIds: ["live-ws:alpha"],
+          },
+        },
+      },
+    });
+
+    const recovery = new OperationRecoveryService({
+      stateStore,
+      resolveTargetRoots: async () => new Map([["codex", targetRoot]]),
+    });
+
+    // Reject explicit managed checkoutOwnership for live local source
+    await expect(recovery.begin({
+      kind: "update",
+      sourceId: "live-ws",
+      sourceKind: "local",
+      checkoutOwnership: "managed",
+    })).rejects.toThrow(/managed checkout recovery transaction for live local source/i);
+
+    const tx = await recovery.begin({
+      kind: "update",
+      sourceId: "live-ws",
+      sourceKind: "local",
+      checkoutOwnership: "live-readonly",
+    });
+    const targetPath = path.join(targetRoot, "alpha");
+    await tx.prepareManagedSymlinkMutation(targetPath, path.join(liveWorkspace, "alpha"), {
+      sourceId: "live-ws",
+      target: "codex",
+    });
+    await fs.symlink(path.join(liveWorkspace, "alpha"), targetPath);
+
+    // Mutate authority and also simulate the user editing their own live directory during interruption
+    const mutatedState = await stateStore.readState();
+    mutatedState.lockFile.sources["live-ws"]!.availability = "missing";
+    await stateStore.writeState(mutatedState);
+    await fs.writeFile(path.join(liveWorkspace, "alpha", "SKILL.md"), "user edited live file\n", "utf8");
+    await fs.writeFile(path.join(liveWorkspace, "new-user-file.txt"), "must survive\n", "utf8");
+
+    const recovered = await recovery.recover();
+    expect(recovered.ok).toBe(true);
+    if (!recovered.ok) return;
+    expect(recovered.data).toEqual({ recovered: true, sourceId: "live-ws", kind: "update" });
+
+    // Authority & target projection were rolled back cleanly
+    expect((await stateStore.readState()).lockFile.sources["live-ws"]?.availability).toBe("available");
+    await expect(fs.lstat(targetPath)).rejects.toThrow();
+    // User live workspace files were NEVER reverted or deleted!
+    expect(await fs.readFile(path.join(liveWorkspace, "alpha", "SKILL.md"), "utf8")).toBe("user edited live file\n");
+    expect(await fs.readFile(path.join(liveWorkspace, "new-user-file.txt"), "utf8")).toBe("must survive\n");
+  });
 });
 
 async function seedManagedSource(

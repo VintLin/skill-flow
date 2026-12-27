@@ -16,6 +16,7 @@ import {
 import { fail, ok } from "@skill-flow/integration/utils/result";
 import {
   RecoveryJournalStore,
+  type RecoveryCheckoutOwnership,
   type RecoveryJournal,
   type RecoveryOperationKind,
   type RecoveryTargetSnapshot,
@@ -75,6 +76,7 @@ export class OperationRecoveryService {
     kind: RecoveryOperationKind;
     sourceId: string;
     sourceKind: SourceKind;
+    checkoutOwnership?: RecoveryCheckoutOwnership;
     checkoutPath?: string;
     preparationId?: string;
   }): Promise<OperationRecoveryTransaction> {
@@ -97,13 +99,56 @@ export class OperationRecoveryService {
       throw new Error(`Refusing to create a recovery transaction with invalid source ownership for '${input.sourceId}'.`);
     }
     if (
-      authorityBefore.manifest.sources.find((source) => source.id === input.sourceId)?.ownership === "external"
+      sourceManifest?.ownership === "external"
       || sourceLock?.ownership === "external"
     ) {
       throw new Error(`Refusing to create a recovery transaction for externally managed source '${input.sourceId}'.`);
     }
 
+    const isExistingLiveLocal = sourceManifest?.localMode === "live" || sourceLock?.localMode === "live";
+    if (isExistingLiveLocal && input.checkoutOwnership === "managed") {
+      throw new Error(`Refusing to create a managed checkout recovery transaction for live local source '${input.sourceId}'.`);
+    }
+    const checkoutOwnership: RecoveryCheckoutOwnership = input.checkoutOwnership
+      ?? (isExistingLiveLocal ? "live-readonly" : "managed");
+
     const transactionId = `recovery-${process.pid}-${crypto.randomUUID()}`;
+
+    if (checkoutOwnership === "live-readonly") {
+      if (input.sourceKind !== "local") {
+        throw new Error(`Refusing to create a live-readonly recovery transaction for non-local source '${input.sourceId}'.`);
+      }
+      const journalBase = {
+        schemaVersion: 1 as const,
+        transactionId,
+        sourceId: input.sourceId,
+        sourceKind: input.sourceKind,
+        checkoutOwnership: "live-readonly" as const,
+        startedAt: new Date().toISOString(),
+        phase: "prepared" as const,
+        authorityBefore,
+        targets: [],
+      };
+      if (input.kind === "import") {
+        await this.journalStore.write({
+          ...journalBase,
+          kind: "import",
+          ...(importPreparationBefore ? { importPreparationBefore } : {}),
+        });
+      } else {
+        await this.journalStore.write({ ...journalBase, kind: "update" });
+      }
+      return {
+        checkoutBackupPath: "",
+        prepareTargetMutations: (actions) => this.prepareTargetMutations(transactionId, actions),
+        prepareManagedSymlinkMutation: (targetPath, sourcePath, ownership) =>
+          this.prepareManagedSymlinkMutation(transactionId, targetPath, sourcePath, ownership),
+        prepareProjectFileMutations: (mutations) => this.prepareProjectFileMutations(transactionId, mutations),
+        checkpoint: () => this.checkpoint(transactionId),
+        commit: () => this.commit(transactionId),
+      };
+    }
+
     const checkoutPath = input.checkoutPath ?? sourceLock?.localPath;
     if (!checkoutPath) {
       throw new Error(`Refusing to create a recovery transaction without a managed checkout for '${input.sourceId}'.`);
@@ -124,6 +169,7 @@ export class OperationRecoveryService {
       transactionId,
       sourceId: input.sourceId,
       sourceKind: input.sourceKind,
+      checkoutOwnership: "managed" as const,
       startedAt: new Date().toISOString(),
       phase: "prepared" as const,
       authorityBefore,
@@ -315,11 +361,14 @@ export class OperationRecoveryService {
     }
 
     try {
-      if (journal.checkout) await this.restoreCheckout(journal, journal.checkout);
+      const checkoutOwnership = journal.checkoutOwnership ?? "managed";
+      if (checkoutOwnership !== "live-readonly" && journal.checkout) {
+        await this.restoreCheckout(journal, journal.checkout);
+      }
       await this.options.stateStore.writeState(journal.authorityBefore);
       for (const target of journal.targets) await this.restorePath(journal, target);
       for (const projectFile of journal.projectFiles ?? []) await this.restoreProjectFile(journal, projectFile);
-      if (journal.importPreparationBefore && this.options.cacheStore) {
+      if (checkoutOwnership !== "live-readonly" && journal.importPreparationBefore && this.options.cacheStore) {
         await this.options.cacheStore.writeImportPreparationRecord({
           ...journal.importPreparationBefore,
           status: "ready",
@@ -337,6 +386,7 @@ export class OperationRecoveryService {
 
   private async validateRecoveryPathOwnership(journal: RecoveryJournal): Promise<void> {
     const backupSnapshots: RecoveryPathSnapshot[] = [...journal.targets];
+    const checkoutOwnership = journal.checkoutOwnership ?? "managed";
     const source = journal.authorityBefore.manifest.sources.find(
       (candidate) => candidate.id === journal.sourceId,
     );
@@ -355,33 +405,48 @@ export class OperationRecoveryService {
       throw new Error(`source '${journal.sourceId}' is not a matching managed source`);
     }
 
-    const checkout = await resolveManagedCheckoutOwnership({
-      stateRoot: this.options.stateStore.rootPath,
-      sourceKind: journal.sourceKind,
-      sourceId: journal.sourceId,
-      localPath: journal.checkout.path,
-    });
-    if (!checkout.ok) {
-      throw new Error(`checkout '${journal.checkout.path}' is not canonically managed`);
-    }
-    if (lock && path.resolve(lock.localPath) !== checkout.data.checkoutPath) {
-      throw new Error(`checkout '${journal.checkout.path}' does not match authority`);
-    }
-    backupSnapshots.push(journal.checkout);
-
-    if (journal.importPreparationBefore) {
-      if (!this.options.cacheStore) {
-        throw new Error("import preparation cache is unavailable");
+    if (checkoutOwnership === "live-readonly") {
+      if (journal.sourceKind !== "local") {
+        throw new Error(`live-readonly recovery source '${journal.sourceId}' must be local`);
       }
-      const preparation = journal.importPreparationBefore;
-      const expectedPath = this.options.cacheStore.getImportPreparationCheckoutPath(preparation.id);
-      if (
-        journal.kind !== "import"
-        || preparation.sourceId !== journal.sourceId
-        || preparation.sourceKind !== journal.sourceKind
-        || path.resolve(preparation.checkoutPath) !== path.resolve(expectedPath)
-      ) {
-        throw new Error(`import preparation '${preparation.id}' has invalid ownership metadata`);
+      if (journal.checkout !== undefined) {
+        throw new Error(`live-readonly recovery journal for '${journal.sourceId}' cannot contain checkout snapshot`);
+      }
+    } else {
+      if (source?.localMode === "live" || lock?.localMode === "live") {
+        throw new Error(`live local source '${journal.sourceId}' cannot use managed checkout recovery`);
+      }
+      if (!journal.checkout) {
+        throw new Error(`checkout snapshot is missing for '${journal.sourceId}'`);
+      }
+      const checkout = await resolveManagedCheckoutOwnership({
+        stateRoot: this.options.stateStore.rootPath,
+        sourceKind: journal.sourceKind,
+        sourceId: journal.sourceId,
+        localPath: journal.checkout.path,
+      });
+      if (!checkout.ok) {
+        throw new Error(`checkout '${journal.checkout.path}' is not canonically managed`);
+      }
+      if (lock && path.resolve(lock.localPath) !== checkout.data.checkoutPath) {
+        throw new Error(`checkout '${journal.checkout.path}' does not match authority`);
+      }
+      backupSnapshots.push(journal.checkout);
+
+      if (journal.importPreparationBefore) {
+        if (!this.options.cacheStore) {
+          throw new Error("import preparation cache is unavailable");
+        }
+        const preparation = journal.importPreparationBefore;
+        const expectedPath = this.options.cacheStore.getImportPreparationCheckoutPath(preparation.id);
+        if (
+          journal.kind !== "import"
+          || preparation.sourceId !== journal.sourceId
+          || preparation.sourceKind !== journal.sourceKind
+          || path.resolve(preparation.checkoutPath) !== path.resolve(expectedPath)
+        ) {
+          throw new Error(`import preparation '${preparation.id}' has invalid ownership metadata`);
+        }
       }
     }
 

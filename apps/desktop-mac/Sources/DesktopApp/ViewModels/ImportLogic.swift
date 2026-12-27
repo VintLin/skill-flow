@@ -20,6 +20,8 @@ final class ImportLogic {
     var recommendedImportGroups: [ImportGroupItem] = []
     var localImportGroups: [ImportGroupItem] = []
     var localImportScanPhase: ImportLoadPhase = .idle
+    var localFolderPreviewItem: ImportGroupItem?
+    var localFolderPreviewPhase: ImportLoadPhase = .idle
     var searchImportGroups: [ImportGroupItem] = []
     private let queryFacade: any DesktopImportQuerying
     private let commandFacade: any DesktopImportCommanding
@@ -159,15 +161,104 @@ final class ImportLogic {
         }
     }
 
-    func previewImportGroupIfNeeded(_ groupId: String) async {
+    func previewLocalFolder(path: String, localMode: LocalImportMode) async {
+        let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+
+        let groupId = "local-folder:\(trimmed)"
+        let title = URL(fileURLWithPath: trimmed).lastPathComponent.nonEmpty ?? trimmed
+        localFolderPreviewPhase = .loading
+        localFolderPreviewItem = ImportGroupItem(
+            id: groupId,
+            title: title,
+            locator: trimmed,
+            canonicalRepo: trimmed,
+            isInstalledLocally: installedImportKeys().contains(Self.normalizedImportRecommendationKey(trimmed)),
+            aliases: [trimmed],
+            summary: "",
+            starCount: nil,
+            totalInstalls: nil,
+            skillCount: nil,
+            matchedSkillNames: [],
+            matchedSkills: [],
+            provider: "local-folder",
+            localImport: nil,
+            snapshot: nil,
+            enrichPhase: .ready,
+            previewPhase: .loading,
+            skills: [],
+            targets: [],
+            sourceMetadata: SourceSummaryPayload(localMode: localMode.rawValue, availability: "available", duplicateLeafs: nil)
+        )
+
+        do {
+            let response = try await queryFacade.previewImportSource(
+                locator: trimmed,
+                includeSecurityScan: true,
+                localMode: localMode.rawValue
+            )
+            let payload = response.data?.value as? [String: Any] ?? [:]
+            applyImportPreviewPayload(payload, for: groupId, fallbackLocator: trimmed, fallbackLocalMode: localMode.rawValue)
+            if let item = localFolderPreviewItem, case .failed(let reason) = item.previewPhase {
+                localFolderPreviewPhase = .failed(reason)
+            } else {
+                localFolderPreviewPhase = .ready
+            }
+        } catch {
+            let toastText = importFailurePresentationText(
+                fallback: localizedText("toast.import.failed", error.localizedDescription),
+                error: error
+            )
+            setPreviewPhase(.failed(toastText), for: groupId)
+            localFolderPreviewPhase = .failed(toastText)
+            delegate?.showToast(style: .error, text: toastText)
+        }
+    }
+
+    func updateLocalFolderMode(_ localMode: LocalImportMode) {
+        guard let item = localFolderPreviewItem else { return }
+        localFolderPreviewItem = ImportGroupItem(
+            id: item.id,
+            title: item.title,
+            locator: item.locator,
+            canonicalRepo: item.canonicalRepo,
+            preparationId: nil,
+            preparationStatus: nil,
+            securityScan: item.securityScan,
+            preparedAt: nil,
+            expiresAt: nil,
+            isInstalledLocally: item.isInstalledLocally,
+            aliases: item.aliases,
+            summary: item.summary,
+            starCount: item.starCount,
+            totalInstalls: item.totalInstalls,
+            skillCount: item.skillCount,
+            matchedSkillNames: item.matchedSkillNames,
+            matchedSkills: item.matchedSkills,
+            provider: item.provider,
+            localImport: item.localImport,
+            snapshot: item.snapshot,
+            enrichPhase: item.enrichPhase,
+            previewPhase: item.previewPhase,
+            skills: item.skills,
+            targets: item.targets,
+            sourceMetadata: SourceSummaryPayload(
+                localMode: localMode.rawValue,
+                availability: item.sourceMetadata?.availability,
+                duplicateLeafs: item.sourceMetadata?.duplicateLeafs
+            )
+        )
+    }
+
+    func previewImportGroupIfNeeded(_ groupId: String, localMode: String? = nil) async {
         guard let item = importGroupItem(id: groupId) else { return }
         guard item.previewPhase == .idle else { return }
 
         setPreviewPhase(.loading, for: groupId)
         do {
-            let response = try await fetchImportPreviewResponse(groupId: groupId, locator: item.locator)
+            let response = try await fetchImportPreviewResponse(groupId: groupId, locator: item.locator, localMode: localMode ?? item.localMode)
             let payload = response.data?.value as? [String: Any] ?? [:]
-            applyImportPreviewPayload(payload, for: groupId, fallbackLocator: item.locator)
+            applyImportPreviewPayload(payload, for: groupId, fallbackLocator: item.locator, fallbackLocalMode: localMode ?? item.localMode)
         } catch {
             setPreviewPhase(.failed(.plain(error.localizedDescription)), for: groupId)
         }
@@ -211,7 +302,8 @@ final class ImportLogic {
         selectedSkills: [ImportSkillSelection],
         skillSelectionMode: ImportSkillSelectionMode = .selected,
         enabledTargets: [String],
-        acknowledgeSecurityWarnings: Bool = false
+        acknowledgeSecurityWarnings: Bool = false,
+        localMode: String? = nil
     ) async {
         var finalSelectedSkills = selectedSkills
         var finalEnabledTargets = enabledTargets
@@ -219,7 +311,7 @@ final class ImportLogic {
         if finalSelectedSkills.isEmpty,
            let item = importGroupItem(id: groupId),
            item.skills.isEmpty {
-            await previewImportGroupIfNeeded(groupId)
+            await previewImportGroupIfNeeded(groupId, localMode: localMode)
             if let refreshed = importGroupItem(id: groupId) {
                 finalSelectedSkills = refreshed.skills.filter(\.selectedByDefault).map(\.selection)
                 finalEnabledTargets = refreshed.targets.filter(\.selectedByDefault).map(\.id)
@@ -228,6 +320,7 @@ final class ImportLogic {
 
         do {
             var item = importGroupItem(id: groupId)
+            let resolvedLocalMode = localMode ?? item?.localMode
             if item?.locator == locator {
                 if item?.preparationStatus == "preparing" {
                     delegate?.showToast(style: .neutral, text: localizedText("import.action.preparing"))
@@ -236,7 +329,7 @@ final class ImportLogic {
                 if item?.preparationStatus == "failed"
                     || item?.preparationStatus == "stale"
                     || item?.preparationStatus == "timeout" {
-                    await prepareImportGroup(groupId: groupId, locator: locator)
+                    await prepareImportGroup(groupId: groupId, locator: locator, localMode: resolvedLocalMode)
                     item = importGroupItem(id: groupId)
                     if item?.preparationStatus != "ready" {
                         delegate?.showToast(style: .error, text: importFailureToastText(reasonCode: "IMPORT_PREPARE_FAILED"))
@@ -254,7 +347,8 @@ final class ImportLogic {
                     enabledTargets: finalEnabledTargets,
                     skillSelectionMode: skillSelectionMode,
                     scope: delegate?.importScope ?? .global,
-                    acknowledgeSecurityWarnings: acknowledgeSecurityWarnings
+                    acknowledgeSecurityWarnings: acknowledgeSecurityWarnings,
+                    localMode: resolvedLocalMode
                 )
             } else {
                 response = try await commandFacade.importSource(
@@ -263,7 +357,8 @@ final class ImportLogic {
                     enabledTargets: finalEnabledTargets,
                     skillSelectionMode: skillSelectionMode,
                     scope: delegate?.importScope ?? .global,
-                    acknowledgeSecurityWarnings: acknowledgeSecurityWarnings
+                    acknowledgeSecurityWarnings: acknowledgeSecurityWarnings,
+                    localMode: resolvedLocalMode
                 )
             }
             guard var payload = response.data?.value as? [String: Any],
@@ -277,7 +372,7 @@ final class ImportLogic {
             if status != "ready" {
                 var reasonCode = payload["reasonCode"] as? String ?? "unknown"
                 if reasonCode == "IMPORT_PREPARATION_STALE" || reasonCode == "IMPORT_PREPARATION_MISSING" {
-                    await prepareImportGroup(groupId: groupId, locator: locator)
+                    await prepareImportGroup(groupId: groupId, locator: locator, localMode: resolvedLocalMode)
                     if let refreshed = importGroupItem(id: groupId),
                        let preparationId = refreshed.preparationId,
                        refreshed.preparationStatus == "ready",
@@ -288,7 +383,8 @@ final class ImportLogic {
                             enabledTargets: finalEnabledTargets,
                             skillSelectionMode: skillSelectionMode,
                             scope: delegate?.importScope ?? .global,
-                            acknowledgeSecurityWarnings: acknowledgeSecurityWarnings
+                            acknowledgeSecurityWarnings: acknowledgeSecurityWarnings,
+                            localMode: resolvedLocalMode
                         )
                         guard let retryPayload = retryResponse.data?.value as? [String: Any],
                               let retryStatus = retryPayload["status"] as? String
@@ -321,6 +417,7 @@ final class ImportLogic {
                     canonicalRepo: item.canonicalRepo,
                     preparationId: item.preparationId,
                     preparationStatus: item.preparationStatus,
+                    securityScan: item.securityScan,
                     preparedAt: item.preparedAt,
                     expiresAt: item.expiresAt,
                     isInstalledLocally: true,
@@ -337,7 +434,8 @@ final class ImportLogic {
                     enrichPhase: item.enrichPhase,
                     previewPhase: item.previewPhase,
                     skills: item.skills,
-                    targets: item.targets
+                    targets: item.targets,
+                    sourceMetadata: item.sourceMetadata
                 )
             }
             await delegate?.synchronizeAfterMutation(response, inspectSourceId: nil)
@@ -369,13 +467,13 @@ final class ImportLogic {
         }
     }
 
-    func prepareImportGroupIfNeeded(groupId: String, locator: String) async {
+    func prepareImportGroupIfNeeded(groupId: String, locator: String, localMode: String? = nil) async {
         guard let item = importGroupItem(id: groupId), item.locator == locator else { return }
         guard item.preparationStatus != "ready", item.preparationStatus != "preparing" else { return }
-        await prepareImportGroup(groupId: groupId, locator: locator)
+        await prepareImportGroup(groupId: groupId, locator: locator, localMode: localMode ?? item.localMode)
     }
 
-    private func prepareImportGroup(groupId: String, locator: String, token: UInt64? = nil) async {
+    private func prepareImportGroup(groupId: String, locator: String, token: UInt64? = nil, localMode: String? = nil) async {
         if token == nil {
             importPreparationTokenSeed &+= 1
             importPreparationTokensByGroupId[groupId] = importPreparationTokenSeed
@@ -390,7 +488,7 @@ final class ImportLogic {
         let activeToken = token ?? importPreparationTokensByGroupId[groupId]
 
         do {
-            let response = try await queryFacade.prepareImportSource(locator: locator)
+            let response = try await queryFacade.prepareImportSource(locator: locator, localMode: localMode)
             guard importPreparationTokensByGroupId[groupId] == activeToken,
                   importGroupItem(id: groupId)?.locator == locator
             else {
@@ -561,6 +659,9 @@ final class ImportLogic {
             recommendedImportGroups = recommendedImportGroups.map(withCurrentInstalledState)
         }
         localImportGroups = localImportGroups.map(withCurrentInstalledState)
+        if let localFolderPreviewItem {
+            self.localFolderPreviewItem = withCurrentInstalledState(localFolderPreviewItem)
+        }
         searchImportGroups = searchImportGroups.map(withCurrentInstalledState)
     }
 
@@ -593,7 +694,8 @@ final class ImportLogic {
             enrichPhase: item.enrichPhase,
             previewPhase: item.previewPhase,
             skills: item.skills,
-            targets: item.targets
+            targets: item.targets,
+            sourceMetadata: item.sourceMetadata
         )
     }
 
@@ -679,6 +781,84 @@ final class ImportLogic {
         }
     }
 
+    func markLocalImportGroupInstalled(_ groupId: String) {
+        mutateImportGroup(groupId) { item in
+            ImportGroupItem(
+                id: item.id,
+                title: item.title,
+                locator: item.locator,
+                canonicalRepo: item.canonicalRepo,
+                preparationId: item.preparationId,
+                preparationStatus: item.preparationStatus,
+                securityScan: item.securityScan,
+                preparedAt: item.preparedAt,
+                expiresAt: item.expiresAt,
+                isInstalledLocally: true,
+                aliases: item.aliases,
+                summary: item.summary,
+                starCount: item.starCount,
+                totalInstalls: item.totalInstalls,
+                skillCount: item.skillCount,
+                matchedSkillNames: item.matchedSkillNames,
+                matchedSkills: item.matchedSkills,
+                provider: item.provider,
+                localImport: item.localImport,
+                snapshot: item.snapshot,
+                enrichPhase: item.enrichPhase,
+                previewPhase: item.previewPhase,
+                skills: item.skills,
+                targets: item.targets,
+                sourceMetadata: item.sourceMetadata
+            )
+        }
+    }
+
+    static func aggregateSecurityScans(_ scans: [SecurityScanSummaryViewData]) -> SecurityScanSummaryViewData? {
+        guard !scans.isEmpty else { return nil }
+        if scans.count == 1 {
+            return scans[0]
+        }
+
+        let totalWarnings = scans.reduce(0) { $0 + $1.warningCount }
+        let totalNotes = scans.reduce(0) { $0 + $1.noteCount }
+        let hasFailed = scans.contains { $0.status == "failed" }
+        let hasPartial = scans.contains { $0.status == "partial" || $0.coverage == "partial" }
+        let hasWarnings = scans.contains { $0.status == "warnings" } || totalWarnings > 0
+
+        let status: String
+        if hasFailed {
+            status = "failed"
+        } else if hasWarnings {
+            status = "warnings"
+        } else if hasPartial {
+            status = "partial"
+        } else {
+            status = "clean"
+        }
+
+        let coverage = hasPartial ? "partial" : (scans.first?.coverage ?? "full")
+        let rootContentHash = scans.first(where: { !$0.rootContentHash.isEmpty })?.rootContentHash ?? ""
+        let scannerRevision = scans.first(where: { !$0.scannerRevision.isEmpty })?.scannerRevision ?? ""
+
+        var seenFindingIds = Set<String>()
+        var mergedFindings: [SecurityFindingViewData] = []
+        for scan in scans {
+            for finding in scan.findings where seenFindingIds.insert(finding.id).inserted {
+                mergedFindings.append(finding)
+            }
+        }
+
+        return SecurityScanSummaryViewData(
+            status: status,
+            coverage: coverage,
+            warningCount: totalWarnings,
+            noteCount: totalNotes,
+            rootContentHash: rootContentHash,
+            scannerRevision: scannerRevision,
+            findings: mergedFindings
+        )
+    }
+
     private func parseLocalScanGroupsPayload(payload: [String: Any]) -> [ImportGroupItem] {
         let groups = payload["localScanGroups"] as? [[String: Any]] ?? []
         return groups.compactMap { group in
@@ -692,7 +872,12 @@ final class ImportLogic {
             let canonicalRepo = id
             let sourcePaths = group["sourcePaths"] as? [[String: Any]] ?? []
             let skillsPayload = group["skills"] as? [[String: Any]] ?? []
-            let choices = parseLocalScanImportChoices(group["importChoices"] as? [[String: Any]] ?? [])
+            let provenance = BridgePayloadDecoder.localScanProvenance(from: group["provenance"])
+            let choices = parseLocalScanImportChoices(
+                group["importChoices"] as? [[String: Any]] ?? [],
+                skills: skillsPayload,
+                provenance: provenance
+            )
             let selectionRequired = skillsPayload.contains { $0["selectionRequired"] as? Bool ?? false }
             let selectedChoiceId = status == "version-conflict"
                 ? nil
@@ -706,6 +891,10 @@ final class ImportLogic {
             let isInstalledLocally = status == "version-conflict"
                 ? false
                 : (status == "already-managed" || allSourcePathsAlreadyManaged)
+            let aggregatedSecurityScan = aggregateLocalScanSecurity(
+                skills: skillsPayload,
+                groupFallback: group["securityScan"]
+            )
 
             return ImportGroupItem(
                 id: id,
@@ -716,6 +905,7 @@ final class ImportLogic {
                 canonicalRepo: canonicalRepo,
                 preparationId: nil,
                 preparationStatus: nil,
+                securityScan: aggregatedSecurityScan,
                 preparedAt: nil,
                 expiresAt: nil,
                 isInstalledLocally: isInstalledLocally,
@@ -734,30 +924,88 @@ final class ImportLogic {
                     detectedSkills: parseLocalScanDetectedSkills(
                         groupStatus: status,
                         skills: skillsPayload,
-                        sourcePaths: sourcePaths
-                    )
+                        sourcePaths: sourcePaths,
+                        provenance: provenance
+                    ),
+                    provenance: provenance,
+                    commitStrategy: group["commitStrategy"] as? String,
+                    autoTag: group["autoTag"] as? String
                 ),
                 snapshot: nil,
                 enrichPhase: .ready,
                 previewPhase: .ready,
                 skills: groupSkills,
-                targets: []
+                targets: [],
+                sourceMetadata: BridgePayloadDecoder.sourceSummary(from: group)
             )
         }
     }
 
-    private func parseLocalScanImportChoices(_ payload: [[String: Any]]) -> [LocalImportChoice] {
+    private func aggregateLocalScanSecurity(
+        skills: [[String: Any]],
+        groupFallback: Any?
+    ) -> SecurityScanSummaryViewData? {
+        var variantScans: [SecurityScanSummaryViewData] = []
+        for skill in skills {
+            let variants = skill["variants"] as? [[String: Any]] ?? []
+            let selectedVariants = variants.filter { ($0["selectedByDefault"] as? Bool) == true }
+            let activeVariants: [[String: Any]]
+            if !selectedVariants.isEmpty {
+                activeVariants = selectedVariants
+            } else {
+                let importableVariants = variants.filter { ($0["importable"] as? Bool) ?? true }
+                activeVariants = importableVariants.isEmpty ? variants : importableVariants
+            }
+            for variant in activeVariants {
+                if let scan = BridgePayloadDecoder.securityScanSummary(from: variant["securityScan"]) {
+                    variantScans.append(scan)
+                }
+            }
+        }
+        if let aggregated = Self.aggregateSecurityScans(variantScans) {
+            return aggregated
+        }
+        return BridgePayloadDecoder.securityScanSummary(from: groupFallback)
+    }
+
+    private func parseLocalScanImportChoices(
+        _ payload: [[String: Any]],
+        skills: [[String: Any]],
+        provenance: LocalScanProvenancePayload?
+    ) -> [LocalImportChoice] {
         payload.compactMap { choice in
             guard let id = (choice["sourceChoiceId"] as? String)?.nonEmpty,
                   let locator = (choice["sourcePath"] as? String)?.nonEmpty else {
                 return nil
             }
 
+            let matchedSkill = localScanSkillPayload(forChoiceId: id, path: locator, skills: skills)
+            let matchedVariant = localScanVariantPayload(forChoiceId: id, path: locator, skill: matchedSkill)
+            let scanId = (choice["scanId"] as? String)?.nonEmpty
+            let candidateId = (choice["candidateId"] as? String)?.nonEmpty
+                ?? (matchedVariant?["candidateId"] as? String)?.nonEmpty
+                ?? (scanId?.hasPrefix("candidate:") == true ? scanId : nil)
+                ?? (matchedSkill?["candidateIds"] as? [String])?.first?.nonEmpty
+            let contentHash = (choice["contentHash"] as? String)?.nonEmpty
+                ?? (matchedVariant?["contentHash"] as? String)?.nonEmpty
+            let matchedSourceId = (matchedSkill?["matchedSourceId"] as? String)?.nonEmpty
+                ?? provenance?.matchedSourceId?.nonEmpty
+            let matchKind = (matchedVariant?["matchKind"] as? String)?.nonEmpty
+                ?? (matchedSkill?["matchKind"] as? String)?.nonEmpty
+                ?? provenance?.matchKind?.nonEmpty
+            let securityScan = BridgePayloadDecoder.securityScanSummary(from: choice["securityScan"])
+                ?? BridgePayloadDecoder.securityScanSummary(from: matchedVariant?["securityScan"])
+
             return LocalImportChoice(
                 id: id,
                 label: id,
                 locator: locator,
-                selectedSkills: parseImportSkillSelections(choice["selectedSkills"] as? [[String: Any]])
+                selectedSkills: parseImportSkillSelections(choice["selectedSkills"] as? [[String: Any]]),
+                candidateId: candidateId,
+                contentHash: contentHash,
+                matchedSourceId: matchedSourceId,
+                matchKind: matchKind,
+                securityScan: securityScan
             )
         }
     }
@@ -765,7 +1013,8 @@ final class ImportLogic {
     private func parseLocalScanDetectedSkills(
         groupStatus: String,
         skills: [[String: Any]],
-        sourcePaths: [[String: Any]]
+        sourcePaths: [[String: Any]],
+        provenance: LocalScanProvenancePayload?
     ) -> [LocalImportDetectedSkill] {
         var detectedSkills: [LocalImportDetectedSkill] = []
         var seenPaths = Set<String>()
@@ -781,7 +1030,8 @@ final class ImportLogic {
                 sourcePath: sourcePath,
                 variant: variant,
                 skill: skill,
-                groupStatus: groupStatus
+                groupStatus: groupStatus,
+                provenance: provenance
             ))
             seenPaths.insert(path)
         }
@@ -797,13 +1047,41 @@ final class ImportLogic {
                     sourcePath: nil,
                     variant: variant,
                     skill: skill,
-                    groupStatus: groupStatus
+                    groupStatus: groupStatus,
+                    provenance: provenance
                 ))
                 seenPaths.insert(path)
             }
         }
 
         return detectedSkills
+    }
+
+    private func localScanSkillPayload(
+        forChoiceId choiceId: String,
+        path: String,
+        skills: [[String: Any]]
+    ) -> [String: Any]? {
+        if let byVariantId = skills.first(where: { skill in
+            let variants = skill["variants"] as? [[String: Any]] ?? []
+            return variants.contains { ($0["id"] as? String)?.nonEmpty == choiceId }
+        }) {
+            return byVariantId
+        }
+        return localScanSkillPayload(forPath: path, skills: skills)
+    }
+
+    private func localScanVariantPayload(
+        forChoiceId choiceId: String,
+        path: String,
+        skill: [String: Any]?
+    ) -> [String: Any]? {
+        let variants = skill?["variants"] as? [[String: Any]] ?? []
+        if let byId = variants.first(where: { ($0["id"] as? String)?.nonEmpty == choiceId }) {
+            return byId
+        }
+        return variants.first(where: { ($0["path"] as? String)?.nonEmpty == path })
+            ?? (variants.count == 1 ? variants.first : nil)
     }
 
     private func localScanSkillPayload(forPath path: String, skills: [[String: Any]]) -> [String: Any]? {
@@ -823,7 +1101,8 @@ final class ImportLogic {
         sourcePath: [String: Any]?,
         variant: [String: Any]? = nil,
         skill: [String: Any]?,
-        groupStatus: String
+        groupStatus: String,
+        provenance: LocalScanProvenancePayload?
     ) -> LocalImportDetectedSkill {
         let skillId = (skill?["id"] as? String)?.nonEmpty
             ?? URL(fileURLWithPath: path).lastPathComponent.nonEmpty
@@ -832,13 +1111,31 @@ final class ImportLogic {
         let status = (skill?["status"] as? String)?.nonEmpty ?? groupStatus
         let target = (sourcePath?["target"] as? String)?.nonEmpty
             ?? (variant?["target"] as? String)?.nonEmpty
+        let candidateId = (variant?["candidateId"] as? String)?.nonEmpty
+            ?? (skill?["candidateIds"] as? [String])?.first?.nonEmpty
+        let contentHash = (variant?["contentHash"] as? String)?.nonEmpty
+            ?? (sourcePath?["contentHash"] as? String)?.nonEmpty
+        let matchedSourceId = (skill?["matchedSourceId"] as? String)?.nonEmpty
+            ?? provenance?.matchedSourceId?.nonEmpty
+        let matchKind = (variant?["matchKind"] as? String)?.nonEmpty
+            ?? (skill?["matchKind"] as? String)?.nonEmpty
+            ?? provenance?.matchKind?.nonEmpty
+        let securityScan = BridgePayloadDecoder.securityScanSummary(from: variant?["securityScan"])
+        let importable = (variant?["importable"] as? Bool) ?? !((sourcePath?["alreadyManaged"] as? Bool) ?? false)
 
         return LocalImportDetectedSkill(
             id: "\(skillId):\(path)",
             title: title,
             localPath: path,
             discoveredTargets: target.map { [$0] } ?? [],
-            validationStatus: status
+            validationStatus: status,
+            skillId: skillId,
+            candidateId: candidateId,
+            contentHash: contentHash,
+            matchedSourceId: matchedSourceId,
+            matchKind: matchKind,
+            securityScan: securityScan,
+            importable: importable
         )
     }
 
@@ -858,7 +1155,9 @@ final class ImportLogic {
                 id: id,
                 title: title,
                 summary: "",
-                selectedByDefault: !selectionRequired && status != "already-managed"
+                selectedByDefault: !selectionRequired && status != "already-managed",
+                matchedSourceId: skill["matchedSourceId"] as? String,
+                matchKind: skill["matchKind"] as? String
             )
         }
     }
@@ -866,7 +1165,8 @@ final class ImportLogic {
     private func applyImportPreviewPayload(
         _ payload: [String: Any],
         for groupId: String,
-        fallbackLocator: String
+        fallbackLocator: String,
+        fallbackLocalMode: String? = nil
     ) {
         guard let status = payload["status"] as? String else {
             setPreviewPhase(.failed(importFailureToastText(reasonCode: "IMPORT_PREVIEW_INVALID")), for: groupId)
@@ -884,6 +1184,13 @@ final class ImportLogic {
             .compactMap { ($0["uiId"] as? String)?.nonEmpty })
         let enabledTargets = Set(payload["enabledTargets"] as? [String] ?? [])
         let snapshot = BridgePayloadDecoder.sourceSnapshot(from: payload["snapshot"] as? [String: Any])
+        let decodedMetadata = BridgePayloadDecoder.sourceSummary(from: payload)
+        let mergedMetadata = SourceSummaryPayload(
+            localMode: decodedMetadata.localMode ?? fallbackLocalMode,
+            availability: decodedMetadata.availability,
+            duplicateLeafs: decodedMetadata.duplicateLeafs
+        )
+        let securityScan = BridgePayloadDecoder.securityScanSummary(from: payload["securityScan"])
 
         let skills = skillsPayload.compactMap { skill -> ImportGroupSkill? in
             parseImportPreviewSkill(skill, selectedSkillUiIds: selectedSkillUiIds)
@@ -907,12 +1214,12 @@ final class ImportLogic {
         mutateImportGroup(groupId) { item in
             ImportGroupItem(
                 id: item.id,
-                title: snapshot?.title ?? item.title,
+                title: snapshot?.title ?? (payload["displayName"] as? String)?.nonEmpty ?? item.title,
                 locator: (payload["locator"] as? String)?.nonEmpty ?? fallbackLocator,
                 canonicalRepo: item.canonicalRepo,
                 preparationId: (payload["preparationId"] as? String)?.nonEmpty ?? item.preparationId,
                 preparationStatus: (payload["preparationStatus"] as? String)?.nonEmpty ?? item.preparationStatus,
-                securityScan: item.securityScan,
+                securityScan: securityScan ?? item.securityScan,
                 preparedAt: (payload["preparedAt"] as? String)?.nonEmpty ?? item.preparedAt,
                 expiresAt: (payload["expiresAt"] as? String)?.nonEmpty ?? item.expiresAt,
                 isInstalledLocally: item.isInstalledLocally,
@@ -920,7 +1227,7 @@ final class ImportLogic {
                 summary: item.summary.nonEmpty ?? snapshot?.description ?? "",
                 starCount: item.starCount,
                 totalInstalls: item.totalInstalls,
-                skillCount: item.skillCount,
+                skillCount: skills.isEmpty ? item.skillCount : skills.count,
                 matchedSkillNames: item.matchedSkillNames,
                 matchedSkills: item.matchedSkills,
                 provider: item.provider,
@@ -929,7 +1236,8 @@ final class ImportLogic {
                 enrichPhase: snapshot != nil ? .ready : item.enrichPhase,
                 previewPhase: .ready,
                 skills: skills,
-                targets: targets
+                targets: targets,
+                sourceMetadata: mergedMetadata
             )
         }
     }
@@ -1004,7 +1312,8 @@ final class ImportLogic {
                 enrichPhase: item.enrichPhase,
                 previewPhase: phase,
                 skills: item.skills,
-                targets: item.targets
+                targets: item.targets,
+                sourceMetadata: item.sourceMetadata
             )
         }
     }
@@ -1042,7 +1351,8 @@ final class ImportLogic {
                 enrichPhase: item.enrichPhase,
                 previewPhase: item.previewPhase,
                 skills: item.skills,
-                targets: item.targets
+                targets: item.targets,
+                sourceMetadata: item.sourceMetadata
             )
         }
     }
@@ -1060,6 +1370,9 @@ final class ImportLogic {
     }
 
     private func importGroupItem(id groupId: String) -> ImportGroupItem? {
+        if let localFolderPreviewItem, localFolderPreviewItem.id == groupId {
+            return localFolderPreviewItem
+        }
         if let group = recommendedImportGroups.first(where: { $0.id == groupId }) {
             return group
         }
@@ -1070,6 +1383,9 @@ final class ImportLogic {
     }
 
     private func mutateImportGroup(_ groupId: String, transform: (ImportGroupItem) -> ImportGroupItem) {
+        if let item = localFolderPreviewItem, item.id == groupId {
+            localFolderPreviewItem = transform(item)
+        }
         if let index = recommendedImportGroups.firstIndex(where: { $0.id == groupId }) {
             recommendedImportGroups[index] = transform(recommendedImportGroups[index])
         }
@@ -1173,7 +1489,8 @@ final class ImportLogic {
 
     private func fetchImportPreviewResponse(
         groupId: String,
-        locator: String
+        locator: String,
+        localMode: String? = nil
     ) async throws -> BridgeResponse {
         if let existingTask = importPreviewTasksByGroupId[groupId] {
             return try await existingTask.value
@@ -1182,7 +1499,7 @@ final class ImportLogic {
         importPreviewTokenSeed &+= 1
         let token = importPreviewTokenSeed
         let task = Task { [queryFacade] in
-            try await queryFacade.previewImportSource(locator: locator, includeSecurityScan: true)
+            try await queryFacade.previewImportSource(locator: locator, includeSecurityScan: true, localMode: localMode)
         }
         importPreviewTasksByGroupId[groupId] = task
         importPreviewTokensByGroupId[groupId] = token

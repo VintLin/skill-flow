@@ -5,8 +5,8 @@ import Foundation
 /// desktop runtime with debounced, fingerprint-verified change signals.
 @MainActor
 final class AuthorityStateWatcher {
-    struct Fingerprint: Equatable {
-        struct Entry: Equatable {
+    struct Fingerprint: Equatable, Sendable {
+        struct Entry: Equatable, Sendable {
             let exists: Bool
             let size: UInt64
             let modifiedAt: TimeInterval
@@ -15,9 +15,8 @@ final class AuthorityStateWatcher {
         let manifest: Entry
         let lock: Entry
         let preferences: Entry
+        var desktop: Entry = Entry(exists: false, size: 0, modifiedAt: 0)
     }
-
-    private static let watchedFiles = ("manifest.json", "lock.json", "preferences.json")
 
     private let stateRootURL: URL
     private let debounceInterval: Duration
@@ -28,6 +27,14 @@ final class AuthorityStateWatcher {
     private nonisolated(unsafe) var pollTask: Task<Void, Never>?
     private var lastObservedFingerprint: Fingerprint?
     private var onChange: (() async -> Void)?
+
+    // The UI may acknowledge a change before the sync debounce fires. Track the
+    // two consumers independently so a refresh cannot swallow a CLI mutation.
+    private var lastSyncFingerprint: Fingerprint?
+    private var expectedSyncDigest: String?
+    private var applyingSync = false
+    private var changeDuringApply = false
+    var onSyncChange: (() -> Void)?
 
     init(
         stateRootURL: URL? = nil,
@@ -59,6 +66,7 @@ final class AuthorityStateWatcher {
     func start(onChange: @escaping () async -> Void) {
         self.onChange = onChange
         recordCurrentFingerprint()
+        lastSyncFingerprint = lastObservedFingerprint
         installDirectoryWatcherIfPossible()
         startPollingFallback()
     }
@@ -71,6 +79,36 @@ final class AuthorityStateWatcher {
         directorySource?.cancel()
         directorySource = nil
         onChange = nil
+    }
+
+    /// The bridge returns the canonical digest only after its transaction commits.
+    /// Keep any signals received during the transaction for comparison, even on failure.
+    func trackSyncMutation(
+        _ apply: () async throws -> PortableSyncReconcileOutcome
+    ) async rethrows -> PortableSyncReconcileOutcome {
+        expectedSyncDigest = nil
+        applyingSync = true
+        defer {
+            applyingSync = false
+            if changeDuringApply {
+                changeDuringApply = false
+                onSyncChange?()
+            }
+        }
+        let outcome = try await apply()
+        markExpectedSyncMutation(digest: outcome.mergedContentDigest)
+        return outcome
+    }
+
+    var hasExpectedSyncMutation: Bool { expectedSyncDigest != nil }
+
+    func markExpectedSyncMutation(digest: String) {
+        expectedSyncDigest = digest
+    }
+
+    func consumeSuppressedChangeIfMatching(currentDigest: String) -> Bool {
+        defer { expectedSyncDigest = nil }
+        return expectedSyncDigest == currentDigest
     }
 
     func recordCurrentFingerprint() {
@@ -96,10 +134,15 @@ final class AuthorityStateWatcher {
     }
 
     func currentFingerprint() -> Fingerprint {
+        Self.readFingerprint(at: stateRootURL)
+    }
+
+    nonisolated static func readFingerprint(at stateRootURL: URL) -> Fingerprint {
         Fingerprint(
-            manifest: Self.fileEntry(at: stateRootURL.appendingPathComponent(Self.watchedFiles.0)),
-            lock: Self.fileEntry(at: stateRootURL.appendingPathComponent(Self.watchedFiles.1)),
-            preferences: Self.fileEntry(at: stateRootURL.appendingPathComponent(Self.watchedFiles.2))
+            manifest: fileEntry(at: stateRootURL.appendingPathComponent("manifest.json")),
+            lock: fileEntry(at: stateRootURL.appendingPathComponent("lock.json")),
+            preferences: fileEntry(at: stateRootURL.appendingPathComponent("preferences.json")),
+            desktop: fileEntry(at: stateRootURL.appendingPathComponent("desktop.json"))
         )
     }
 
@@ -136,9 +179,8 @@ final class AuthorityStateWatcher {
             while !Task.isCancelled {
                 try? await Task.sleep(for: interval)
                 guard !Task.isCancelled, let self else { return }
-                if self.pollAndReattachIfNeeded() {
-                    await self.onChange?()
-                }
+                if self.directorySource == nil { self.installDirectoryWatcherIfPossible() }
+                await self.deliverChanges()
             }
         }
     }
@@ -149,12 +191,28 @@ final class AuthorityStateWatcher {
         debounceTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: interval)
             guard !Task.isCancelled, let self else { return }
-            guard self.hasExternalChange() else { return }
-            await self.onChange?()
+            await self.deliverChanges()
         }
     }
 
-    private static func fileEntry(at url: URL) -> Fingerprint.Entry {
+    private func deliverChanges() async {
+        let rootURL = stateRootURL
+        let current = await Task.detached(priority: .utility) {
+            Self.readFingerprint(at: rootURL)
+        }.value
+        guard !Task.isCancelled else { return }
+        if current != lastSyncFingerprint {
+            lastSyncFingerprint = current
+            if applyingSync {
+                changeDuringApply = true
+            } else {
+                onSyncChange?()
+            }
+        }
+        if current != lastObservedFingerprint { await onChange?() }
+    }
+
+    private nonisolated static func fileEntry(at url: URL) -> Fingerprint.Entry {
         guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path) else {
             return Fingerprint.Entry(exists: false, size: 0, modifiedAt: 0)
         }

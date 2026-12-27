@@ -1,0 +1,96 @@
+name: Signed macOS release
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing release tag (v<version>)
+        required: true
+        type: string
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+concurrency:
+  group: mac-release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: macos-15
+    environment: macos-release
+    timeout-minutes: 120
+    env:
+      RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+      SKILLFLOW_NOTARY_PROFILE: skillflow-release
+    steps:
+      - name: Check out release tag
+        uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ inputs.tag || github.ref_name }}
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+
+      - name: Check tag and release notes
+        run: |
+          set -euo pipefail
+          [[ "$RELEASE_TAG" == "v$(node -p "require('./apps/cli/package.json').version")" ]]
+          test -f "releases/RELEASE_$RELEASE_TAG.md"
+          echo "SKILLFLOW_NOTARY_KEYCHAIN=$RUNNER_TEMP/skillflow-release.keychain-db" >> "$GITHUB_ENV"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Import signing identity and configure notarization
+        env:
+          CERTIFICATE_BASE64: ${{ secrets.MAC_CERTIFICATE_BASE64 }}
+          CERTIFICATE_PASSWORD: ${{ secrets.MAC_CERTIFICATE_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          SKILLFLOW_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          : "${CERTIFICATE_BASE64:?}" "${CERTIFICATE_PASSWORD:?}" "${APPLE_ID:?}" "${APPLE_PASSWORD:?}" "${SKILLFLOW_TEAM_ID:?}"
+          umask 077
+          cert="$RUNNER_TEMP/skillflow-release.p12"
+          trap 'rm -f "$cert"' EXIT
+          printf '%s' "$CERTIFICATE_BASE64" | base64 -D > "$cert"
+          keychain="$SKILLFLOW_NOTARY_KEYCHAIN"
+          password="$(openssl rand -hex 32)"
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 7200 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          security import "$cert" -k "$keychain" -P "$CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$keychain" >/dev/null
+          security list-keychains -d user -s "$keychain"
+          xcrun notarytool store-credentials "$SKILLFLOW_NOTARY_PROFILE" --keychain "$keychain" \
+            --apple-id "$APPLE_ID" --password "$APPLE_PASSWORD" --team-id "$SKILLFLOW_TEAM_ID"
+
+      - name: Sign, notarize and validate all architectures
+        env:
+          SKILLFLOW_SIGNING_IDENTITY: ${{ secrets.SKILLFLOW_SIGNING_IDENTITY }}
+          SKILLFLOW_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          : "${SKILLFLOW_SIGNING_IDENTITY:?}" "${SKILLFLOW_TEAM_ID:?}"
+          scripts/release/release-github.sh all
+
+      - name: Remove temporary keychain
+        if: always()
+        run: |
+          rm -f "$RUNNER_TEMP/skillflow-release.p12"
+          if [[ -f "$SKILLFLOW_NOTARY_KEYCHAIN" ]]; then
+            security delete-keychain "$SKILLFLOW_NOTARY_KEYCHAIN"
+          fi
+
+      - name: Require signed and notarized assets before publishing
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SKILLFLOW_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: scripts/release/publish-github-release.sh --skip-build

@@ -214,7 +214,11 @@ Target paths can be overridden with `SKILL_FLOW_TARGET_*` environment variables.
 
 | Command | What it does |
 | --- | --- |
-| `add <source>` | Import a source and choose skills/targets |
+| `add <source> [--local-mode live\|copy]` | Link a local workspace in place or copy it to managed storage. The same option works on `import prepare` and `import commit`. |
+| `relocate <sourceId> <newPath>` | Relink a live source on this Mac, leaving its original directory untouched |
+| `sync status` | Show this device’s sync settings and last confirmed revision |
+| `sync export --out <dir>` | Write portable source definitions, bindings and preferences to a dedicated local directory |
+| `sync reconcile --from <dir> [--dry-run]` | Preview or apply a local bundle, including explicit uninstall records. Desktop coordinates iCloud Drive access. |
 | `list` | Show workflow groups and current health |
 | `list --ids --warnings` | Show source IDs and warning details for migration/debugging |
 | `enable <sourceIds...> --targets <ids> --all-skills` | Enable registered groups for targets; `--all-skills` fills empty selections first |

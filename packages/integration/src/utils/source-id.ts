@@ -18,6 +18,18 @@ function parseClawHubLocator(locator: string): { slug: string; version?: string 
 }
 
 export function deriveDisplayName(locator: string): string {
+  if (/^[a-z][\w+.-]*:\/\//i.test(locator.trim())) {
+    try {
+      const url = new URL(locator);
+      url.username = "";
+      url.password = "";
+      url.search = "";
+      url.hash = "";
+      locator = url.href;
+    } catch {
+      return "source";
+    }
+  }
   const clawHubLocator = parseClawHubLocator(locator);
   if (clawHubLocator) {
     return clawHubLocator.slug.split("/").pop() ?? clawHubLocator.slug;

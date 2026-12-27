@@ -1,12 +1,90 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-APP_BUNDLE="${1:-}"
-EXPECTED_ARCHS="${2:-}"
-if [[ -z "$APP_BUNDLE" ]]; then
-  echo "Usage: $0 '/path/to/Skill Flow.app' [arm64|x86_64|arm64,x86_64]" >&2
+APP_BUNDLE=""
+EXPECTED_ARCHS=""
+MODE=auto
+REQUIRE_SIGNED=0
+SKIP_NOTARY_CHECK=0
+ZIP_PATH=""
+DMG_PATH=""
+EXPECTED_TEAM="${SKILLFLOW_TEAM_ID:-}"
+
+fail() {
+  echo "$*" >&2
   exit 1
-fi
+}
+
+usage() {
+  echo "Usage: $0 '/path/to/Skill Flow.app' [arm64|x86_64|arm64,x86_64] [--mode auto|adhoc|signed] [--require-signed] [--skip-notary-check] [--zip path] [--dmg path]"
+}
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --mode|--zip|--dmg)
+      [[ -n "${2:-}" && "$2" != -* ]] || fail "Missing value for $1"
+      case "$1" in
+        --mode) MODE="$2" ;;
+        --zip) ZIP_PATH="$2" ;;
+        --dmg) DMG_PATH="$2" ;;
+      esac
+      shift 2 ;;
+    --require-signed) REQUIRE_SIGNED=1; shift ;;
+    --skip-notary-check) SKIP_NOTARY_CHECK=1; shift ;;
+    -h|--help) usage; exit 0 ;;
+    -*) fail "Unknown option: $1" ;;
+    *)
+      if [[ -z "$APP_BUNDLE" ]]; then APP_BUNDLE="$1"
+      elif [[ -z "$EXPECTED_ARCHS" ]]; then EXPECTED_ARCHS="$1"
+      else fail "Unexpected argument: $1"
+      fi
+      shift ;;
+  esac
+done
+
+case "$MODE" in
+  auto|adhoc|signed) ;;
+  *) fail "Invalid mode: $MODE" ;;
+esac
+if [[ "$REQUIRE_SIGNED" == 1 ]]; then MODE=signed; fi
+[[ -n "$APP_BUNDLE" ]] || { usage >&2; exit 1; }
+
+verify_developer_id() {
+  local path="$1" arch="${2:-}" details team entitlements
+  if [[ -n "$arch" ]]; then
+    details="$(codesign -dv --verbose=4 --arch "$arch" "$path" 2>&1)"
+  else
+    details="$(codesign -dv --verbose=4 "$path" 2>&1)"
+  fi
+  grep -q '^Authority=Developer ID Application: .' <<< "$details" || fail "Missing Developer ID Application signature: $path"
+  team="$(sed -n 's/^TeamIdentifier=//p' <<< "$details")"
+  [[ -n "$team" && "$team" != "not set" ]] || fail "Missing TeamIdentifier: $path"
+  EXPECTED_TEAM="${EXPECTED_TEAM:-$team}"
+  [[ "$team" == "$EXPECTED_TEAM" ]] || fail "Unexpected signing team: $path"
+
+  # Disk images have no Hardened Runtime or executable entitlements.
+  if [[ -n "$arch" ]]; then
+    grep -q '^Runtime Version=.' <<< "$details" || fail "Missing Hardened Runtime: $path ($arch)"
+    entitlements="$(codesign -d --arch "$arch" --entitlements - --xml "$path" 2>/dev/null)"
+    [[ "$entitlements" != *com.apple.security.get-task-allow* ]] || fail "Debug entitlement in $path ($arch)"
+  fi
+}
+
+verify_app_ticket() {
+  if [[ "$MODE" == signed && "$SKIP_NOTARY_CHECK" == 0 ]]; then
+    xcrun stapler validate "$1"
+    spctl -a -vv "$1"
+  fi
+}
+
+# The signed executable seals Info.plist and CodeResources. Compare it after
+# signature verification to reject a different build, team, or architecture.
+verify_packaged_app() {
+  local packaged_app="$1"
+  codesign --verify --deep --strict "$packaged_app"
+  cmp "$EXECUTABLE" "$packaged_app/Contents/MacOS/SkillFlowDesktop" || fail "Packaged app differs from $APP_BUNDLE"
+  verify_app_ticket "$packaged_app"
+}
 
 if [[ ! -d "$APP_BUNDLE" ]]; then
   echo "App bundle not found: $APP_BUNDLE" >&2
@@ -87,11 +165,27 @@ if ! codesign --verify --deep --strict --verbose=2 "$APP_BUNDLE"; then
   exit 1
 fi
 
-DESIGNATED_REQUIREMENT="$(codesign -dr - "$APP_BUNDLE" 2>&1 | tail -n 1)"
-EXPECTED_REQUIREMENT="designated => identifier \"$BUNDLE_IDENTIFIER\""
-if [[ "$DESIGNATED_REQUIREMENT" != "$EXPECTED_REQUIREMENT" ]]; then
-  echo "Unexpected designated requirement: $DESIGNATED_REQUIREMENT" >&2
-  exit 1
+if [[ "$MODE" == auto ]]; then
+  details="$(codesign -dv --verbose=4 "$APP_BUNDLE" 2>&1)"
+  if grep -q '^Signature=adhoc$' <<< "$details"; then MODE=adhoc; else MODE=signed; fi
+fi
+
+if [[ "$MODE" == signed ]]; then
+  bundle_arch="${BUNDLE_IDENTIFIER##*.}"
+  bundle_archs="${bundle_arch/universal/arm64,x86_64}"
+  EXPECTED_ARCHS="${EXPECTED_ARCHS:-$bundle_archs}"
+  [[ "$EXPECTED_ARCHS" == "$bundle_archs" ]] || fail "Bundle identifier does not match $EXPECTED_ARCHS"
+  for slice in $(lipo -archs "$EXECUTABLE"); do
+    verify_developer_id "$APP_BUNDLE" "$slice"
+  done
+  verify_app_ticket "$APP_BUNDLE"
+else
+  DESIGNATED_REQUIREMENT="$(codesign -dr - "$APP_BUNDLE" 2>&1 | tail -n 1)"
+  EXPECTED_REQUIREMENT="designated => identifier \"$BUNDLE_IDENTIFIER\""
+  if [[ "$DESIGNATED_REQUIREMENT" != "$EXPECTED_REQUIREMENT" ]]; then
+    echo "Unexpected designated requirement: $DESIGNATED_REQUIREMENT" >&2
+    exit 1
+  fi
 fi
 
 for forbidden_xattr in \
@@ -142,6 +236,11 @@ if [[ -n "$EXPECTED_ARCHS" ]]; then
       exit 1
     fi
 
+    if [[ "$MODE" == signed ]]; then
+      codesign --verify --strict "$NODE_EXECUTABLE"
+      verify_developer_id "$NODE_EXECUTABLE" "$arch"
+    fi
+
     "$NODE_EXECUTABLE" --version >/dev/null
     PATH="$NODE_BIN_DIR:$PATH" "$NPM_EXECUTABLE" --version >/dev/null
     PATH="$NODE_BIN_DIR:$PATH" "$NPX_EXECUTABLE" --version >/dev/null
@@ -178,4 +277,31 @@ if (response.ok !== false || !Array.isArray(response.errors)) {
   fi
 fi
 
-echo "Artifact validation passed: $APP_BUNDLE"
+if [[ -n "$ZIP_PATH" ]]; then
+  (
+    extracted="$(mktemp -d)"
+    trap 'rm -rf "$extracted"' EXIT
+    ditto -x -k "$ZIP_PATH" "$extracted"
+    verify_packaged_app "$extracted/Skill Flow.app"
+  )
+fi
+
+if [[ -n "$DMG_PATH" ]]; then
+  if [[ "$MODE" == signed ]]; then
+    codesign --verify --strict "$DMG_PATH"
+    verify_developer_id "$DMG_PATH"
+    if [[ "$SKIP_NOTARY_CHECK" == 0 ]]; then
+      xcrun stapler validate "$DMG_PATH"
+      spctl -a -t open --context context:primary-signature -v "$DMG_PATH"
+    fi
+  fi
+  (
+    mount_dir="$(mktemp -d)"
+    trap 'rmdir "$mount_dir"' EXIT
+    hdiutil attach -readonly -nobrowse -mountpoint "$mount_dir" "$DMG_PATH" >/dev/null
+    trap 'hdiutil detach "$mount_dir" >/dev/null && { [[ ! -d "$mount_dir" ]] || rmdir "$mount_dir"; }' EXIT
+    verify_packaged_app "$mount_dir/Skill Flow.app"
+  )
+fi
+
+echo "Artifact validation passed ($MODE): $APP_BUNDLE"

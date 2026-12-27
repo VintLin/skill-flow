@@ -117,6 +117,13 @@ function normalizeRecord(id: string, value: unknown): ImportPreparationRecord | 
     locator,
     canonicalRepo,
     sourceKind,
+    ...(sourceKind === "local" && (value.localMode === "live" || value.localMode === "copy")
+      ? { localMode: value.localMode } : {}),
+    ...(Array.isArray(value.duplicateLeafs) ? {
+      duplicateLeafs: value.duplicateLeafs.flatMap(item =>
+        isRecord(item) && typeof item.path === "string" && typeof item.keptPath === "string"
+          ? [{ path: item.path, keptPath: item.keptPath }] : []),
+    } : {}),
     checkoutPath,
     sourceId,
     displayName,

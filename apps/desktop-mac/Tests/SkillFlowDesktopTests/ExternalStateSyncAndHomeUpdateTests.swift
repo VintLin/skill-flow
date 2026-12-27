@@ -36,6 +36,31 @@ final class ExternalStateSyncAndHomeUpdateTests: XCTestCase {
         XCTAssertFalse(watcher.hasExternalChange())
     }
 
+    func testAuthorityStateWatcherReadFingerprintRunsOffMainActor() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("skillflow-watcher-bg-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let manifestURL = tempDir.appendingPathComponent("manifest.json")
+        try Data("{\"v\":1}".utf8).write(to: manifestURL)
+
+        let (wasMainThread, fingerprint) = await Task.detached {
+            Self.readFingerprintOffMainActor(at: tempDir)
+        }.value
+
+        XCTAssertFalse(wasMainThread)
+        XCTAssertTrue(fingerprint.manifest.exists)
+        XCTAssertEqual(fingerprint.manifest.size, 7)
+        XCTAssertFalse(fingerprint.lock.exists)
+    }
+
+    private nonisolated static func readFingerprintOffMainActor(
+        at url: URL
+    ) -> (Bool, AuthorityStateWatcher.Fingerprint) {
+        (Thread.isMainThread, AuthorityStateWatcher.readFingerprint(at: url))
+    }
+
     func testUpdateSourceDoesNotBlockOnCheckUpdatesAndSetsUpdatingStateImmediately() async throws {
         let spy = HomeUpdateTransportSpy()
         let model = MainViewModel(

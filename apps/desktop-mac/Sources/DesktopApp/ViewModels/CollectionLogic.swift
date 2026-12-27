@@ -1,6 +1,12 @@
 import Foundation
 import Observation
 
+enum CollectionRestoreOutcome: Equatable, Sendable {
+    case restored
+    case missingOrigins(message: String)
+    case failed
+}
+
 @MainActor
 @Observable
 final class CollectionLogic {
@@ -145,23 +151,36 @@ final class CollectionLogic {
     }
 
     func restoreCollectionSources(collectionId: String) async {
+        _ = await restoreCollectionSources(collectionId: collectionId, force: false)
+    }
+
+    func restoreCollectionSources(collectionId: String, force: Bool) async -> CollectionRestoreOutcome {
         let normalizedCollectionId = collectionId.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !normalizedCollectionId.isEmpty else {
-            return
+            return .failed
         }
 
         do {
-            let response = try await commandFacade.restoreCollectionSources(collectionId: normalizedCollectionId)
+            let response = try await commandFacade.restoreCollectionSources(collectionId: normalizedCollectionId, force: force)
             guard response.ok else {
+                if let missingIssue = response.errors.first(where: { $0.code == "COLLECTION_ORIGIN_MISSING" }) {
+                    return .missingOrigins(message: missingIssue.message)
+                }
                 onShowBridgeCommandFailure?(response)
-                return
+                return .failed
             }
             await onRefreshList?()
+            return .restored
         } catch {
+            if case BridgeClientError.commandFailed(_, let response) = error,
+               let missingIssue = response?.errors.first(where: { $0.code == "COLLECTION_ORIGIN_MISSING" }) {
+                return .missingOrigins(message: missingIssue.message)
+            }
             guard !showStructuredBridgeFailure(from: error) else {
-                return
+                return .failed
             }
             onShowToast?(.error, firstErrorLine(from: error))
+            return .failed
         }
     }
 

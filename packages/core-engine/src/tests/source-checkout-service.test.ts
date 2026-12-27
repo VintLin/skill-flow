@@ -3,7 +3,10 @@ import path from "node:path";
 import { describe, expect, test, vi } from "vitest";
 import * as gitUtils from "@skill-flow/integration/utils/git";
 import { InventoryService } from "../services/inventory-service.js";
-import { SourceCheckoutService } from "../services/source-checkout-service.js";
+import {
+  SourceCheckoutService,
+  validateLiveLocalPath,
+} from "../services/source-checkout-service.js";
 import {
   createRepo,
   skillDoc,
@@ -497,5 +500,122 @@ describe.sequential("SourceCheckoutService", () => {
     expect(prepared.data.leafs.map((leaf) => leaf.id)).toEqual([
       "vercel-labs-skills:skills/find-skills",
     ]);
+  });
+
+  test("copy and default imports refuse unsafe roots and target aliases before preview or checkout", async () => {
+    const custom = path.join(sandbox.sandboxRoot, "custom-skills");
+    const nested = path.join(sandbox.stateRoot, "nested");
+    const alias = path.join(sandbox.sandboxRoot, "target-alias");
+    await fs.mkdir(custom);
+    await fs.mkdir(nested, { recursive: true });
+    await fs.symlink(custom, alias);
+    const service = new SourceCheckoutService({ sourceRoot: path.join(sandbox.stateRoot, "source"), targetRoots: [custom] });
+    for (const locator of ["/", "~", sandbox.stateRoot, nested, process.env.SKILL_FLOW_TARGET_CODEX!, custom, alias]) {
+      const denied = { ok: false, errors: [{ code: "LIVE_LOCAL_PATH_UNSAFE" }] };
+      expect(await service.previewSource(locator, { localMode: "copy" })).toMatchObject(denied);
+      expect(await service.prepareSourceCheckout(locator, { options: { localMode: "copy" } })).toMatchObject(denied);
+      expect(await service.prepareSourceCheckout(locator)).toMatchObject(denied);
+    }
+    const dir = await createRepo(sandbox.sandboxRoot, { "SKILL.md": skillDoc("safe", "Safe copy.") });
+    expect((await service.prepareSourceCheckout(dir, { options: { localMode: "copy" } })).ok).toBe(true);
+  });
+
+  test("validateLiveLocalPath rejects root, HOME, stateRoot, and agent target roots", async () => {
+    const validDir = await createRepo(sandbox.sandboxRoot, {
+      "alpha/SKILL.md": skillDoc("alpha", "Alpha skill."),
+    });
+    const insideState = path.join(sandbox.stateRoot, "nested");
+    await fs.mkdir(insideState, { recursive: true });
+    const customTargetRoot = path.join(sandbox.sandboxRoot, "custom-agent-skills");
+    await fs.mkdir(customTargetRoot, { recursive: true });
+
+    await expect(validateLiveLocalPath("/", sandbox.stateRoot)).resolves.toMatchObject({
+      ok: false,
+      code: "LIVE_LOCAL_PATH_UNSAFE",
+    });
+    await expect(validateLiveLocalPath("~", sandbox.stateRoot)).resolves.toMatchObject({
+      ok: false,
+      code: "LIVE_LOCAL_PATH_UNSAFE",
+    });
+    await expect(validateLiveLocalPath(sandbox.stateRoot, sandbox.stateRoot)).resolves.toMatchObject({
+      ok: false,
+      code: "LIVE_LOCAL_PATH_UNSAFE",
+    });
+    await expect(validateLiveLocalPath(insideState, sandbox.stateRoot)).resolves.toMatchObject({
+      ok: false,
+      code: "LIVE_LOCAL_PATH_UNSAFE",
+    });
+    await expect(
+      validateLiveLocalPath(process.env.SKILL_FLOW_TARGET_CODEX!, sandbox.stateRoot),
+    ).resolves.toMatchObject({
+      ok: false,
+      code: "LIVE_LOCAL_PATH_UNSAFE",
+    });
+    await expect(
+      validateLiveLocalPath(customTargetRoot, sandbox.stateRoot, [customTargetRoot]),
+    ).resolves.toMatchObject({
+      ok: false,
+      code: "LIVE_LOCAL_PATH_UNSAFE",
+    });
+
+    const valid = await validateLiveLocalPath(validDir, sandbox.stateRoot, [customTargetRoot]);
+    expect(valid).toEqual({
+      ok: true,
+      realPath: await fs.realpath(validDir),
+      expandedPath: path.resolve(validDir),
+    });
+  });
+
+  test("prepares live local sources in-place without copying to source/local and propagates duplicateLeafs", async () => {
+    const workspacePath = await createRepo(sandbox.sandboxRoot, {
+      "001_alpha/SKILL.md": skillDoc("alpha", "Alpha."),
+      "002_repo/skills/beta/SKILL.md": skillDoc("beta", "Beta."),
+      "002_repo/mirror/beta/SKILL.md": skillDoc("beta", "Duplicate beta."),
+    });
+    const service = new SourceCheckoutService({
+      sourceRoot: path.join(sandbox.stateRoot, "source"),
+      stateRoot: sandbox.stateRoot,
+      inventoryService: new InventoryService(),
+    });
+
+    const prepared = await service.prepareSourceCheckout(workspacePath, {
+      options: { localMode: "live", sourceIdOverride: "my-live-skills" },
+    });
+
+    expect(prepared.ok).toBe(true);
+    if (!prepared.ok) return;
+    expect(prepared.data.localMode).toBe("live");
+    expect(prepared.data.checkoutPath).toBe(await fs.realpath(workspacePath));
+    expect(prepared.data.duplicateLeafs).toEqual([
+      { path: "002_repo/mirror/beta", keptPath: "002_repo/skills/beta" },
+    ]);
+    await expect(fs.access(path.join(sandbox.stateRoot, "source", "local"))).rejects.toThrow();
+  });
+
+  test("copy local imports filter ignored directories cleanly", async () => {
+    const workspacePath = await createRepo(sandbox.sandboxRoot, {
+      "alpha/SKILL.md": skillDoc("alpha", "Alpha."),
+      ".git/HEAD": "ref: refs/heads/main\n",
+      "node_modules/pkg/index.js": "",
+      ".DS_Store": "junk",
+      ".venv/pyvenv.cfg": "",
+      "dist/out.js": "",
+      ".build/out": "",
+    });
+    const checkoutPath = path.join(sandbox.stateRoot, "source", "local", ".copy-test");
+    const service = new SourceCheckoutService({
+      sourceRoot: path.join(sandbox.stateRoot, "source"),
+      inventoryService: new InventoryService(),
+    });
+
+    const prepared = await service.prepareSourceCheckout(workspacePath, {
+      checkoutPath,
+      options: { localMode: "copy", sourceIdOverride: "copy-filtered" },
+    });
+
+    expect(prepared.ok).toBe(true);
+    for (const ignored of [".git", "node_modules", ".DS_Store", ".venv", "dist", ".build"]) {
+      await expect(fs.access(path.join(checkoutPath, ignored))).rejects.toThrow();
+    }
   });
 });

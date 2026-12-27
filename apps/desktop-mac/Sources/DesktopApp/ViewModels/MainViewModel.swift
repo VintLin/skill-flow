@@ -121,10 +121,13 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
     @ObservationIgnored private lazy var detailLogic = DetailLogic()
     private let collectionLogic: CollectionLogic
     let bridgeClient: BridgeClient
+    private let sourceMutationCommanding: any DesktopSourceMutationCommanding
     private let skillDocumentCommanding: any DesktopSkillDocumentCommanding
     private let projectCommanding: any DesktopProjectCommanding
     private let detailEnrichmentQuery: any DesktopDetailEnrichmentQuerying
     private let usageQuery: any DesktopUsageQuerying
+    private let syncCoordinator: ICloudSyncCoordinator?
+    var onBootstrapPortableSync: (() async -> Void)?
 
     @ObservationIgnored weak var routeState: DesktopAppState?
 
@@ -178,7 +181,75 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
     func observeExternalCandidate(_ candidate: SourceManagement.ExternalSkillCandidate) async {
         await sourceManagement.observeExternalCandidate(candidate)
         _ = try? await sourceManagement.refreshList()
+        notifyLocalAuthorityChangedIfSyncEnabled()
         showToast(style: .success, text: localizedText("home.external_takeover.observe_success", candidate.title))
+    }
+
+    func observeLocalPaths(_ paths: [String], displayName: String? = nil) async -> Bool {
+        let normalized = Array(NSOrderedSet(array: paths.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty })) as? [String] ?? []
+        guard !normalized.isEmpty else { return false }
+        do {
+            let response = try await sourceMutationCommanding.adoptExternalSource(paths: normalized, displayName: displayName)
+            guard response.ok else {
+                showBridgeCommandFailure(response)
+                return false
+            }
+            _ = try? await sourceManagement.refreshList()
+            externalStateWatcher?.recordCurrentFingerprint()
+            notifyLocalAuthorityChangedIfSyncEnabled()
+            showToast(style: .success, text: localizedText("home.external_takeover.observe_success", displayName ?? normalized[0]))
+            return true
+        } catch {
+            showOperationFailureToast(
+                fallbackKey: "toast.import.failed",
+                fallbackArgument: firstErrorLine(from: error),
+                error: error
+            )
+            return false
+        }
+    }
+
+    @discardableResult
+    func absorbLocalScanSkill(
+        groupId: String,
+        candidateId: String,
+        expectedContentHash: String,
+        targetIds: [String],
+        commitStrategy: String? = nil,
+        autoTag: String? = nil,
+        matchedSourceId: String? = nil,
+        matchKind: String? = nil,
+        sourcePath: String? = nil
+    ) async -> Bool {
+        do {
+            let response = try await sourceMutationCommanding.absorbLocalScanSkill(
+                candidateId: candidateId,
+                expectedContentHash: expectedContentHash,
+                targetIds: targetIds,
+                commitStrategy: commitStrategy,
+                autoTag: autoTag,
+                matchedSourceId: matchedSourceId,
+                matchKind: matchKind,
+                sourcePath: sourcePath
+            )
+            guard response.ok else {
+                showBridgeCommandFailure(response)
+                return false
+            }
+            importLogic.markLocalImportGroupInstalled(groupId)
+            await synchronizeAfterMutation(response, inspectSourceId: nil)
+            applyWarningsFromApplyResponse(response.warnings)
+            externalStateWatcher?.recordCurrentFingerprint()
+            showToast(style: .success, text: localizedText("toast.import.success"))
+            return true
+        } catch {
+            showOperationFailureToast(
+                fallbackKey: "toast.import.failed",
+                fallbackArgument: firstErrorLine(from: error),
+                error: error
+            )
+            return false
+        }
     }
 
     func ignoreExternalCandidate(_ candidate: SourceManagement.ExternalSkillCandidate) {
@@ -190,6 +261,7 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
         do {
             try await sourceManagement.migrateExternalCandidate(candidate)
             _ = try? await sourceManagement.refreshList()
+            notifyLocalAuthorityChangedIfSyncEnabled()
             showToast(style: .success, text: localizedText("home.external_takeover.take_over_success", candidate.title))
         } catch {
             showOperationFailureToast(
@@ -263,6 +335,8 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
         set { importLogic.localImportGroups = newValue }
     }
     var localImportScanPhase: ImportLoadPhase { importLogic.localImportScanPhase }
+    var localFolderPreviewItem: ImportGroupItem? { importLogic.localFolderPreviewItem }
+    var localFolderPreviewPhase: ImportLoadPhase { importLogic.localFolderPreviewPhase }
     var searchImportGroups: [ImportGroupItem] {
         get { importLogic.searchImportGroups }
         set { importLogic.searchImportGroups = newValue }
@@ -310,7 +384,8 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
         mutationCoordinator: DesktopMutationCoordinator? = nil,
         settingsStore: DesktopSettingsStore = DesktopSettingsStore(),
         recommendationsProvider: @escaping () -> [ImportRecommendationEntry] = { ImportRecommendationLoader.load() },
-        externalStateWatcher: AuthorityStateWatcher? = nil
+        externalStateWatcher: AuthorityStateWatcher? = nil,
+        syncCoordinator: ICloudSyncCoordinator? = nil
     ) {
         let resolvedQueryFacade = queryFacade ?? bridgeClient
         let resolvedCommandFacade = commandFacade ?? bridgeClient
@@ -318,9 +393,11 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
         let resolvedMutationCoordinator = mutationCoordinator ?? DesktopMutationCoordinator(commandFacade: resolvedCommandFacade)
 
         self.externalStateWatcher = externalStateWatcher
+        self.syncCoordinator = syncCoordinator
 
         self.stateManager = AppStateManager()
         self.bridgeClient = bridgeClient
+        self.sourceMutationCommanding = resolvedCommandFacade
         self.skillDocumentCommanding = resolvedCommandFacade
         self.projectCommanding = resolvedProjectCommanding
         self.detailEnrichmentQuery = resolvedQueryFacade
@@ -371,6 +448,7 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
         }
         groupConfiguration.onSaved = { [weak self] _, _, _ in
             self?.onProtectedOperationStateChanged?()
+            self?.notifyLocalAuthorityChangedIfSyncEnabled()
             self?.showToast(style: .neutral, text: .plain("Configuration saved"))
         }
         groupConfiguration.onStateChanged = { [weak self] in
@@ -396,7 +474,8 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
                 prepareImport: { [weak self] groupId, request in
                     await self?.importLogic.prepareImportGroupIfNeeded(
                         groupId: groupId,
-                        locator: request.locator
+                        locator: request.locator,
+                        localMode: request.localMode
                     )
                 },
                 performUpdate: { [weak self] sourceId in
@@ -412,7 +491,8 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
                         selectedSkills: request.selectedSkills,
                         skillSelectionMode: request.skillSelectionMode,
                         enabledTargets: request.enabledTargets,
-                        acknowledgeSecurityWarnings: request.acknowledgeSecurityWarnings
+                        acknowledgeSecurityWarnings: request.acknowledgeSecurityWarnings,
+                        localMode: request.localMode
                     )
                 },
                 onAlreadyQueued: { [weak self] in
@@ -457,6 +537,10 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
 
     func showImportPreparationInProgressToast() {
         showToast(style: .neutral, text: localizedText("toast.import.preparing"))
+    }
+
+    func showImportSecurityScanFailedToast() {
+        showToast(style: .error, text: localizedText("security.scan.unavailable"))
     }
 
     func showImportLocalSourceTargetLockedToast(targetId: String) {
@@ -888,7 +972,10 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
                     )
                 },
                 saveState: SaveState(groupConfigurationPhase: configState.phase, detail: configState.detail),
-                privateNote: privateNote(forSourceId: row.id)
+                privateNote: privateNote(forSourceId: row.id),
+                localMode: summary.localMode,
+                availability: summary.availability,
+                duplicateLeafs: summary.duplicateLeafs ?? []
             )
         }
     }
@@ -975,9 +1062,39 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
         do {
             let result = try await sourceManagement.togglePinned(sourceId: sourceId)
             stateManager.setPinnedSourceIds(result)
+            notifyLocalAuthorityChangedIfSyncEnabled()
         } catch {
             stateManager.setPinnedSourceIds(previousPinnedSourceIds)
             showOperationFailureToast(fallbackKey: "toast.pin.failed", fallbackArgument: firstErrorLine(from: error), error: error)
+        }
+    }
+
+    func relocateLocalSource(sourceId: String, newPath: String) async -> Bool {
+        let normalizedSourceId = sourceId.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalizedPath = newPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !normalizedSourceId.isEmpty, !normalizedPath.isEmpty else {
+            return false
+        }
+        do {
+            let response = try await sourceMutationCommanding.relocateLocalSource(
+                sourceId: normalizedSourceId,
+                newPath: normalizedPath
+            )
+            guard response.ok else {
+                showBridgeCommandFailure(response)
+                return false
+            }
+            await synchronizeAfterMutation(response, inspectSourceId: normalizedSourceId)
+            externalStateWatcher?.recordCurrentFingerprint()
+            showToast(style: .success, text: localizedText("toast.relocate.success"))
+            return true
+        } catch {
+            showOperationFailureToast(
+                fallbackKey: "toast.relocate.failed",
+                fallbackArgument: firstErrorLine(from: error),
+                error: error
+            )
+            return false
         }
     }
 
@@ -1004,6 +1121,7 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
                 originalDisplayName: result.originalDisplayName
             )
             scheduleDetailEnrichmentFetch(sourceId: result.sourceId, force: true)
+            notifyLocalAuthorityChangedIfSyncEnabled()
             let toastKey = result.isResetToOriginal ? "toast.rename.reset_success" : "toast.rename.success"
             showToast(style: .success, text: localizedText(toastKey, result.displayName))
         } catch {
@@ -1013,6 +1131,7 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
 
     func createCollection(displayName: String, skills: [CollectionSkillRef], enabledTargets: [String]) async {
         await collectionLogic.createCollection(displayName: displayName, skills: skills, enabledTargets: enabledTargets)
+        notifyLocalAuthorityChangedIfSyncEnabled()
     }
 
     func saveSkillDocument(sourceId: String, leafId: String, relativePath: String, openedContentHash: String, content: String) async throws -> BridgeResponse {
@@ -1032,10 +1151,21 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
 
     func mergeGroups(displayName: String, sourceIds: [String], enabledTargets: [String]) async {
         await collectionLogic.mergeGroups(displayName: displayName, sourceIds: sourceIds, enabledTargets: enabledTargets)
+        notifyLocalAuthorityChangedIfSyncEnabled()
     }
 
     func restoreCollectionSources(collectionId: String) async {
-        await collectionLogic.restoreCollectionSources(collectionId: collectionId)
+        _ = await restoreCollectionSources(collectionId: collectionId, force: false)
+    }
+
+    func restoreCollectionSources(collectionId: String, force: Bool) async -> CollectionRestoreOutcome {
+        let outcome = await collectionLogic.restoreCollectionSources(collectionId: collectionId, force: force)
+        if outcome == .restored {
+            externalStateWatcher?.recordCurrentFingerprint()
+            notifyLocalAuthorityChangedIfSyncEnabled()
+            showToast(style: .success, text: localizedText("toast.collection.unpack_success"))
+        }
+        return outcome
     }
 
     var deploymentSummary: DeploymentSummary {
@@ -1321,6 +1451,31 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
         presentGroupConfigurationOutcome(sourceId: sourceId, scope: scope)
     }
 
+    func setSkillsEnabled(_ leafIds: [String], enabled: Bool, sourceId: String? = nil) async {
+        guard isCurrentProjectScopeAvailable else { return }
+        let scope = currentProjectScope()
+        guard let sourceId = resolveSourceId(sourceId),
+              let summary = sourceManagement.summary(for: sourceId),
+              var draft = draft(for: sourceId) else { return }
+        let validLeafIds = Set(summary.leafs.map(\.id))
+        let targetLeafIds = Set(leafIds).intersection(validLeafIds)
+        guard !targetLeafIds.isEmpty else { return }
+
+        var selected = Set(draft.selectedLeafIds)
+        let original = selected
+        if enabled {
+            selected.formUnion(targetLeafIds)
+        } else {
+            selected.subtract(targetLeafIds)
+        }
+        guard selected != original else { return }
+
+        draft.selectedLeafIds = Array(selected).sorted()
+        submitGroupConfiguration(sourceId: sourceId, scope: scope, configuration: draft)
+        await groupConfiguration.waitForSettled(sourceId: sourceId, scope: scope)
+        presentGroupConfigurationOutcome(sourceId: sourceId, scope: scope)
+    }
+
     func toggleAllTargets(sourceId: String? = nil) async {
         guard isCurrentProjectScopeAvailable else { return }
         let scope = currentProjectScope()
@@ -1406,6 +1561,7 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
             }
             startSkillUpdateAutomationIfNeeded()
             startExternalStateWatcherIfNeeded()
+            Task { [weak self] in await self?.onBootstrapPortableSync?() }
         } catch {
             do {
                 let response = try await sourceManagement.refreshList()
@@ -1419,6 +1575,7 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
                 stateManager.setLoadState(.ready)
                 stateManager.setHealthStatus(.warnings)
                 startExternalStateWatcherIfNeeded()
+                Task { [weak self] in await self?.onBootstrapPortableSync?() }
             } catch {
                 stateManager.setLoadState(.failed(error.localizedDescription))
                 stateManager.setHealthStatus(.error)
@@ -1654,6 +1811,7 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
             }
             groupConfiguration.reconcileSavedEntries(for: scope)
             await synchronizeState(refreshDoctor: false)
+            notifyLocalAuthorityChangedIfSyncEnabled()
             await loadAgentEffectiveSummary(agentId: fromAgentId)
             for toAgentId in validTargets {
                 await loadAgentEffectiveSummary(agentId: toAgentId)
@@ -2070,6 +2228,14 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
         await importLogic.loadLocalImportGroups(path: path, force: force)
     }
 
+    func previewLocalFolder(path: String, localMode: LocalImportMode) async {
+        await importLogic.previewLocalFolder(path: path, localMode: localMode)
+    }
+
+    func updateLocalFolderMode(_ localMode: LocalImportMode) {
+        importLogic.updateLocalFolderMode(localMode)
+    }
+
     func rescanLocalDiscovery() async {
         if let response = try? await bridgeClient.scanExternalCandidates(refresh: true), response.ok {
             sourceManagement.applyScannedExternalCandidates(response.data?.value)
@@ -2110,14 +2276,23 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
         }
     }
 
-    func importImportGroup(groupId: String, locator: String, selectedSkills: [ImportSkillSelection], skillSelectionMode: ImportSkillSelectionMode = .selected, enabledTargets: [String], acknowledgeSecurityWarnings: Bool = false) async {
+    func importImportGroup(
+        groupId: String,
+        locator: String,
+        selectedSkills: [ImportSkillSelection],
+        skillSelectionMode: ImportSkillSelectionMode = .selected,
+        enabledTargets: [String],
+        acknowledgeSecurityWarnings: Bool = false,
+        localMode: String? = nil
+    ) async {
         await groupOperations.enqueueImport(
             groupId: groupId,
             locator: locator,
             selectedSkills: selectedSkills,
             skillSelectionMode: skillSelectionMode,
             enabledTargets: enabledTargets,
-            acknowledgeSecurityWarnings: acknowledgeSecurityWarnings
+            acknowledgeSecurityWarnings: acknowledgeSecurityWarnings,
+            localMode: localMode
         )
     }
 
@@ -2182,6 +2357,7 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
             removeDetailState(for: sourceId)
             if selectedSourceId == sourceId { stateManager.selectSource(nil) }
             await synchronizeState(refreshDoctor: true)
+            notifyLocalAuthorityChangedIfSyncEnabled()
             if let first = sourceIds.first {
                 await selectSource(first)
             } else {
@@ -2659,9 +2835,18 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
             }
             let incomingCachedPayload = cachedGroupCardEnrichmentPayload(payload)
             let existingPayload = detailEnrichmentPayloadBySourceId[sourceId] ?? [:]
-            let mergedPayload = refreshedDetailEnrichmentSourceIds.contains(sourceId)
+            var mergedPayload = refreshedDetailEnrichmentSourceIds.contains(sourceId)
                 ? DetailPayloadOverlay.merge(incomingCachedPayload, with: existingPayload)
                 : DetailPayloadOverlay.merge(existingPayload, with: incomingCachedPayload)
+            let previousGroupPath = (existingPayload["groupPath"] as? String)?.nonEmpty
+            if let incomingGroupPath = (incomingCachedPayload["groupPath"] as? String)?.nonEmpty {
+                mergedPayload["groupPath"] = incomingGroupPath
+                if previousGroupPath != incomingGroupPath {
+                    detailProjectionBySource = detailProjectionBySource.filter { $0.key.sourceId != sourceId }
+                    sourceManagement.invalidateInspectState(for: sourceId)
+                    detailLogic.invalidatePreparedDetailContent(for: sourceId)
+                }
+            }
             if !mergedPayload.isEmpty {
                 detailEnrichmentPayloadBySourceId[sourceId] = mergedPayload
                 updateParsedSourceSnapshotCache(for: sourceId, payload: mergedPayload)
@@ -2808,11 +2993,13 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
     func synchronizeAfterMutation(_ response: BridgeResponse, inspectSourceId: String? = nil) async {
         guard sourceManagement.applyMutationWorkspace(response.data?.value) else {
             await synchronizeState(refreshDoctor: true, inspectSourceId: inspectSourceId)
+            notifyLocalAuthorityChangedIfSyncEnabled()
             return
         }
         detectedTargets = sourceManagement.detectedTargetIds()
         stateManager.setLatestWarnings(response.warnings)
         stateManager.setHealthStatus(response.warnings.isEmpty ? .healthy : .warnings)
+        notifyLocalAuthorityChangedIfSyncEnabled()
         if let inspectSourceId = inspectSourceId?.trimmingCharacters(in: .whitespacesAndNewlines),
            !inspectSourceId.isEmpty,
            sourceIds.contains(inspectSourceId) {
@@ -2823,11 +3010,18 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
     private func synchronizeAfterUpdateMutation(_ response: BridgeResponse) async {
         guard sourceManagement.applyUpdateWorkspace(response.data?.value) else {
             await synchronizeAfterNoOpUpdate()
+            notifyLocalAuthorityChangedIfSyncEnabled()
             return
         }
         detectedTargets = sourceManagement.detectedTargetIds()
         stateManager.setLatestWarnings(response.warnings)
         stateManager.setHealthStatus(response.warnings.isEmpty ? .healthy : .warnings)
+        notifyLocalAuthorityChangedIfSyncEnabled()
+    }
+
+    private func notifyLocalAuthorityChangedIfSyncEnabled() {
+        guard let syncCoordinator, syncCoordinator.isEnabled else { return }
+        syncCoordinator.notifyLocalAuthorityChanged()
     }
 
     private func synchronizeAfterNoOpUpdate() async {

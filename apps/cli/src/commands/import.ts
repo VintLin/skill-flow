@@ -1,4 +1,4 @@
-import type { Command } from "commander";
+import { type Command, Option } from "commander";
 import type { ImportDraft, ProjectScope } from "@skill-flow/domain/types";
 import type { SkillFlowApp } from "@skill-flow/query/runtime";
 import { CLI_EXIT_CODE } from "../io/exit-codes.js";
@@ -63,11 +63,12 @@ export function registerImportCommand(program: Command, getApp: () => SkillFlowA
 
   importProgram
     .command("prepare")
+    .addOption(new Option("--local-mode <live|copy>", "Link a local workspace or copy it into managed storage").choices(["live", "copy"]))
     .description("Prepare a source for staged commit and return a preparationId")
     .argument("<locator>", "Git URL, GitHub shorthand, ClawHub slug, or local path")
     .option("--json", "Print structured JSON envelope")
-    .action(async (locator: string, options: { json?: boolean }) => {
-      const result = await getApp().prepareImportSource(locator);
+    .action(async (locator: string, options: { json?: boolean; localMode?: "live" | "copy" }) => {
+      const result = await getApp().prepareImportSource(locator, options.localMode ? { localMode: options.localMode } : undefined);
       if (!result.ok) {
         emitFailure({
           command: "import prepare",
@@ -110,6 +111,7 @@ export function registerImportCommand(program: Command, getApp: () => SkillFlowA
 
   importProgram
     .command("commit")
+    .addOption(new Option("--local-mode <live|copy>", "Link a local workspace or copy it into managed storage").choices(["live", "copy"]))
     .description("Commit a previously prepared source with explicit skill/target selections")
     .argument("<preparationId>", "Preparation id returned by 'import prepare'")
     .option("--draft <fileOrDash>", "JSON file (or '-' for stdin) with ImportDraft")
@@ -122,6 +124,7 @@ export function registerImportCommand(program: Command, getApp: () => SkillFlowA
     .action(async (
       preparationId: string,
       options: {
+        localMode?: "live" | "copy";
         draft?: string;
         skill?: string[];
         target?: string[];
@@ -179,6 +182,7 @@ export function registerImportCommand(program: Command, getApp: () => SkillFlowA
         draft,
         scope,
         Boolean(options.ackSecurityWarnings),
+        options.localMode ? { localMode: options.localMode } : undefined,
       );
       if (!result.ok) {
         emitFailure({

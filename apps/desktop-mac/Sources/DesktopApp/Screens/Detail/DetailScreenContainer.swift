@@ -26,6 +26,8 @@ final class DetailScreenState {
     var editingDocumentError: String?
     var isSavingDocument = false
     var isUnsavedLeaveConfirmPresented = false
+    var skillSearchQueryByGroup: [String: String] = [:]
+    var skillFilterModeByGroup: [String: DetailSkillFilterMode] = [:]
 }
 
 @MainActor
@@ -42,6 +44,7 @@ final class DetailScreenContainer {
     private let updateCurrentGroupAction: () async -> Void
     private let toggleAllSkillsAction: (String) async -> Void
     private let setSkillEnabledAction: (String, Bool, String) async -> Void
+    private let setSkillsEnabledAction: ([String], Bool, String) async -> Void
     private let toggleAllTargetsAction: (String) async -> Void
     private let setTargetEnabledAction: (String, Bool, Bool, String) async -> Void
     private let retryConfigurationAction: (String) -> Void
@@ -84,6 +87,7 @@ final class DetailScreenContainer {
         updateCurrentGroup: @escaping () async -> Void = {},
         toggleAllSkills: @escaping (String) async -> Void = { _ in },
         setSkillEnabled: @escaping (String, Bool, String) async -> Void = { _, _, _ in },
+        setSkillsEnabled: (([String], Bool, String) async -> Void)? = nil,
         toggleAllTargets: @escaping (String) async -> Void = { _ in },
         setTargetEnabled: @escaping (String, Bool, Bool, String) async -> Void = { _, _, _, _ in },
         retryConfiguration: @escaping (String) -> Void = { _ in },
@@ -104,6 +108,11 @@ final class DetailScreenContainer {
         self.updateCurrentGroupAction = updateCurrentGroup
         self.toggleAllSkillsAction = toggleAllSkills
         self.setSkillEnabledAction = setSkillEnabled
+        self.setSkillsEnabledAction = setSkillsEnabled ?? { skillIds, enabled, sourceId in
+            for skillId in skillIds {
+                await setSkillEnabled(skillId, enabled, sourceId)
+            }
+        }
         self.toggleAllTargetsAction = toggleAllTargets
         self.setTargetEnabledAction = setTargetEnabled
         self.retryConfigurationAction = retryConfiguration
@@ -125,6 +134,7 @@ final class DetailScreenContainer {
         updateCurrentGroup: @escaping () async -> Void = {},
         toggleAllSkills: @escaping (String) async -> Void = { _ in },
         setSkillEnabled: @escaping (String, Bool, String) async -> Void = { _, _, _ in },
+        setSkillsEnabled: (([String], Bool, String) async -> Void)? = nil,
         toggleAllTargets: @escaping (String) async -> Void = { _ in },
         setTargetEnabled: @escaping (String, Bool, Bool, String) async -> Void = { _, _, _, _ in },
         retryConfiguration: @escaping (String) -> Void = { _ in },
@@ -146,6 +156,7 @@ final class DetailScreenContainer {
             updateCurrentGroup: updateCurrentGroup,
             toggleAllSkills: toggleAllSkills,
             setSkillEnabled: setSkillEnabled,
+            setSkillsEnabled: setSkillsEnabled,
             toggleAllTargets: toggleAllTargets,
             setTargetEnabled: setTargetEnabled,
             retryConfiguration: retryConfiguration,
@@ -449,6 +460,10 @@ final class DetailScreenContainer {
 
     func setSkillEnabled(_ skillId: String, enabled: Bool, sourceId: String) async {
         await setSkillEnabledAction(skillId, enabled, sourceId)
+    }
+
+    func setSkillsEnabled(_ skillIds: [String], enabled: Bool, sourceId: String) async {
+        await setSkillsEnabledAction(skillIds, enabled, sourceId)
     }
 
     func toggleAllTargets(sourceId: String) async {

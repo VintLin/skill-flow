@@ -1089,6 +1089,189 @@ describe("StateStore", () => {
       }
     }
   });
+
+  test("validates localMode and availability combinations in manifest and lock files", async () => {
+    const store = new StateStore(stateRoot);
+    await store.init();
+    const base = await store.readState();
+
+    // Valid: live local source, copy local source, legacy local source without localMode
+    await store.writeState({
+      ...base,
+      manifest: {
+        ...base.manifest,
+        sources: [
+          {
+            id: "local-live",
+            kind: "local",
+            localMode: "live",
+            locator: "~/Home/005_Skills",
+            canonicalLocator: "~/Home/005_Skills",
+            displayName: "005_Skills",
+            enabled: true,
+            createdAt: "2026-06-04T00:00:00.000Z",
+            updatedAt: "2026-06-04T00:00:00.000Z",
+          },
+          {
+            id: "local-legacy",
+            kind: "local",
+            locator: "/tmp/legacy",
+            canonicalLocator: "/tmp/legacy",
+            displayName: "legacy",
+            enabled: true,
+            createdAt: "2026-06-04T00:00:00.000Z",
+            updatedAt: "2026-06-04T00:00:00.000Z",
+          },
+        ],
+      },
+      lockFile: {
+        ...base.lockFile,
+        sources: {
+          "local-live": {
+            sourceId: "local-live",
+            canonicalLocator: "~/Home/005_Skills",
+            revision: { provider: "local", capturedAt: "2026-06-04T00:00:00.000Z" },
+            localPath: "/Users/test/Home/005_Skills",
+            localMode: "live",
+            availability: "missing",
+            duplicateLeafs: [{ path: "dup/a", keptPath: "skills/a" }],
+            leafIds: [],
+          },
+          "local-legacy": {
+            sourceId: "local-legacy",
+            canonicalLocator: "/tmp/legacy",
+            revision: { provider: "local", capturedAt: "2026-06-04T00:00:00.000Z" },
+            localPath: "/tmp/source/local/local-legacy",
+            leafIds: [],
+          },
+        },
+      },
+    });
+    const persisted = await store.readState();
+    expect(persisted.lockFile.sources["local-live"]).toMatchObject({
+      localMode: "live",
+      availability: "missing",
+      duplicateLeafs: [{ path: "dup/a", keptPath: "skills/a" }],
+    });
+
+    // Reject invalid localMode value in manifest
+    await expect(store.writeManifest({
+      ...base.manifest,
+      sources: [{
+        id: "bad-mode",
+        kind: "local",
+        localMode: "symlink" as unknown as "live",
+        locator: "/tmp/x",
+        canonicalLocator: "/tmp/x",
+        displayName: "x",
+        enabled: true,
+        createdAt: "2026-06-04T00:00:00.000Z",
+        updatedAt: "2026-06-04T00:00:00.000Z",
+      }],
+    })).rejects.toMatchObject({
+      code: "STATE_MIGRATION_BLOCKED",
+      details: { fieldPath: "sources[0].localMode" },
+    });
+
+    // Reject localMode on non-local kinds (git, clawhub, collection)
+    for (const kind of ["git", "clawhub", "collection"] as const) {
+      await expect(store.writeManifest({
+        ...base.manifest,
+        sources: [{
+          id: `bad-${kind}`,
+          kind,
+          localMode: "live",
+          locator: "acme/repo",
+          canonicalLocator: "acme/repo",
+          displayName: kind,
+          enabled: true,
+          createdAt: "2026-06-04T00:00:00.000Z",
+          updatedAt: "2026-06-04T00:00:00.000Z",
+        }],
+      })).rejects.toMatchObject({
+        code: "STATE_MIGRATION_BLOCKED",
+        details: { fieldPath: "sources[0].localMode" },
+      });
+    }
+
+    // Reject external ownership combined with localMode: "live"
+    await expect(store.writeManifest({
+      ...base.manifest,
+      sources: [{
+        id: "bad-external-live",
+        kind: "local",
+        ownership: "external",
+        localMode: "live",
+        locator: "/tmp/ext",
+        canonicalLocator: "/tmp/ext",
+        displayName: "ext",
+        enabled: true,
+        createdAt: "2026-06-04T00:00:00.000Z",
+        updatedAt: "2026-06-04T00:00:00.000Z",
+        observedPaths: [{ path: "/tmp/ext", realPath: "/tmp/ext", observedAt: "2026-06-04T00:00:00.000Z" }],
+      }],
+    })).rejects.toMatchObject({
+      code: "STATE_MIGRATION_BLOCKED",
+      details: { fieldPath: "sources[0].localMode" },
+    });
+
+    // Reject localMode on non-local lock record
+    await expect(store.writeLock({
+      ...base.lockFile,
+      sources: {
+        "git-source": {
+          sourceId: "git-source",
+          canonicalLocator: "https://github.com/acme/repo.git",
+          revision: { provider: "git", capturedAt: "2026-06-04T00:00:00.000Z" },
+          localPath: "/tmp/git",
+          localMode: "live",
+          leafIds: [],
+        },
+      },
+    })).rejects.toMatchObject({
+      code: "STATE_MIGRATION_BLOCKED",
+      details: { fieldPath: "sources.git-source.localMode" },
+    });
+
+    // Reject external + live in lock record
+    await expect(store.writeLock({
+      ...base.lockFile,
+      sources: {
+        "ext-live": {
+          sourceId: "ext-live",
+          canonicalLocator: "/tmp/ext",
+          revision: { provider: "local", capturedAt: "2026-06-04T00:00:00.000Z" },
+          localPath: "/tmp/ext",
+          ownership: "external",
+          localMode: "live",
+          observedPaths: [{ path: "/tmp/ext", realPath: "/tmp/ext", observedAt: "2026-06-04T00:00:00.000Z" }],
+          leafIds: [],
+        },
+      },
+    })).rejects.toMatchObject({
+      code: "STATE_MIGRATION_BLOCKED",
+      details: { fieldPath: "sources.ext-live.localMode" },
+    });
+
+    // Reject invalid availability in lock record
+    await expect(store.writeLock({
+      ...base.lockFile,
+      sources: {
+        "bad-avail": {
+          sourceId: "bad-avail",
+          canonicalLocator: "/tmp/live",
+          revision: { provider: "local", capturedAt: "2026-06-04T00:00:00.000Z" },
+          localPath: "/tmp/live",
+          localMode: "live",
+          availability: "unknown" as unknown as "missing",
+          leafIds: [],
+        },
+      },
+    })).rejects.toMatchObject({
+      code: "STATE_MIGRATION_BLOCKED",
+      details: { fieldPath: "sources.bad-avail.availability" },
+    });
+  });
 });
 
 function createValidLockFile(): LockFile {

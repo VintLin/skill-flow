@@ -51,10 +51,34 @@ final class SettingsViewModel {
     private let commandFacade: (any DesktopSettingsCommanding)?
     private let cacheMaintenance: DesktopCacheMaintenance
     private let loginItemController: any DesktopLoginItemControlling
+    private let syncCoordinator: ICloudSyncCoordinator?
+    private var fallbackICloudSyncEnabled: Bool = false
+    private var fallbackICloudSyncStatus: ICloudSyncStatus = .disabled
+    private var fallbackICloudSyncLastSyncedAt: Date?
+    private var portableSyncToggleError: String?
     let updater: DesktopAppUpdater
 
     var updateSnapshot: AppUpdateSnapshot { updater.snapshot }
     var currentVersion: String { updater.snapshot.currentVersion }
+
+    var iCloudSyncEnabled: Bool {
+        syncCoordinator?.isEnabled ?? fallbackICloudSyncEnabled
+    }
+
+    var iCloudSyncLastSyncedAt: Date? {
+        syncCoordinator?.lastSyncedAt ?? fallbackICloudSyncLastSyncedAt
+    }
+
+    var iCloudSyncStatus: ICloudSyncStatus {
+        if let portableSyncToggleError {
+            return .failed(message: portableSyncToggleError)
+        }
+        return syncCoordinator?.status ?? fallbackICloudSyncStatus
+    }
+
+    var canSyncICloudNow: Bool {
+        iCloudSyncEnabled && iCloudSyncStatus != .syncing
+    }
 
     var skillUpdateEnabled: Bool {
         get { state.settings.skillUpdateEnabled }
@@ -161,13 +185,15 @@ final class SettingsViewModel {
         commandFacade: (any DesktopSettingsCommanding)? = nil,
         cacheMaintenance: DesktopCacheMaintenance = DesktopCacheMaintenance(),
         loginItemController: any DesktopLoginItemControlling = SystemLoginItemController(),
-        updater: DesktopAppUpdater? = nil
+        updater: DesktopAppUpdater? = nil,
+        syncCoordinator: ICloudSyncCoordinator? = nil
     ) {
         self.state = state
         self.store = store
         self.commandFacade = commandFacade
         self.cacheMaintenance = cacheMaintenance
         self.loginItemController = loginItemController
+        self.syncCoordinator = syncCoordinator
         self.state.settings = store.load()
         if loginItemController.isSupported {
             self.state.settings.autoLaunch = loginItemController.isEnabled
@@ -497,6 +523,130 @@ final class SettingsViewModel {
         return gate == .blockedByOperation
     }
 
+    func loadPortableSyncStatus() async {
+        guard let commandFacade else { return }
+        do {
+            let response = try await commandFacade.portableSyncStatus()
+            let payload = try BridgePayloadDecoder.decode(PortableSyncStatusPayload.self, from: response)
+            let parsedDate = payload.lastSyncedAt.flatMap(Self.parseISO8601Date)
+            portableSyncToggleError = nil
+            fallbackICloudSyncEnabled = payload.enabled
+            fallbackICloudSyncLastSyncedAt = parsedDate
+            fallbackICloudSyncStatus = payload.enabled ? .idle(lastSyncedAt: parsedDate) : .disabled
+            syncCoordinator?.seedInitialStatus(enabled: payload.enabled, lastSyncedAt: parsedDate)
+            if payload.enabled, let syncCoordinator {
+                Task { [weak syncCoordinator] in
+                    await syncCoordinator?.syncNow()
+                }
+            }
+        } catch {
+            // Never block launch or disrupt settings if portable-sync-status is unavailable.
+        }
+    }
+
+    func setICloudSyncEnabled(_ enabled: Bool) async {
+        portableSyncToggleError = nil
+        if let commandFacade {
+            do {
+                let response = try await commandFacade.setPortableSyncEnabled(enabled)
+                guard response.ok else {
+                    portableSyncToggleError = response.errors.first?.message
+                        ?? L10n.string("settings.icloud_sync.status.failed", locale: selectedLocale)
+                    return
+                }
+                if let payload = try? BridgePayloadDecoder.decode(PortableSyncStatusPayload.self, from: response),
+                   let parsedDate = payload.lastSyncedAt.flatMap(Self.parseISO8601Date) {
+                    fallbackICloudSyncLastSyncedAt = parsedDate
+                    syncCoordinator?.seedInitialStatus(enabled: enabled, lastSyncedAt: parsedDate)
+                }
+            } catch {
+                portableSyncToggleError = error.localizedDescription
+                return
+            }
+        }
+
+        fallbackICloudSyncEnabled = enabled
+        fallbackICloudSyncStatus = enabled ? .idle(lastSyncedAt: fallbackICloudSyncLastSyncedAt) : .disabled
+        syncCoordinator?.isEnabled = enabled
+        if enabled {
+            await syncCoordinator?.syncNow()
+        }
+    }
+
+    func syncICloudNow() async {
+        portableSyncToggleError = nil
+        guard iCloudSyncEnabled else { return }
+        await syncCoordinator?.syncNow()
+    }
+
+    func iCloudSyncStatusDescription(locale: Locale, now: Date = Date()) -> String {
+        Self.formatICloudSyncStatus(
+            iCloudSyncStatus,
+            lastSyncedAt: iCloudSyncLastSyncedAt,
+            locale: locale,
+            now: now
+        )
+    }
+
+    static func formatICloudSyncStatus(
+        _ status: ICloudSyncStatus,
+        lastSyncedAt: Date?,
+        locale: Locale,
+        now: Date = Date()
+    ) -> String {
+        switch status {
+        case .disabled:
+            return L10n.string("settings.icloud_sync.status.off", locale: locale)
+        case .syncing:
+            return L10n.string("settings.icloud_sync.status.syncing", locale: locale)
+        case .synced(let syncedAt):
+            let relative = formattedRelativeSyncTime(syncedAt, now: now, locale: locale)
+            return L10n.string("settings.icloud_sync.status.synced", locale: locale, arguments: [relative])
+        case .idle(let idleSyncedAt):
+            if let date = idleSyncedAt ?? lastSyncedAt {
+                let relative = formattedRelativeSyncTime(date, now: now, locale: locale)
+                return L10n.string("settings.icloud_sync.status.synced", locale: locale, arguments: [relative])
+            }
+            return L10n.string("settings.icloud_sync.status.ready", locale: locale)
+        case .unavailable(let reason):
+            switch reason {
+            case .iCloudDriveDisabled:
+                return L10n.string("settings.icloud_sync.status.unavailable.disabled", locale: locale)
+            case .directoryUnreachable:
+                return L10n.string("settings.icloud_sync.status.unavailable.unreachable", locale: locale)
+            case .permissionDenied:
+                return L10n.string("settings.icloud_sync.status.unavailable.permission", locale: locale)
+            }
+        case .failed(let message):
+            let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty
+                ? L10n.string("settings.icloud_sync.status.failed", locale: locale)
+                : trimmed
+        }
+    }
+
+    private static func formattedRelativeSyncTime(_ date: Date, now: Date, locale: Locale) -> String {
+        if abs(now.timeIntervalSince(date)) < 60 {
+            return L10n.string("settings.update.checked_just_now", locale: locale)
+        }
+        let formatter = RelativeDateTimeFormatter()
+        formatter.locale = locale
+        formatter.unitsStyle = .short
+        let clamped = date > now ? now : date
+        return formatter.localizedString(for: clamped, relativeTo: now)
+    }
+
+    private static func parseISO8601Date(_ raw: String) -> Date? {
+        let fractional = ISO8601DateFormatter()
+        fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let parsed = fractional.date(from: raw) {
+            return parsed
+        }
+        let standard = ISO8601DateFormatter()
+        standard.formatOptions = [.withInternetDateTime]
+        return standard.date(from: raw)
+    }
+
     private func normalizedAgentDisplayPreferences() -> [AgentDisplayPreference] {
         AgentDisplayCatalog.normalize(state.settings.agentDisplayPreferences, customAgents: state.settings.customAgents)
     }
@@ -549,6 +699,9 @@ final class SettingsViewModel {
                 updateRemovedSkills: false,
                 updateChangedHere: false
             )
+            await MainActor.run { [weak self] in
+                self?.syncCoordinator?.notifyLocalAuthorityChanged()
+            }
         }
     }
 

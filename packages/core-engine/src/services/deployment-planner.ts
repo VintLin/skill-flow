@@ -31,6 +31,7 @@ export class DeploymentPlanner {
     private readonly projectedLinkNamesByTarget: ReadonlyMap<ChannelAdapter["target"], ReadonlyMap<string, string>> = new Map(),
     private readonly protectedExternalPaths: readonly string[] = [],
     private readonly routerDirectLeafIdsByTarget: ReadonlyMap<string, ReadonlySet<string>> = new Map(),
+    private readonly absorbLeafByPhysicalPath?: ReadonlyMap<string, string>,
   ) {}
 
   async planForSource(
@@ -177,8 +178,14 @@ export class DeploymentPlanner {
 
     for (const leaf of desiredLeafs) {
       const existing = previousByLeafId.get(leaf.id);
+      // Only a verified scan may reclaim a foreign path. Normal deployment still
+      // resolves collisions by choosing a different name or relocating an exact copy.
+      const absorbPath = this.absorbLeafByPhysicalPath && [...this.absorbLeafByPhysicalPath].find(
+        ([entry, leafId]) => leafId === leaf.id && path.dirname(entry) === resolvedTargetRootPath,
+      )?.[0];
       const targetPathCandidates = buildProjectedSkillNameCandidates({
-        preferredName: this.projectedLinkNamesByTarget.get(adapter.target)?.get(leaf.id) ?? leaf.linkName,
+        preferredName: absorbPath ? path.basename(absorbPath)
+          : this.projectedLinkNamesByTarget.get(adapter.target)?.get(leaf.id) ?? leaf.linkName,
         groupId: sourceRef.id,
         groupName: sourceRef.displayName,
         groupAuthor: sourceRef.author,
@@ -285,6 +292,11 @@ export class DeploymentPlanner {
           continue;
         }
 
+        if (absorbPath && !diskState.managedBySkillFlow
+          && path.join(resolvedTargetRootPath, path.basename(candidate.targetPath)) === absorbPath) {
+          chosenCandidate = { ...candidate, diskState };
+          break;
+        }
         if (diskState.foreign) {
           if (candidate.targetPath === preferredTargetPath) {
             preferredForeignCandidate = { ...candidate, diskState };

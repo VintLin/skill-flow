@@ -5,16 +5,29 @@ protocol DesktopSettingsCommanding: Sendable {
     func saveSettings(customTargets: [[String: String]], agentDisplayOrder: [String], skillRouter: [String: AnyCodable]?) async throws -> BridgeResponse
     func saveSettings(customTargets: [[String: String]], agentDisplayOrder: [String], skillRouter: [String: AnyCodable]?, targetStrategyOverrides: [String: [String: AnyCodable]]?) async throws -> BridgeResponse
     func saveSkillUpdateAutomation(enabled: Bool, mode: String, intervalMinutes: Int, updateRemovedSkills: Bool, updateChangedHere: Bool) async throws -> BridgeResponse
+    func portableSyncStatus() async throws -> BridgeResponse
+    func setPortableSyncEnabled(_ enabled: Bool) async throws -> BridgeResponse
 }
 
 protocol DesktopSourceMutationCommanding: DesktopSourceApplying {
     func adoptExternalSource(paths: [String], displayName: String?) async throws -> BridgeResponse
     func scanExternalCandidates(refresh: Bool) async throws -> BridgeResponse
     func migrateExternalSkill(candidateId: String, targetIds: [String], strategyByTarget: [String: String], expectedContentHash: String) async throws -> BridgeResponse
+    func absorbLocalScanSkill(
+        candidateId: String,
+        expectedContentHash: String,
+        targetIds: [String],
+        commitStrategy: String?,
+        autoTag: String?,
+        matchedSourceId: String?,
+        matchKind: String?,
+        sourcePath: String?
+    ) async throws -> BridgeResponse
     func togglePinnedSource(sourceId: String) async throws -> BridgeResponse
     func checkUpdates(sourceIds: [String]?, projectIds: [String]?, forceScan: Bool) async throws -> BridgeResponse
     func updateSources(_ sourceIds: [String]?, onProgress: UpdateProgressHandler?) async throws -> BridgeResponse
     func renameSource(sourceId: String, displayName: String) async throws -> BridgeResponse
+    func relocateLocalSource(sourceId: String, newPath: String) async throws -> BridgeResponse
     func getAgentEffectiveView(agentId: String, scope: ProjectScopeSelection, sourceIds: [String]?) async throws -> BridgeResponse
     func copyAgentConfiguration(fromAgentId: String, toAgentId: String, scope: ProjectScopeSelection, sourceIds: [String]?, conflictPolicy: String) async throws -> BridgeResponse
     func bulkSourceOperation(operation: String, sourceIds: [String], targetIds: [String]?, tagIds: [String]?, scope: ProjectScopeSelection?) async throws -> BridgeResponse
@@ -43,16 +56,19 @@ protocol DesktopImportCommanding: Sendable {
     func importSource(locator: String, selectedSkills: [ImportSkillSelection], enabledTargets: [String], skillSelectionMode: ImportSkillSelectionMode) async throws -> BridgeResponse
     func importSource(locator: String, selectedSkills: [ImportSkillSelection], enabledTargets: [String], skillSelectionMode: ImportSkillSelectionMode, scope: ProjectScopeSelection) async throws -> BridgeResponse
     func importSource(locator: String, selectedSkills: [ImportSkillSelection], enabledTargets: [String], skillSelectionMode: ImportSkillSelectionMode, scope: ProjectScopeSelection, acknowledgeSecurityWarnings: Bool) async throws -> BridgeResponse
+    func importSource(locator: String, selectedSkills: [ImportSkillSelection], enabledTargets: [String], skillSelectionMode: ImportSkillSelectionMode, scope: ProjectScopeSelection, acknowledgeSecurityWarnings: Bool, localMode: String?) async throws -> BridgeResponse
     func commitImportSource(preparationId: String, selectedSkills: [ImportSkillSelection], enabledTargets: [String]) async throws -> BridgeResponse
     func commitImportSource(preparationId: String, selectedSkills: [ImportSkillSelection], enabledTargets: [String], skillSelectionMode: ImportSkillSelectionMode) async throws -> BridgeResponse
     func commitImportSource(preparationId: String, selectedSkills: [ImportSkillSelection], enabledTargets: [String], skillSelectionMode: ImportSkillSelectionMode, scope: ProjectScopeSelection) async throws -> BridgeResponse
     func commitImportSource(preparationId: String, selectedSkills: [ImportSkillSelection], enabledTargets: [String], skillSelectionMode: ImportSkillSelectionMode, scope: ProjectScopeSelection, acknowledgeSecurityWarnings: Bool) async throws -> BridgeResponse
+    func commitImportSource(preparationId: String, selectedSkills: [ImportSkillSelection], enabledTargets: [String], skillSelectionMode: ImportSkillSelectionMode, scope: ProjectScopeSelection, acknowledgeSecurityWarnings: Bool, localMode: String?) async throws -> BridgeResponse
 }
 
 protocol DesktopCollectionCommanding: Sendable {
     func createCollection(displayName: String, skills: [CollectionSkillRef], enabledTargets: [String]) async throws -> BridgeResponse
     func mergeGroups(displayName: String, sourceIds: [String], enabledTargets: [String]) async throws -> BridgeResponse
     func restoreCollectionSources(collectionId: String) async throws -> BridgeResponse
+    func restoreCollectionSources(collectionId: String, force: Bool) async throws -> BridgeResponse
 }
 
 /// Composition-root transport. Feature modules depend only on their own
@@ -72,16 +88,33 @@ extension DesktopSettingsCommanding {
     func saveSkillUpdateAutomation(enabled: Bool, mode: String, intervalMinutes: Int, updateRemovedSkills: Bool, updateChangedHere: Bool) async throws -> BridgeResponse {
         throw BridgeClientError.invalidResponse
     }
+    func portableSyncStatus() async throws -> BridgeResponse {
+        throw BridgeClientError.invalidResponse
+    }
+    func setPortableSyncEnabled(_ enabled: Bool) async throws -> BridgeResponse {
+        throw BridgeClientError.invalidResponse
+    }
 }
 
 extension DesktopSourceMutationCommanding {
     func adoptExternalSource(paths: [String], displayName: String?) async throws -> BridgeResponse { throw BridgeClientError.invalidResponse }
     func scanExternalCandidates(refresh: Bool) async throws -> BridgeResponse { throw BridgeClientError.invalidResponse }
     func migrateExternalSkill(candidateId: String, targetIds: [String], strategyByTarget: [String: String], expectedContentHash: String) async throws -> BridgeResponse { throw BridgeClientError.invalidResponse }
+    func absorbLocalScanSkill(
+        candidateId: String,
+        expectedContentHash: String,
+        targetIds: [String],
+        commitStrategy: String?,
+        autoTag: String?,
+        matchedSourceId: String?,
+        matchKind: String?,
+        sourcePath: String?
+    ) async throws -> BridgeResponse { throw BridgeClientError.invalidResponse }
     func togglePinnedSource(sourceId: String) async throws -> BridgeResponse { throw BridgeClientError.invalidResponse }
     func checkUpdates(sourceIds: [String]?, projectIds: [String]?, forceScan: Bool) async throws -> BridgeResponse { throw BridgeClientError.invalidResponse }
     func updateSources(_ sourceIds: [String]?, onProgress: UpdateProgressHandler?) async throws -> BridgeResponse { throw BridgeClientError.invalidResponse }
     func renameSource(sourceId: String, displayName: String) async throws -> BridgeResponse { throw BridgeClientError.invalidResponse }
+    func relocateLocalSource(sourceId: String, newPath: String) async throws -> BridgeResponse { throw BridgeClientError.invalidResponse }
     func getAgentEffectiveView(agentId: String, scope: ProjectScopeSelection, sourceIds: [String]?) async throws -> BridgeResponse { throw BridgeClientError.invalidResponse }
     func copyAgentConfiguration(fromAgentId: String, toAgentId: String, scope: ProjectScopeSelection, sourceIds: [String]?, conflictPolicy: String) async throws -> BridgeResponse { throw BridgeClientError.invalidResponse }
     func bulkSourceOperation(operation: String, sourceIds: [String], targetIds: [String]?, tagIds: [String]?, scope: ProjectScopeSelection?) async throws -> BridgeResponse { throw BridgeClientError.invalidResponse }
@@ -126,6 +159,10 @@ extension DesktopImportCommanding {
         try await importSource(locator: locator, selectedSkills: selectedSkills, enabledTargets: enabledTargets, skillSelectionMode: skillSelectionMode, scope: scope)
     }
 
+    func importSource(locator: String, selectedSkills: [ImportSkillSelection], enabledTargets: [String], skillSelectionMode: ImportSkillSelectionMode, scope: ProjectScopeSelection, acknowledgeSecurityWarnings: Bool, localMode: String?) async throws -> BridgeResponse {
+        try await importSource(locator: locator, selectedSkills: selectedSkills, enabledTargets: enabledTargets, skillSelectionMode: skillSelectionMode, scope: scope, acknowledgeSecurityWarnings: acknowledgeSecurityWarnings)
+    }
+
     func commitImportSource(preparationId: String, selectedSkills: [ImportSkillSelection], enabledTargets: [String]) async throws -> BridgeResponse {
         throw BridgeClientError.invalidResponse
     }
@@ -141,6 +178,10 @@ extension DesktopImportCommanding {
     func commitImportSource(preparationId: String, selectedSkills: [ImportSkillSelection], enabledTargets: [String], skillSelectionMode: ImportSkillSelectionMode, scope: ProjectScopeSelection, acknowledgeSecurityWarnings: Bool) async throws -> BridgeResponse {
         try await commitImportSource(preparationId: preparationId, selectedSkills: selectedSkills, enabledTargets: enabledTargets, skillSelectionMode: skillSelectionMode, scope: scope)
     }
+
+    func commitImportSource(preparationId: String, selectedSkills: [ImportSkillSelection], enabledTargets: [String], skillSelectionMode: ImportSkillSelectionMode, scope: ProjectScopeSelection, acknowledgeSecurityWarnings: Bool, localMode: String?) async throws -> BridgeResponse {
+        try await commitImportSource(preparationId: preparationId, selectedSkills: selectedSkills, enabledTargets: enabledTargets, skillSelectionMode: skillSelectionMode, scope: scope, acknowledgeSecurityWarnings: acknowledgeSecurityWarnings)
+    }
 }
 
 extension DesktopCollectionCommanding {
@@ -152,5 +193,8 @@ extension DesktopCollectionCommanding {
     }
     func restoreCollectionSources(collectionId: String) async throws -> BridgeResponse {
         throw BridgeClientError.invalidResponse
+    }
+    func restoreCollectionSources(collectionId: String, force: Bool) async throws -> BridgeResponse {
+        try await restoreCollectionSources(collectionId: collectionId)
     }
 }

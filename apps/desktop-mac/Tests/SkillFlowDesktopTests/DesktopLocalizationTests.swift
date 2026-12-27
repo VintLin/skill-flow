@@ -669,7 +669,9 @@ final class DesktopLocalizationTests: XCTestCase {
             "UNSUPPORTED_COMMAND",
             "SOURCE_NOT_FOUND",
             "COLLECTION_NOT_FOUND",
+            "COLLECTION_ORIGIN_MISSING",
             "GROUP_DELETE_INCOMPLETE",
+            "LIVE_SOURCE_READONLY",
             "STATE_MIGRATION_BLOCKED",
         ]
     }
@@ -831,6 +833,63 @@ final class DesktopLocalizationTests: XCTestCase {
             L10n.string("toast.rename.reset_success", locale: Locale(identifier: "zh-Hans"), arguments: ["anthropic-skills"]),
             "已恢复原名 anthropic-skills"
         )
+    }
+
+    func testWave3BKeysExistInAllSupportedLocales() {
+        let zeroArgKeys = [
+            "toast.relocate.success",
+            "toast.collection.unpack_success",
+            "group_card.status.folder_missing",
+            "group_card.action.locate_folder",
+            "group_card.action.locate_folder.panel_prompt",
+            "group_card.action.unpack_collection",
+            "group_card.action.unpack_collection.missing_title",
+            "group_card.action.unpack_collection.force_confirm",
+            "import.local.submode.folder",
+            "import.local.submode.agent_scan",
+            "import.local.folder.empty.title",
+            "import.local.folder.empty.subtitle",
+            "import.local.mode.live",
+            "import.local.mode.copy",
+            "import.local.action.connect",
+            "import.local.takeover.absorb",
+            "import.local.takeover.observe",
+            "import.local.provenance.l1_takeover",
+            "import.local.provenance.l2_installer",
+            "import.local.provenance.l3_git",
+            "import.local.provenance.l5_unsorted",
+            "detail.filter.search_placeholder",
+            "detail.filter.select_filtered",
+            "detail.filter.clear_filtered",
+            "detail.filter.quick_actions",
+            "detail.filter.empty",
+            "detail.live.readonly_notice",
+            "detail.live.reveal_in_finder",
+            "settings.section.icloud_sync",
+            "settings.row.icloud_sync.title",
+            "settings.action.sync_now",
+            "settings.icloud_sync.status.off",
+            "settings.icloud_sync.status.ready",
+            "settings.icloud_sync.status.syncing",
+            "settings.icloud_sync.status.unavailable.disabled",
+            "settings.icloud_sync.status.unavailable.unreachable",
+            "settings.icloud_sync.status.unavailable.permission",
+            "settings.icloud_sync.status.failed",
+        ]
+
+        for locale in supportedLocales {
+            for key in zeroArgKeys {
+                let value = L10n.string(key, locale: locale)
+                XCTAssertNotEqual(value, key, "Missing localization for \(key) in \(locale.identifier)")
+                XCTAssertFalse(value.isEmpty, "Empty localization for \(key) in \(locale.identifier)")
+            }
+
+            XCTAssertTrue(L10n.string("detail.filter.all", locale: locale, arguments: [12]).contains("12"))
+            XCTAssertTrue(L10n.string("detail.filter.enabled", locale: locale, arguments: [5]).contains("5"))
+            XCTAssertTrue(L10n.string("detail.filter.disabled", locale: locale, arguments: [7]).contains("7"))
+            XCTAssertTrue(L10n.string("import.local.folder.duplicate_leafs", locale: locale, arguments: [3]).contains("3"))
+            XCTAssertTrue(L10n.string("settings.icloud_sync.status.synced", locale: locale, arguments: ["just now"]).contains("just now"))
+        }
     }
 
 }

@@ -121,4 +121,27 @@ describe("ProtectedGroupOperationService", () => {
     expect(result.warnings).toEqual([]);
     expect(recovery.recover).toHaveBeenCalledOnce();
   });
+
+  it("forwards live-readonly checkoutOwnership to OperationRecoveryService.begin", async () => {
+    const tx = transaction();
+    const recovery = {
+      begin: vi.fn(async () => tx),
+      recover: vi.fn(async () => ok({ recovered: true }, [])),
+    };
+    const result = await new ProtectedGroupOperationService(recovery as unknown as OperationRecoveryService).execute(
+      { kind: "update", sourceId: "live-group", sourceKind: "local", checkoutOwnership: "live-readonly" },
+      {
+        promote: async () => ok(undefined),
+        apply: async () => ok("done"),
+      },
+    );
+
+    expect(result).toMatchObject({ ok: true, data: "done" });
+    expect(recovery.begin).toHaveBeenCalledWith({
+      kind: "update",
+      sourceId: "live-group",
+      sourceKind: "local",
+      checkoutOwnership: "live-readonly",
+    });
+  });
 });

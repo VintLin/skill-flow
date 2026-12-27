@@ -20,14 +20,16 @@ import type { StateStore, StateStoreState } from "@skill-flow/storage/state-stor
 import {
   ensureDir,
   hashDirectory,
+  normalizePortableHomePath,
   pathExists,
   removePath,
 } from "@skill-flow/integration/utils/fs";
 import { fail, ok } from "@skill-flow/integration/utils/result";
-import type {
-  PreparedSourceCheckout,
-  SourceCheckoutKind,
-  SourceCheckoutService,
+import {
+  validateLiveLocalPath,
+  type PreparedSourceCheckout,
+  type SourceCheckoutKind,
+  type SourceCheckoutService,
 } from "./source-checkout-service.js";
 import type { AddSourceOptions } from "./source-types.js";
 import { resolveManagedCheckoutOwnership } from "../internal/managed-checkout-policy.js";
@@ -64,6 +66,11 @@ type SourceUpdateOptions = {
 
 type SourceUpdateTarget =
   | { kind: "collection"; sourceId: string }
+  | {
+      kind: "live-local";
+      source: SourceManifestRecord;
+      lock: LockFile["sources"][string];
+    }
   | {
       kind: "managed";
       source: SourceManifestRecord;
@@ -117,6 +124,7 @@ export class SourceAuthorityService {
   async commitPreparedSource(input: {
     preparedCheckout: PreparedSourceCheckout;
     removePreparedOnFailure?: boolean;
+    replaceUnavailable?: boolean;
   }): Promise<Result<SourceSnapshot>> {
     return this.withMutationLock(() => this.commitPreparedSourceUnlocked(input));
   }
@@ -124,12 +132,20 @@ export class SourceAuthorityService {
   private async commitPreparedSourceUnlocked(input: {
     preparedCheckout: PreparedSourceCheckout;
     removePreparedOnFailure?: boolean;
+    replaceUnavailable?: boolean;
   }): Promise<Result<SourceSnapshot>> {
     const state = await this.options.stateStore.readState();
     const prepared = input.preparedCheckout;
     const sourceId = prepared.sourceId;
-    if (state.manifest.sources.some((source) => source.id === sourceId)) {
-      if (input.removePreparedOnFailure) {
+    const isLiveLocal = prepared.kind === "local" && prepared.localMode === "live";
+    const previous = state.manifest.sources.find(source => source.id === sourceId);
+    const previousLock = state.lockFile.sources[sourceId];
+    const restoring = input.replaceUnavailable && previous?.kind === prepared.kind
+      && previous.ownership !== "external" && previousLock && previousLock.ownership !== "external"
+      && (previousLock.availability === "blocked" || previousLock.availability === "missing"
+        || (isLiveLocal && previous.localMode === "live") || !(await pathExists(previousLock.localPath)));
+    if (previous && !restoring) {
+      if (!isLiveLocal && input.removePreparedOnFailure) {
         await removePath(prepared.checkoutPath).catch(() => {});
       }
       return fail({
@@ -139,42 +155,60 @@ export class SourceAuthorityService {
     }
 
     const sourceKind = this.mapSourceKind(prepared.kind);
-    const ownership = await resolveManagedCheckoutOwnership({
-      stateRoot: this.options.stateStore.rootPath,
-      sourceKind,
-      sourceId,
-    });
-    if (!ownership.ok) {
-      if (input.removePreparedOnFailure) {
-        await removePath(prepared.checkoutPath).catch(() => {});
-      }
-      return fail({
-        code: "SOURCE_CHECKOUT_PATH_INVALID",
-        message: `Refusing to register source '${prepared.locator}' through an invalid managed path.`,
-      });
-    }
-    const checkoutPath = ownership.data.checkoutPath;
-    if (await pathExists(checkoutPath)) {
-      if (input.removePreparedOnFailure) {
-        await removePath(prepared.checkoutPath).catch(() => {});
-      }
-      return fail({
-        code: "SOURCE_CHECKOUT_PATH_EXISTS",
-        message: `Unable to register source '${prepared.locator}' because checkout path already exists at ${checkoutPath}.`,
-      });
-    }
+    let checkoutPath: string;
+    let manifestLocator = prepared.locator;
 
-    try {
-      await ensureDir(path.dirname(checkoutPath));
-      await fs.rename(prepared.checkoutPath, checkoutPath);
-    } catch (error) {
-      if (input.removePreparedOnFailure) {
-        await removePath(prepared.checkoutPath).catch(() => {});
+    if (isLiveLocal) {
+      const validated = await validateLiveLocalPath(
+        prepared.checkoutPath,
+        this.options.stateStore.rootPath,
+      );
+      if (!validated.ok) {
+        return fail({
+          code: validated.code,
+          message: validated.message,
+        });
       }
-      return fail({
-        code: "SOURCE_CHECKOUT_MOVE_FAILED",
-        message: `Unable to finalize source '${prepared.locator}' at ${checkoutPath}: ${String(error)}`,
+      checkoutPath = validated.realPath;
+      manifestLocator = normalizePortableHomePath(validated.realPath);
+    } else {
+      const ownership = await resolveManagedCheckoutOwnership({
+        stateRoot: this.options.stateStore.rootPath,
+        sourceKind,
+        sourceId,
       });
+      if (!ownership.ok) {
+        if (input.removePreparedOnFailure) {
+          await removePath(prepared.checkoutPath).catch(() => {});
+        }
+        return fail({
+          code: "SOURCE_CHECKOUT_PATH_INVALID",
+          message: `Refusing to register source '${prepared.locator}' through an invalid managed path.`,
+        });
+      }
+      checkoutPath = ownership.data.checkoutPath;
+      if (await pathExists(checkoutPath)) {
+        if (input.removePreparedOnFailure) {
+          await removePath(prepared.checkoutPath).catch(() => {});
+        }
+        return fail({
+          code: "SOURCE_CHECKOUT_PATH_EXISTS",
+          message: `Unable to register source '${prepared.locator}' because checkout path already exists at ${checkoutPath}.`,
+        });
+      }
+
+      try {
+        await ensureDir(path.dirname(checkoutPath));
+        await fs.rename(prepared.checkoutPath, checkoutPath);
+      } catch (error) {
+        if (input.removePreparedOnFailure) {
+          await removePath(prepared.checkoutPath).catch(() => {});
+        }
+        return fail({
+          code: "SOURCE_CHECKOUT_MOVE_FAILED",
+          message: `Unable to finalize source '${prepared.locator}' at ${checkoutPath}: ${String(error)}`,
+        });
+      }
     }
 
     let leafs: LeafRecord[];
@@ -183,6 +217,12 @@ export class SourceAuthorityService {
         prepared.leafs.map((leaf) => this.toLeafRecord(leaf, sourceId, checkoutPath)),
       );
     } catch (error) {
+      if (isLiveLocal) {
+        return fail({
+          code: "SOURCE_COMMIT_INVENTORY_FAILED",
+          message: `Unable to build source inventory for '${prepared.locator}': ${String(error)}`,
+        });
+      }
       return this.rollbackPreparedCheckoutFailure(input, checkoutPath, {
         code: "SOURCE_COMMIT_INVENTORY_FAILED",
         message: `Unable to build source inventory for '${prepared.locator}': ${String(error)}`,
@@ -192,8 +232,9 @@ export class SourceAuthorityService {
     const source: SourceManifestRecord = {
       id: sourceId,
       kind: sourceKind,
-      locator: prepared.locator,
-      canonicalLocator: input.preparedCheckout.originLocator ?? prepared.locator,
+      ...(prepared.localMode ? { localMode: prepared.localMode } : {}),
+      locator: manifestLocator,
+      canonicalLocator: input.preparedCheckout.originLocator ?? manifestLocator,
       displayName: prepared.displayName,
       enabled: true,
       createdAt: now,
@@ -205,6 +246,11 @@ export class SourceAuthorityService {
       canonicalLocator: source.canonicalLocator,
       revision: createSourceRevision(sourceKind, prepared.commitSha, now),
       localPath: checkoutPath,
+      ...(prepared.localMode ? { localMode: prepared.localMode } : {}),
+      ...(isLiveLocal ? { availability: "available" as const } : {}),
+      ...(prepared.duplicateLeafs && prepared.duplicateLeafs.length > 0
+        ? { duplicateLeafs: prepared.duplicateLeafs }
+        : {}),
       leafIds: leafs.map((leaf) => leaf.id),
       ...(prepared.packageSlug ? { packageSlug: prepared.packageSlug } : {}),
       ...(prepared.resolvedVersion ? { resolvedVersion: prepared.resolvedVersion } : {}),
@@ -221,10 +267,12 @@ export class SourceAuthorityService {
         ...state,
         manifest: {
           ...state.manifest,
-          sources: [...state.manifest.sources, source],
+          sources: previous
+            ? state.manifest.sources.map(item => item.id === sourceId ? { ...item, ...source, createdAt: item.createdAt } : item)
+            : [...state.manifest.sources, source],
           bindings: {
             ...state.manifest.bindings,
-            [sourceId]: {
+            [sourceId]: state.manifest.bindings[sourceId] ?? {
               sourceId,
               selectionMode: "selected",
               selectedLeafIds: [],
@@ -238,10 +286,18 @@ export class SourceAuthorityService {
             ...state.lockFile.sources,
             [sourceId]: lock,
           },
-          leafInventory: [...state.lockFile.leafInventory, ...leafs],
+          leafInventory: [...state.lockFile.leafInventory.filter(leaf => leaf.sourceId !== sourceId), ...leafs],
         },
       });
     } catch (error) {
+      if (isLiveLocal) {
+        return fail({
+          code: isStateWriteRollbackFailure(error)
+            ? "SOURCE_COMMIT_AUTHORITY_ROLLBACK_FAILED"
+            : "SOURCE_COMMIT_STATE_WRITE_FAILED",
+          message: `Unable to persist live local source '${prepared.locator}': ${String(error)}`,
+        });
+      }
       if (isStateWriteRollbackFailure(error)) {
         const failure: Failure = {
           code: "SOURCE_COMMIT_AUTHORITY_ROLLBACK_FAILED",
@@ -316,7 +372,12 @@ export class SourceAuthorityService {
           message: `Skills group id '${sourceId}' is not registered.`,
         });
       }
-      if (source.ownership === "external" || lock.ownership === "external") {
+      if (
+        source.ownership === "external"
+        || lock.ownership === "external"
+        || source.localMode === "live"
+        || lock.localMode === "live"
+      ) {
         delete nextLockSources[sourceId];
         delete nextBindings[sourceId];
         nextLeafInventory = nextLeafInventory.filter((leaf) => leaf.sourceId !== sourceId);
@@ -437,6 +498,9 @@ export class SourceAuthorityService {
     if (target.kind === "collection") {
       return { sourceId: target.sourceId, outcome: "unchanged" };
     }
+    if (target.kind === "live-local") {
+      return { sourceId: target.source.id, outcome: "update-required" };
+    }
     const sourceId = target.source.id;
     const lockedCommit = this.readLockedCommitSha(target.lock.revision);
     if (target.source.kind !== "git" || !lockedCommit) {
@@ -511,6 +575,120 @@ export class SourceAuthorityService {
     for (const target of preflight.data) {
       if (target.kind === "collection") {
         updated.push(this.emptyUpdateResult(target.sourceId));
+        continue;
+      }
+      if (target.kind === "live-local") {
+        const { source, lock } = target;
+        const sourceId = source.id;
+        if (!(await pathExists(lock.localPath))) {
+          const missingLockFile: LockFile = {
+            ...nextLockFile,
+            sources: {
+              ...nextLockFile.sources,
+              [sourceId]: {
+                ...lock,
+                localMode: "live",
+                availability: "missing",
+              },
+            },
+          };
+          await this.options.stateStore.writeLock(missingLockFile);
+          nextLockFile = missingLockFile;
+          warnings.push({
+            code: "LIVE_SOURCE_MISSING",
+            message: `Live local source '${sourceId}' path '${lock.localPath}' is not present; marked availability as 'missing'.`,
+          });
+          updated.push(this.emptyUpdateResult(sourceId));
+          continue;
+        }
+
+        const validated = await validateLiveLocalPath(
+          lock.localPath,
+          this.options.stateStore.rootPath,
+        );
+        if (!validated.ok) {
+          const blockedLockFile: LockFile = {
+            ...nextLockFile,
+            sources: {
+              ...nextLockFile.sources,
+              [sourceId]: {
+                ...lock,
+                localMode: "live",
+                availability: "blocked",
+              },
+            },
+          };
+          await this.options.stateStore.writeLock(blockedLockFile);
+          nextLockFile = blockedLockFile;
+          warnings.push({
+            code: validated.code,
+            message: validated.message,
+          });
+          updated.push(this.emptyUpdateResult(sourceId));
+          continue;
+        }
+
+        const snapshot = await this.options.checkoutService.buildUpdateSnapshot({
+          kind: "local",
+          localMode: "live",
+          sourceId,
+          locator: source.locator,
+          displayName: source.displayName,
+          checkoutPath: validated.realPath,
+          ...(source.requestedPath ? { requestedPath: source.requestedPath } : {}),
+        });
+        if (!snapshot.ok) {
+          const code = snapshot.errors[0]?.code ?? "SOURCE_UPDATE_FAILED";
+          const message = snapshot.errors[0]?.message
+            ?? `Unable to rescan live local source '${sourceId}'.`;
+          hardFailures.push(...snapshot.errors);
+          failed.push({ sourceId, code, message });
+          warnings.push(...snapshot.warnings);
+          warnings.push({ code: "SOURCE_UPDATE_FAILED", message });
+          continue;
+        }
+        warnings.push(...snapshot.warnings);
+
+        const previousLeafs = nextLockFile.leafInventory.filter((leaf) => leaf.sourceId === sourceId);
+        const nextLeafs = await Promise.all(
+          snapshot.data.leafs.map((leaf) => this.toLeafRecord(leaf, sourceId, validated.realPath)),
+        );
+        const diff = this.buildSourceUpdateDiff(
+          sourceId,
+          previousLeafs,
+          nextLeafs,
+          snapshot.data.invalidLeafs ?? [],
+        );
+        const { duplicateLeafs: _previousDuplicates, ...restLock } = lock;
+        const candidateLockFile: LockFile = {
+          ...nextLockFile,
+          sources: {
+            ...nextLockFile.sources,
+            [sourceId]: {
+              ...restLock,
+              localPath: validated.realPath,
+              localMode: "live",
+              availability: "available",
+              revision: {
+                ...lock.revision,
+                capturedAt: new Date().toISOString(),
+              },
+              ...(snapshot.data.contentHash ? { contentHash: snapshot.data.contentHash } : {}),
+              ...((snapshot.data.duplicateLeafs?.length ?? 0) > 0
+                ? { duplicateLeafs: snapshot.data.duplicateLeafs }
+                : {}),
+              leafIds: nextLeafs.map((leaf) => leaf.id),
+            },
+          },
+          leafInventory: [
+            ...nextLockFile.leafInventory.filter((leaf) => leaf.sourceId !== sourceId),
+            ...nextLeafs,
+          ],
+        };
+        await this.options.stateStore.writeLock(candidateLockFile);
+        appliedCheckoutCount += 1;
+        nextLockFile = candidateLockFile;
+        updated.push(diff);
         continue;
       }
       const { source, lock } = target;
@@ -694,6 +872,11 @@ export class SourceAuthorityService {
         continue;
       }
 
+      if (source.localMode === "live" || lock.localMode === "live") {
+        targets.push({ kind: "live-local", source, lock });
+        continue;
+      }
+
       const ownership = await resolveManagedCheckoutOwnership({
         stateRoot: this.options.stateStore.rootPath,
         sourceKind: source.kind,
@@ -849,9 +1032,24 @@ export class SourceAuthorityService {
         continue;
       }
 
+      const isLiveLocal = source.localMode === "live" || currentLock.localMode === "live";
+      if (isLiveLocal && !(await pathExists(currentLock.localPath))) {
+        if (currentLock.availability !== "missing") {
+          nextLockFile.sources[sourceId] = {
+            ...currentLock,
+            localMode: "live",
+            availability: "missing",
+          };
+          updatedSourceIds.push(sourceId);
+        }
+        continue;
+      }
+
+      const effectiveLocalMode = source.localMode ?? currentLock.localMode;
       const previousLeafs = nextLockFile.leafInventory.filter((leaf) => leaf.sourceId === sourceId);
       const snapshot = await this.options.checkoutService.buildUpdateSnapshot({
         kind: checkoutKind,
+        ...(effectiveLocalMode ? { localMode: effectiveLocalMode } : {}),
         sourceId,
         locator: source.locator,
         displayName: source.displayName,
@@ -874,13 +1072,18 @@ export class SourceAuthorityService {
       const revisionChanged =
         currentCommit !== snapshot.data.commitSha ||
         currentLock.revision.capturedAt.length === 0;
+      const availabilityChanged = isLiveLocal && currentLock.availability !== "available";
 
-      if (!options.force && !leafIdsChanged && !leafInventoryChanged && !revisionChanged) {
+      if (!options.force && !leafIdsChanged && !leafInventoryChanged && !revisionChanged && !availabilityChanged) {
         continue;
       }
 
       nextLockFile.sources[sourceId] = {
         ...currentLock,
+        ...(isLiveLocal ? { localMode: "live" as const, availability: "available" as const } : {}),
+        ...((snapshot.data.duplicateLeafs?.length ?? 0) > 0
+          ? { duplicateLeafs: snapshot.data.duplicateLeafs }
+          : {}),
         revision: {
           ...currentLock.revision,
           ...(snapshot.data.commitSha ? { commit: snapshot.data.commitSha } : {}),

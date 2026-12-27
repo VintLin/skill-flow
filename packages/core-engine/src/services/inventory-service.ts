@@ -1,14 +1,39 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import type { DuplicateLeafRecord, InvalidLeafRecord, LeafRecord } from "@skill-flow/domain/types";
-import { hashDirectory, pathExists, slugify } from "@skill-flow/integration/utils/fs";
+import type {
+  DuplicateLeafRecord,
+  InvalidLeafRecord,
+  LeafRecord,
+  Warning,
+} from "@skill-flow/domain/types";
+import {
+  IGNORED_LOCAL_SKILL_DIRECTORIES,
+  hashDirectory,
+  isPathInside,
+  pathExists,
+  slugify,
+} from "@skill-flow/integration/utils/fs";
 import { parseSkillFrontmatter } from "./skill-frontmatter.js";
+
+export type InventoryScanMode = "remote" | "local-workspace";
+
+export type InventoryScanOptions = {
+  scanMode?: InventoryScanMode;
+  maxDepth?: number;
+};
 
 type InventoryScan = {
   leafs: LeafRecord[];
   invalidLeafs: InvalidLeafRecord[];
   duplicateLeafs: DuplicateLeafRecord[];
   skillFileCount: number;
+  warnings?: Warning[];
+};
+
+export type ParsedSkillDiagnostic = {
+  code: string;
+  message: string;
+  severity: "info" | "warning" | "error";
 };
 
 type ParsedSkillFile =
@@ -18,8 +43,17 @@ type ParsedSkillFile =
       title: string;
       description: string;
       metadataWarnings: string[];
+      metadataDiagnostics: ParsedSkillDiagnostic[];
     }
   | { valid: false; reason: string };
+
+const VALID_SKILL_NAME_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+const LEADING_NUMERIC_PREFIX_PATTERN = /^\d+[_-]/;
+const DEFAULT_LOCAL_WORKSPACE_MAX_DEPTH = 4;
+
+function isValidSkillName(name: string): boolean {
+  return name.length >= 1 && name.length <= 64 && VALID_SKILL_NAME_PATTERN.test(name);
+}
 
 export class InventoryService {
   private static readonly IGNORED_DIRECTORIES = new Set([
@@ -65,8 +99,14 @@ export class InventoryService {
     sourceId: string,
     checkoutPath: string,
     rootLinkName = sourceId,
+    options: InventoryScanOptions = {},
   ): Promise<InventoryScan> {
-    const skillFiles = await this.findSkillFiles(checkoutPath);
+    const scanMode: InventoryScanMode = options.scanMode ?? "remote";
+    const maxDepth = options.maxDepth ?? DEFAULT_LOCAL_WORKSPACE_MAX_DEPTH;
+    const scanWarnings: Warning[] = [];
+    const skillFiles = scanMode === "local-workspace"
+      ? await this.findLocalWorkspaceSkillFiles(checkoutPath, maxDepth, scanWarnings)
+      : await this.findSkillFiles(checkoutPath);
     const candidates: Array<LeafRecord & { dedupeKey: string }> = [];
     const invalidLeafs: InvalidLeafRecord[] = [];
     const duplicateLeafs: DuplicateLeafRecord[] = [];
@@ -74,13 +114,22 @@ export class InventoryService {
     for (const skillFilePath of skillFiles) {
       const leafRoot = path.dirname(skillFilePath);
       const relativePath = path.relative(checkoutPath, leafRoot) || ".";
-      const raw = await fs.readFile(skillFilePath, "utf8");
-      const linkName =
+      let raw: string;
+      try {
+        raw = await fs.readFile(skillFilePath, "utf8");
+      } catch (error) {
+        invalidLeafs.push({
+          path: relativePath,
+          reason: error instanceof Error ? error.message : String(error),
+        });
+        continue;
+      }
+      const dirLinkName =
         relativePath === "."
           ? rootLinkName
           : (path.basename(leafRoot) || rootLinkName);
       const openAiDisplayName = await this.readOpenAiDisplayName(leafRoot);
-      const parsed = parseSkillFile(raw, linkName, openAiDisplayName);
+      const parsed = parseSkillFile(raw, dirLinkName, openAiDisplayName);
 
       if (!parsed.valid) {
         invalidLeafs.push({
@@ -90,6 +139,9 @@ export class InventoryService {
         continue;
       }
 
+      const linkName = scanMode === "local-workspace" && isValidSkillName(parsed.name)
+        ? parsed.name
+        : dirLinkName;
       const safeName = slugify(parsed.name) || linkName || sourceId;
 
       let contentHash: string;
@@ -114,13 +166,14 @@ export class InventoryService {
         absolutePath: leafRoot,
         skillFilePath,
         contentHash,
-        diagnostics: parsed.metadataWarnings.map((message) => ({
-          code: "LEAF_METADATA_WARNING",
-          message,
+        diagnostics: parsed.metadataDiagnostics.map((diagnostic) => ({
+          code: diagnostic.code,
+          message: diagnostic.message,
+          severity: diagnostic.severity,
           retryable: false,
         })),
         valid: true,
-        dedupeKey: parsed.name,
+        dedupeKey: parsed.name || relativePath,
       });
     }
 
@@ -134,7 +187,219 @@ export class InventoryService {
       invalidLeafs,
       duplicateLeafs,
       skillFileCount: skillFiles.length,
+      ...(scanWarnings.length > 0 ? { warnings: scanWarnings } : {}),
     };
+  }
+
+  private async findLocalWorkspaceSkillFiles(
+    rootPath: string,
+    maxDepth: number,
+    scanWarnings: Warning[],
+  ): Promise<string[]> {
+    const discovered: string[] = [];
+    const seen = new Set<string>();
+    const seenLeafDirs = new Set<string>();
+    const resolvedRoot = path.resolve(rootPath);
+    const realRootPath = await fs.realpath(resolvedRoot).catch(() => resolvedRoot);
+    const visitedRealDirs = new Set<string>([realRootPath]);
+    let depthLimitNoted = false;
+
+    const rootSkill = await this.checkSafeSkillFile(resolvedRoot, resolvedRoot, realRootPath, scanWarnings);
+    if (rootSkill) {
+      discovered.push(rootSkill);
+      seen.add(rootSkill);
+      seenLeafDirs.add(resolvedRoot);
+      return discovered;
+    }
+
+    const walk = async (currentPath: string, depth: number): Promise<void> => {
+      if (depth > 0) {
+        const skillFile = await this.checkSafeSkillFile(currentPath, resolvedRoot, realRootPath, scanWarnings);
+        if (skillFile) {
+          if (!seen.has(skillFile)) {
+            seen.add(skillFile);
+            discovered.push(skillFile);
+          }
+          seenLeafDirs.add(path.resolve(currentPath));
+          return;
+        }
+      }
+
+      // 1. Check standard skill buckets under currentPath first so they win deduplication precedence.
+      for (const bucketRel of InventoryService.PRIORITY_SKILL_DIRECTORIES) {
+        const bucketSegments = bucketRel.split("/");
+        const leafDepth = depth + bucketSegments.length + 1;
+        if (leafDepth > maxDepth) {
+          continue;
+        }
+        const bucketPath = path.join(currentPath, bucketRel);
+        const bucketReal = await this.resolveSafeDirectory(bucketPath, resolvedRoot, realRootPath, scanWarnings);
+        if (!bucketReal) {
+          continue;
+        }
+        let bucketEntries;
+        try {
+          bucketEntries = await fs.readdir(bucketPath, { withFileTypes: true });
+        } catch (error) {
+          scanWarnings.push({
+            code: "UNREADABLE_DIRECTORY",
+            message: `Skipped unreadable directory '${path.relative(resolvedRoot, bucketPath) || "."}': ${String(error)}`,
+          });
+          continue;
+        }
+        bucketEntries.sort((left, right) => left.name.localeCompare(right.name));
+        for (const entry of bucketEntries) {
+          if (IGNORED_LOCAL_SKILL_DIRECTORIES.has(entry.name)) {
+            continue;
+          }
+          if (!entry.isDirectory() && !entry.isSymbolicLink()) {
+            continue;
+          }
+          const childPath = path.join(bucketPath, entry.name);
+          if (seenLeafDirs.has(path.resolve(childPath))) {
+            continue;
+          }
+          const childReal = await this.resolveSafeDirectory(childPath, resolvedRoot, realRootPath, scanWarnings);
+          if (!childReal) {
+            continue;
+          }
+          const skillFile = await this.checkSafeSkillFile(childPath, resolvedRoot, realRootPath, scanWarnings);
+          if (skillFile && !seen.has(skillFile)) {
+            seen.add(skillFile);
+            seenLeafDirs.add(path.resolve(childPath));
+            discovered.push(skillFile);
+          }
+        }
+      }
+
+      // 2. Recurse into remaining subdirectories up to maxDepth.
+      let entries;
+      try {
+        entries = await fs.readdir(currentPath, { withFileTypes: true });
+      } catch (error) {
+        scanWarnings.push({
+          code: "UNREADABLE_DIRECTORY",
+          message: `Skipped unreadable directory '${path.relative(resolvedRoot, currentPath) || "."}': ${String(error)}`,
+        });
+        return;
+      }
+
+      const candidateDirs = entries.filter(
+        (entry) =>
+          (entry.isDirectory() || entry.isSymbolicLink())
+          && !IGNORED_LOCAL_SKILL_DIRECTORIES.has(entry.name),
+      );
+      const visibleDirs = candidateDirs
+        .filter((entry) => !entry.name.startsWith("."))
+        .sort((left, right) => left.name.localeCompare(right.name));
+      const hiddenDirs = candidateDirs
+        .filter((entry) => entry.name.startsWith("."))
+        .sort((left, right) => left.name.localeCompare(right.name));
+
+      for (const entry of [...visibleDirs, ...hiddenDirs]) {
+        const entryPath = path.join(currentPath, entry.name);
+        if (seenLeafDirs.has(path.resolve(entryPath))) {
+          continue;
+        }
+        const entryReal = await this.resolveSafeDirectory(entryPath, resolvedRoot, realRootPath, scanWarnings);
+        if (!entryReal) {
+          continue;
+        }
+        if (visitedRealDirs.has(entryReal)) {
+          continue;
+        }
+        if (depth + 1 > maxDepth) {
+          if (!depthLimitNoted) {
+            depthLimitNoted = true;
+            scanWarnings.push({
+              code: "LOCAL_SCAN_MAX_DEPTH_EXCEEDED",
+              message: `Skipped subdirectories deeper than maxDepth (${maxDepth}) in local workspace.`,
+            });
+          }
+          continue;
+        }
+        visitedRealDirs.add(entryReal);
+        await walk(entryPath, depth + 1);
+      }
+    };
+
+    await walk(resolvedRoot, 0);
+    return discovered;
+  }
+
+  private async resolveSafeDirectory(
+    targetPath: string,
+    resolvedRoot: string,
+    realRootPath: string,
+    scanWarnings: Warning[],
+  ): Promise<string | undefined> {
+    let lstats;
+    try {
+      lstats = await fs.lstat(targetPath);
+    } catch {
+      return undefined;
+    }
+
+    if (lstats.isSymbolicLink()) {
+      const realTarget = await fs.realpath(targetPath).catch(() => undefined);
+      if (
+        !realTarget
+        || (realTarget !== realRootPath && !isPathInside(realRootPath, realTarget))
+      ) {
+        scanWarnings.push({
+          code: "OUT_OF_BOUNDS_SYMLINK",
+          message: `Skipped out-of-bounds symbolic link '${path.relative(resolvedRoot, targetPath)}'.`,
+        });
+        return undefined;
+      }
+      const targetStats = await fs.stat(realTarget).catch(() => undefined);
+      return targetStats?.isDirectory() ? realTarget : undefined;
+    }
+
+    if (!lstats.isDirectory()) {
+      return undefined;
+    }
+
+    const realTarget = await fs.realpath(targetPath).catch(() => undefined);
+    if (
+      !realTarget
+      || (realTarget !== realRootPath && !isPathInside(realRootPath, realTarget))
+    ) {
+      return undefined;
+    }
+    return realTarget;
+  }
+
+  private async checkSafeSkillFile(
+    dirPath: string,
+    resolvedRoot: string,
+    realRootPath: string,
+    scanWarnings: Warning[],
+  ): Promise<string | undefined> {
+    const skillFilePath = path.join(dirPath, "SKILL.md");
+    let lstats;
+    try {
+      lstats = await fs.lstat(skillFilePath);
+    } catch {
+      return undefined;
+    }
+
+    if (lstats.isSymbolicLink()) {
+      const realTarget = await fs.realpath(skillFilePath).catch(() => undefined);
+      if (
+        !realTarget
+        || (realTarget !== realRootPath && !isPathInside(realRootPath, realTarget))
+      ) {
+        scanWarnings.push({
+          code: "OUT_OF_BOUNDS_SYMLINK",
+          message: `Skipped out-of-bounds symbolic link '${path.relative(resolvedRoot, skillFilePath)}'.`,
+        });
+        return undefined;
+      }
+    }
+
+    const stats = await fs.stat(skillFilePath).catch(() => undefined);
+    return stats?.isFile() ? skillFilePath : undefined;
   }
 
   private async findSkillFiles(rootPath: string): Promise<string[]> {
@@ -309,29 +574,46 @@ export function parseSkillFile(
   const rawName = (frontmatter.data.name ?? "").trim();
   const rawDescription = frontmatter.data.description ?? "";
   const metadataWarnings: string[] = [];
+  const metadataDiagnostics: ParsedSkillDiagnostic[] = [];
 
-  if (
-    rawName.length < 1 ||
-    rawName.length > 64 ||
-    !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(rawName)
-  ) {
-    metadataWarnings.push(
-      "name should be 1-64 chars, lowercase letters/numbers/hyphens only, with no leading/trailing hyphen or consecutive '--'",
-    );
+  if (!isValidSkillName(rawName)) {
+    const message =
+      "name should be 1-64 chars, lowercase letters/numbers/hyphens only, with no leading/trailing hyphen or consecutive '--'";
+    metadataWarnings.push(message);
+    metadataDiagnostics.push({
+      code: "LEAF_METADATA_WARNING",
+      message,
+      severity: "warning",
+    });
   }
 
-  if (rawName !== parentDirName) {
-    metadataWarnings.push(
-      `name should match parent directory name '${parentDirName}'`,
-    );
+  const strippedParentDirName = parentDirName.replace(LEADING_NUMERIC_PREFIX_PATTERN, "");
+  if (rawName !== parentDirName && rawName !== strippedParentDirName) {
+    metadataDiagnostics.push({
+      code: "LEAF_METADATA_WARNING",
+      message: `name should match parent directory name '${parentDirName}'`,
+      severity: "info",
+    });
   }
 
   if (rawDescription.trim().length === 0) {
-    metadataWarnings.push("description should be non-empty");
+    const message = "description should be non-empty";
+    metadataWarnings.push(message);
+    metadataDiagnostics.push({
+      code: "LEAF_METADATA_WARNING",
+      message,
+      severity: "warning",
+    });
   }
 
   if (rawDescription.length > 1024) {
-    metadataWarnings.push("description should be at most 1024 characters");
+    const message = "description should be at most 1024 characters";
+    metadataWarnings.push(message);
+    metadataDiagnostics.push({
+      code: "LEAF_METADATA_WARNING",
+      message,
+      severity: "warning",
+    });
   }
 
   const title =
@@ -347,5 +629,6 @@ export function parseSkillFile(
     title,
     description: rawDescription.trim(),
     metadataWarnings,
+    metadataDiagnostics,
   };
 }

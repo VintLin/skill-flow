@@ -158,6 +158,41 @@ final class DetailContentCatalogTests: XCTestCase {
         XCTAssertNil(snapshot.groupDocuments.first?.externalURL)
     }
 
+    func testSnapshotPrefersNormalizedSkillNameOverNumberedDirectoryName() throws {
+        let root = try makeDirectory(
+            files: [
+                "006_vint-drop/SKILL.md": "---\nname: vint-drop\ndescription: drop\n---\n# Drop",
+            ]
+        )
+        let context = DetailContentCatalog.Context(
+            sourceId: "source-1",
+            groupPath: root.path,
+            fileTreeTitle: "File Tree",
+            skills: [
+                .init(
+                    id: "leaf-vint-drop",
+                    linkName: "vint-drop",
+                    name: "vint-drop",
+                    title: nil,
+                    description: "drop",
+                    skillFilePath: root.appendingPathComponent("006_vint-drop/SKILL.md").path,
+                    absolutePath: root.appendingPathComponent("006_vint-drop").path,
+                    relativePath: "006_vint-drop",
+                    projectedName: nil
+                )
+            ],
+            gitHubRepo: nil,
+            isLiveLocalSource: true,
+            prefersNormalizedSkillName: true
+        )
+
+        let snapshot = DetailContentCatalog().snapshot(for: context)
+
+        XCTAssertEqual(snapshot.skillsByLeafId["leaf-vint-drop"]?.title, "vint-drop")
+        let tree = try XCTUnwrap(snapshot.fileTree.first)
+        XCTAssertEqual(tree.children.first?.title, "006_vint-drop")
+    }
+
     private func makeContext(
         root: URL,
         skills: [DetailContentCatalog.SkillContext]

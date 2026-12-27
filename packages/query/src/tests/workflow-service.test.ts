@@ -549,4 +549,179 @@ describe("WorkflowService", () => {
       [],
     ]);
   });
+
+  test("keeps group ACTIVE when leaf diagnostics have only info severity and downgrades for warning/error/absent", () => {
+    const manifest: ManifestFile = {
+      ...collectionManifest,
+      sources: [
+        {
+          id: "info-only",
+          locator: "~/Projects/info-only",
+          canonicalLocator: "~/Projects/info-only",
+          kind: "local",
+          localMode: "live",
+          displayName: "Info Only",
+          enabled: true,
+          createdAt: addedAt,
+          updatedAt: addedAt,
+        },
+        {
+          id: "warn-group",
+          locator: "~/Projects/warn-group",
+          canonicalLocator: "~/Projects/warn-group",
+          kind: "local",
+          localMode: "copy",
+          displayName: "Warn Group",
+          enabled: true,
+          createdAt: addedAt,
+          updatedAt: addedAt,
+        },
+      ],
+      bindings: {
+        "info-only": {
+          sourceId: "info-only",
+          selectionMode: "all",
+          selectedLeafIds: [],
+          enabledTargets: ["codex"],
+        },
+        "warn-group": {
+          sourceId: "warn-group",
+          selectionMode: "all",
+          selectedLeafIds: [],
+          enabledTargets: ["codex"],
+        },
+      },
+    };
+    const lockFile: LockFile = {
+      schemaVersion: 2,
+      migrationGeneration: "mg_test",
+      sources: {
+        "info-only": {
+          sourceId: "info-only",
+          canonicalLocator: "~/Projects/info-only",
+          revision: { provider: "local", capturedAt: addedAt },
+          localPath: "/Users/test/Projects/info-only",
+          localMode: "live",
+          availability: "available",
+          duplicateLeafs: [{ path: "dup/one", keptPath: "skills/one" }],
+          leafIds: ["info-only:skills/one"],
+        },
+        "warn-group": {
+          sourceId: "warn-group",
+          canonicalLocator: "~/Projects/warn-group",
+          revision: { provider: "local", capturedAt: addedAt },
+          localPath: "/Users/test/.skillflow/source/local/warn-group",
+          localMode: "copy",
+          leafIds: ["warn-group:skills/two"],
+        },
+      },
+      leafInventory: [
+        {
+          id: "info-only:skills/one",
+          sourceId: "info-only",
+          linkName: "one",
+          title: "One",
+          description: "One skill.",
+          relativePath: "skills/one",
+          absolutePath: "/Users/test/Projects/info-only/skills/one",
+          skillFilePath: "/Users/test/Projects/info-only/skills/one/SKILL.md",
+          contentHash: "hash-one",
+          diagnostics: [
+            { code: "SKILL_NAME_MISMATCH", message: "Folder name differs from frontmatter.", severity: "info" },
+          ],
+          valid: true,
+        },
+        {
+          id: "warn-group:skills/two",
+          sourceId: "warn-group",
+          linkName: "two",
+          title: "Two",
+          description: "Two skill.",
+          relativePath: "skills/two",
+          absolutePath: "/Users/test/.skillflow/source/local/warn-group/skills/two",
+          skillFilePath: "/Users/test/.skillflow/source/local/warn-group/skills/two/SKILL.md",
+          contentHash: "hash-two",
+          diagnostics: [
+            { code: "SKILL_METADATA_WARNING", message: "Real warning.", severity: "warning" },
+          ],
+          valid: true,
+        },
+      ],
+      projections: [],
+    };
+
+    const summaries = new WorkflowService().getSummaries(
+      manifest,
+      lockFile,
+      undefined,
+      { ...collections, collections: {} },
+    );
+
+    const infoSummary = summaries.find((s) => s.source.id === "info-only");
+    expect(infoSummary?.health).toBe("ACTIVE");
+    expect(infoSummary?.leafs[0]?.metadataWarnings).toEqual([]);
+    expect(infoSummary?.source.localMode).toBe("live");
+    expect(infoSummary?.lock?.localMode).toBe("live");
+    expect(infoSummary?.lock?.availability).toBe("available");
+    expect(infoSummary?.lock?.duplicateLeafs).toEqual([{ path: "dup/one", keptPath: "skills/one" }]);
+
+    const warnSummary = summaries.find((s) => s.source.id === "warn-group");
+    expect(warnSummary?.health).toBe("PARTIAL");
+    expect(warnSummary?.leafs[0]?.metadataWarnings).toEqual(["Real warning."]);
+  });
+
+  test("marks sources with missing availability as BLOCKED with local source directory missing reason", () => {
+    const manifest: ManifestFile = {
+      ...collectionManifest,
+      sources: [
+        {
+          id: "missing-live",
+          locator: "~/Projects/missing-live",
+          canonicalLocator: "~/Projects/missing-live",
+          kind: "local",
+          localMode: "live",
+          displayName: "Missing Live",
+          enabled: true,
+          createdAt: addedAt,
+          updatedAt: addedAt,
+        },
+      ],
+      bindings: {
+        "missing-live": {
+          sourceId: "missing-live",
+          selectionMode: "all",
+          selectedLeafIds: [],
+          enabledTargets: ["codex"],
+        },
+      },
+    };
+    const lockFile: LockFile = {
+      schemaVersion: 2,
+      migrationGeneration: "mg_test",
+      sources: {
+        "missing-live": {
+          sourceId: "missing-live",
+          canonicalLocator: "~/Projects/missing-live",
+          revision: { provider: "local", capturedAt: addedAt },
+          localPath: "/Users/test/Projects/missing-live",
+          localMode: "live",
+          availability: "missing",
+          leafIds: [],
+        },
+      },
+      leafInventory: [],
+      projections: [],
+    };
+
+    const summaries = new WorkflowService().getSummaries(
+      manifest,
+      lockFile,
+      undefined,
+      { ...collections, collections: {} },
+    );
+
+    expect(summaries[0]?.health).toBe("BLOCKED");
+    expect(summaries[0]?.healthReason).toBe("local source directory missing");
+    expect(summaries[0]?.lock?.availability).toBe("missing");
+  });
 });

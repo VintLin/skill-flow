@@ -1415,4 +1415,106 @@ describe.sequential("SourceAuthorityService", () => {
       path.join(sandbox.stateRoot, "source", "git", "github-source"),
     );
   });
+
+  test("commits, updates, handles missing path, and removes live local sources without ever copying or deleting user files", async () => {
+    const workspacePath = await createRepo(sandbox.sandboxRoot, {
+      "001_alpha/SKILL.md": skillDoc("alpha", "Alpha live skill."),
+    });
+    await fs.writeFile(path.join(workspacePath, "sentinel.txt"), "user-owned-data", "utf8");
+    const realWorkspacePath = await fs.realpath(workspacePath);
+    const stateStore = new StateStore(sandbox.stateRoot);
+    await stateStore.init();
+    const checkoutService = new SourceCheckoutService({
+      sourceRoot: path.join(sandbox.stateRoot, "source"),
+      stateRoot: sandbox.stateRoot,
+      inventoryService: new InventoryService(),
+    });
+    const service = new SourceAuthorityService({ stateStore, checkoutService });
+
+    const added = await service.addSource(workspacePath, {
+      localMode: "live",
+      sourceIdOverride: "live-workspace",
+    });
+    expect(added.ok).toBe(true);
+    if (!added.ok) return;
+
+    // Never copies into ~/.skillflow/source/local/
+    await expect(fs.access(path.join(sandbox.stateRoot, "source", "local", "live-workspace"))).rejects.toThrow();
+    const afterAdd = await stateStore.readState();
+    expect(afterAdd.manifest.sources.find((s) => s.id === "live-workspace")).toMatchObject({
+      kind: "local",
+      localMode: "live",
+    });
+    expect(afterAdd.lockFile.sources["live-workspace"]).toMatchObject({
+      localPath: realWorkspacePath,
+      localMode: "live",
+      availability: "available",
+      leafIds: ["live-workspace:001_alpha"],
+    });
+
+    // Update rescans in-place and picks up newly added skill
+    await writeRepoFiles(workspacePath, {
+      "002_beta/SKILL.md": skillDoc("beta", "Beta live skill."),
+    });
+    const updated = await service.updateSources(["live-workspace"]);
+    expect(updated.ok).toBe(true);
+    if (!updated.ok) return;
+    expect(updated.data.updated[0]).toMatchObject({
+      sourceId: "live-workspace",
+      changed: true,
+      addedLeafIds: ["live-workspace:002_beta"],
+    });
+    expect((await stateStore.readState()).lockFile.sources["live-workspace"]?.availability).toBe("available");
+    await expect(fs.access(path.join(sandbox.stateRoot, "source", "local", "live-workspace"))).rejects.toThrow();
+
+    // Missing live directory marks availability: "missing" and preserves authority state cleanly
+    const movedAsidePath = `${workspacePath}.temporarily-moved`;
+    await fs.rename(workspacePath, movedAsidePath);
+    const updatedWhileMissing = await service.updateSources(["live-workspace"]);
+    expect(updatedWhileMissing.ok).toBe(true);
+    const stateWhileMissing = await stateStore.readState();
+    expect(stateWhileMissing.manifest.sources.some((s) => s.id === "live-workspace")).toBe(true);
+    expect(stateWhileMissing.manifest.bindings["live-workspace"]).toBeDefined();
+    expect(stateWhileMissing.lockFile.sources["live-workspace"]?.availability).toBe("missing");
+    expect(stateWhileMissing.lockFile.sources["live-workspace"]?.leafIds).toEqual([
+      "live-workspace:001_alpha",
+      "live-workspace:002_beta",
+    ]);
+
+    // Move back, then remove (uninstall): user directory MUST remain intact!
+    await fs.rename(movedAsidePath, workspacePath);
+    const removed = await service.removeSource(["live-workspace"]);
+    expect(removed.ok).toBe(true);
+    expect((await stateStore.readState()).manifest.sources).toEqual([]);
+    await expect(fs.readFile(path.join(workspacePath, "sentinel.txt"), "utf8")).resolves.toBe("user-owned-data");
+  });
+
+  test("live local commit failure never deletes or moves the user directory", async () => {
+    const workspacePath = await createRepo(sandbox.sandboxRoot, {
+      "001_alpha/SKILL.md": skillDoc("alpha", "Alpha."),
+    });
+    await fs.writeFile(path.join(workspacePath, "keep.txt"), "precious", "utf8");
+    const stateStore = new StateStore(sandbox.stateRoot);
+    await stateStore.init();
+    const checkoutService = new SourceCheckoutService({
+      sourceRoot: path.join(sandbox.stateRoot, "source"),
+      stateRoot: sandbox.stateRoot,
+      inventoryService: new InventoryService(),
+    });
+    const service = new SourceAuthorityService({ stateStore, checkoutService });
+    const prepared = await checkoutService.prepareSourceCheckout(workspacePath, {
+      options: { localMode: "live", sourceIdOverride: "live-fail" },
+    });
+    expect(prepared.ok).toBe(true);
+    if (!prepared.ok) return;
+
+    vi.spyOn(stateStore, "writeState").mockRejectedValueOnce(new Error("disk full"));
+    const committed = await service.commitPreparedSource({
+      preparedCheckout: prepared.data,
+      removePreparedOnFailure: true,
+    });
+
+    expect(committed.ok).toBe(false);
+    await expect(fs.readFile(path.join(workspacePath, "keep.txt"), "utf8")).resolves.toBe("precious");
+  });
 });

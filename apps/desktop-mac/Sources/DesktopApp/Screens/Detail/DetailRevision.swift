@@ -29,7 +29,10 @@ enum DetailRevision {
         fileTree: [FileTreeItem],
         groupDocuments: [DocumentDescriptor],
         targets: [DetailTarget],
-        skills: [DetailSkill]
+        skills: [DetailSkill],
+        localMode: String? = nil,
+        availability: String? = nil,
+        duplicateLeafs: [DuplicateLeafPayload] = []
     ) -> String {
         let components: [String] = [
             sourceId,
@@ -62,6 +65,9 @@ enum DetailRevision {
             signature(groupDocuments),
             signature(targets),
             signature(skills),
+            localMode ?? "",
+            availability ?? "",
+            signature(duplicateLeafs),
         ]
         return components.joined(separator: "\u{1e}")
     }

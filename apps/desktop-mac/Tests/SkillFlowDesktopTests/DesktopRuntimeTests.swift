@@ -66,4 +66,51 @@ final class DesktopRuntimeTests: XCTestCase {
         XCTAssertEqual(runtime.state.view.selectedSourceId, "alpha")
         XCTAssertEqual(runtime.state.view.currentRoute, .detail(sourceId: "alpha"))
     }
+
+    func testAbsorbLocalScanSkillForwardsAllParametersThroughDependencies() async throws {
+        var captured: DesktopRuntimeDependencies.AbsorbLocalScanSkillRequest?
+        let runtime = DesktopRuntime(
+            dependencies: DesktopRuntimeDependencies(
+                bootstrap: { [] },
+                absorbLocalScanSkill: { request in
+                    captured = request
+                    return BridgeResponse(
+                        protocolVersion: "1.0",
+                        requestId: nil,
+                        command: .absorbLocalScanSkill,
+                        ok: true,
+                        data: AnyCodable(["absorbedSources": []]),
+                        warnings: [],
+                        errors: []
+                    )
+                }
+            )
+        )
+
+        let response = try await runtime.absorbLocalScanSkill(
+            candidateId: "candidate:abc",
+            expectedContentHash: "hash-123",
+            targetIds: ["codex", "claude-code"],
+            commitStrategy: "attach-existing",
+            autoTag: "local-imported",
+            matchedSourceId: "pack",
+            matchKind: "exact",
+            sourcePath: "/Users/me/.codex/skills/demo"
+        )
+
+        XCTAssertTrue(response.ok)
+        XCTAssertEqual(
+            captured,
+            DesktopRuntimeDependencies.AbsorbLocalScanSkillRequest(
+                candidateId: "candidate:abc",
+                expectedContentHash: "hash-123",
+                targetIds: ["codex", "claude-code"],
+                commitStrategy: "attach-existing",
+                autoTag: "local-imported",
+                matchedSourceId: "pack",
+                matchKind: "exact",
+                sourcePath: "/Users/me/.codex/skills/demo"
+            )
+        )
+    }
 }

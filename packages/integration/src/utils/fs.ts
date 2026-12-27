@@ -1,6 +1,40 @@
 import crypto from "node:crypto";
 import fs from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
+
+export const IGNORED_LOCAL_SKILL_DIRECTORIES = new Set([
+  ".git",
+  "node_modules",
+  ".DS_Store",
+  ".venv",
+  "dist",
+  ".build",
+]);
+
+export function expandHomePath(inputPath: string, homeDir?: string): string {
+  const resolvedHome = homeDir ?? process.env.HOME ?? os.homedir();
+  if (inputPath === "~") {
+    return resolvedHome;
+  }
+  if (inputPath.startsWith("~/") || inputPath.startsWith("~\\")) {
+    return path.join(resolvedHome, inputPath.slice(2));
+  }
+  return inputPath;
+}
+
+export function normalizePortableHomePath(inputPath: string, homeDir?: string): string {
+  const resolvedHome = path.resolve(homeDir ?? process.env.HOME ?? os.homedir());
+  const resolvedInput = path.resolve(expandHomePath(inputPath, resolvedHome));
+  if (resolvedInput === resolvedHome) {
+    return "~";
+  }
+  const relative = path.relative(resolvedHome, resolvedInput);
+  if (relative.length > 0 && !relative.startsWith("..") && !path.isAbsolute(relative)) {
+    return `~/${relative.split(path.sep).join("/")}`;
+  }
+  return resolvedInput;
+}
 
 export async function pathExists(targetPath: string): Promise<boolean> {
   try {
@@ -118,9 +152,30 @@ export function isPathInside(rootPath: string, targetPath: string): boolean {
   return relative.length > 0 && !relative.startsWith("..") && !path.isAbsolute(relative);
 }
 
-export async function copyDirectory(sourcePath: string, targetPath: string): Promise<void> {
+export async function copyDirectory(
+  sourcePath: string,
+  targetPath: string,
+  options: { filterIgnored?: boolean } = {},
+): Promise<void> {
   await removePath(targetPath);
-  await fs.cp(sourcePath, targetPath, { recursive: true, dereference: false });
+  if (!options.filterIgnored) {
+    await fs.cp(sourcePath, targetPath, { recursive: true, dereference: false });
+    return;
+  }
+  const resolvedSource = path.resolve(sourcePath);
+  await fs.cp(sourcePath, targetPath, {
+    recursive: true,
+    dereference: false,
+    filter: (src) => {
+      const resolvedSrc = path.resolve(src);
+      if (resolvedSrc === resolvedSource) {
+        return true;
+      }
+      const relative = path.relative(resolvedSource, resolvedSrc);
+      const segments = relative.split(path.sep);
+      return !segments.some((segment) => IGNORED_LOCAL_SKILL_DIRECTORIES.has(segment));
+    },
+  });
 }
 
 export async function createSymlink(
@@ -162,7 +217,7 @@ export async function hashDirectory(
     entries.sort((left, right) => left.name.localeCompare(right.name));
 
     for (const entry of entries) {
-      if (entry.name === ".git" || entry.name === "node_modules") {
+      if (IGNORED_LOCAL_SKILL_DIRECTORIES.has(entry.name)) {
         continue;
       }
 

@@ -5,6 +5,35 @@ import Foundation
 /// The bridge protocol intentionally transports arbitrary JSON. Keeping the
 /// casts here gives ViewModels one typed interface for each decoded shape.
 enum BridgePayloadDecoder {
+    static func decode<T: Decodable>(_ type: T.Type, from response: BridgeResponse) throws -> T {
+        guard response.ok, let payload = response.data?.value as? [String: Any] else {
+            throw BridgeClientError.invalidResponse
+        }
+        return try JSONDecoder().decode(type, from: JSONSerialization.data(withJSONObject: payload))
+    }
+
+    static func sourceSummary(from source: [String: Any], lock: [String: Any]? = nil) -> SourceSummaryPayload {
+        let duplicates = (lock?["duplicateLeafs"] ?? source["duplicateLeafs"]) as? [[String: Any]]
+        return SourceSummaryPayload(
+            localMode: string(source["localMode"]) ?? string(lock?["localMode"]),
+            availability: string(lock?["availability"]) ?? string(source["availability"]),
+            duplicateLeafs: duplicates?.compactMap { item in
+                guard let path = string(item["path"]), let keptPath = string(item["keptPath"]) else { return nil }
+                return DuplicateLeafPayload(path: path, keptPath: keptPath)
+            }
+        )
+    }
+
+    static func localScanProvenance(from value: Any?) -> LocalScanProvenancePayload? {
+        guard let object = value as? [String: Any], let tier = string(object["tier"]) else { return nil }
+        return LocalScanProvenancePayload(
+            tier: tier, matchedSourceId: string(object["matchedSourceId"]), matchKind: string(object["matchKind"]),
+            label: string(object["label"]), upstreamLocator: string(object["upstreamLocator"]),
+            installerKind: string(object["installerKind"]), staleMetadata: object["staleMetadata"] as? Bool,
+            repoRoot: string(object["repoRoot"]), remoteUrl: string(object["remoteUrl"])
+        )
+    }
+
     static func securityScanSummary(from payload: Any?) -> SecurityScanSummaryViewData? {
         guard let item = payload as? [String: Any],
               let status = string(item["status"]),

@@ -43,6 +43,7 @@ describe("bridge protocol", () => {
       "doctor",
       "adopt-external-source",
       "migrate-external-skill",
+      "absorb-local-scan-skill",
       "configure-external-source",
       "external-status",
       "external-update",
@@ -64,6 +65,12 @@ describe("bridge protocol", () => {
       "agent-effective-view",
       "copy-agent-configuration",
       "bulk-source-operation",
+      "relocate-local-source",
+      "portable-sync-status",
+      "set-portable-sync-enabled",
+      "export-portable-sync-bundle",
+      "reconcile-portable-sync-bundle",
+      "confirm-portable-sync-commit",
     ]);
 
     for (const command of BRIDGE_COMMAND_NAMES) {
@@ -383,5 +390,28 @@ describe("bridge protocol", () => {
         enabledTargets: ["codex"],
       },
     });
+  });
+});
+
+describe("portable sync and live source payloads", () => {
+  const parse = (command: string, payload: unknown) => parseBridgeRequest({ command, payload, protocolVersion: "1.0" });
+  test.each(["prepare-import-source", "preview-import-source", "commit-import-source", "import-source"])("%s validates localMode", command => {
+    expect(parse(command, { localMode: "live" }).payload).toEqual({ localMode: "live" });
+    expect(() => parse(command, { localMode: "auto" })).toThrow(/localMode/);
+  });
+  test("rejects malformed mutation inputs", () => {
+    expect(() => parse("restore-collection-sources", { force: 1 })).toThrow(/force/);
+    expect(() => parse("relocate-local-source", { sourceId: "a", newPath: "" })).toThrow(/newPath/);
+    const candidate = { candidateId: "abc", expectedContentHash: "hash", targetIds: ["codex"] };
+    expect(parse("absorb-local-scan-skill", candidate).payload).toEqual(candidate);
+    for (const invalid of [{ targetIds: [42] }, { candidateId: "" }, { expectedContentHash: null },
+      { matchKind: "other" }, { commitStrategy: "other" }, { commitStrategy: "attach-existing" }, { sourcePath: 1 }]) {
+      expect(() => parse("absorb-local-scan-skill", { ...candidate, ...invalid })).toThrow();
+    }
+    expect(() => parse("confirm-portable-sync-commit", { revision: 1 })).toThrow(/expectedDigest/);
+    expect(() => parse("confirm-portable-sync-commit", { expectedDigest: "a", revision: -1 })).toThrow(/revision/);
+    expect(() => parse("set-portable-sync-enabled", { enabled: "yes" })).toThrow(/enabled/);
+    expect(() => parse("reconcile-portable-sync-bundle", { remoteFiles: { a: 2 } })).toThrow(/remoteFiles/);
+    expect(() => parse("reconcile-portable-sync-bundle", { remoteFiles: {}, dryRun: 1 })).toThrow(/dryRun/);
   });
 });

@@ -9,6 +9,7 @@ import type {
   DraftBinding,
   ImportDraft,
   ImportSourceResult,
+  LocalSourceMode,
   LockFile,
   ManifestFile,
   PreferencesFile,
@@ -23,7 +24,12 @@ import { ExternalSourceLifecycle } from "@skill-flow/core-engine/services/extern
 import {
   ProtectedGroupOperationService,
 } from "@skill-flow/core-engine/services/protected-group-operation-service";
+import { SecurityScanner } from "@skill-flow/core-engine/services/security-scanner";
 import { SourceAuthorityService } from "@skill-flow/core-engine/services/source-authority-service";
+import {
+  SourceCheckoutService,
+  validateLiveLocalPath,
+} from "@skill-flow/core-engine/services/source-checkout-service";
 import type { StateStore } from "@skill-flow/storage/state-store";
 import type { ImportPreparationCacheStore } from "@skill-flow/storage/import-preparation-cache-store";
 import { ImportPreparationService } from "@skill-flow/core-engine/services/import-preparation-service";
@@ -56,6 +62,8 @@ export type SourceRepairStateResult = {
 type SourceLifecycleDependencies = {
   stateStore: StateStore;
   sourceAuthorityService: SourceAuthorityService;
+  sourceCheckoutService?: SourceCheckoutService;
+  securityScanner?: SecurityScanner;
   protectedGroupOperationService: ProtectedGroupOperationService;
   externalSourceLifecycle: ExternalSourceLifecycle;
   deploymentReconciler: DeploymentReconciler;
@@ -223,7 +231,11 @@ export class SourceLifecycle {
 
   async repairState(
     sourceIds: string[] | undefined,
-    pruneMissingCheckouts: () => Promise<Result<{ removedSourceIds: string[] }>>,
+    pruneMissingCheckouts: () => Promise<Result<{
+      removedSourceIds: string[];
+      missingLiveSourceIds?: string[];
+      restoredLiveSourceIds?: string[];
+    }>>,
   ): Promise<Result<SourceRepairStateResult>> {
     const {
       stateStore,
@@ -397,11 +409,17 @@ export class SourceLifecycle {
           continue;
         }
 
+        const isLiveLocal = source.localMode === "live" || lock.localMode === "live";
         const protectedResult = await protectedGroupOperationService.execute<
           SourceUpdateResultItem[],
           SourceUpdateResult
         >(
-          { kind: "update", sourceId, sourceKind: source.kind },
+          {
+            kind: "update",
+            sourceId,
+            sourceKind: source.kind,
+            ...(isLiveLocal ? { checkoutOwnership: "live-readonly" as const } : {}),
+          },
           {
             promote: async (transaction) => {
               const updated = await sourceAuthorityService.updateSources([sourceId], {
@@ -506,9 +524,13 @@ export class SourceLifecycle {
     localSkillPath?: string,
     scope: ProjectScope = { kind: "global" },
     acknowledgeSecurityWarnings = false,
+    localMode?: LocalSourceMode,
   ): Promise<Result<ImportSourceResult>> {
     const {
       stateStore,
+      sourceAuthorityService,
+      sourceCheckoutService,
+      securityScanner,
       importPreparationCacheStore,
       importPreparationService,
       protectedGroupOperationService,
@@ -521,6 +543,185 @@ export class SourceLifecycle {
     const preparation = (await importPreparationCacheStore.readImportPreparationCache()).records[preparationId];
     if (!preparation || preparation.status !== "ready") {
       return importPreparationService.commitPreparedImportSource(preparationId);
+    }
+
+    const expectedCacheCheckoutPath = importPreparationCacheStore.getImportPreparationCheckoutPath(preparationId);
+    const isPreparedLiveLocal = preparation.sourceKind === "local"
+      && path.resolve(preparation.checkoutPath) !== path.resolve(expectedCacheCheckoutPath);
+    const effectiveLocalMode = localMode ?? draft?.localMode ?? (isPreparedLiveLocal ? "live" : undefined);
+    // A live preparation points at the user's original directory, never a promotable checkout.
+    if (isPreparedLiveLocal && effectiveLocalMode !== "live") {
+      return ok({ status: "failed", reasonCode: "IMPORT_LOCAL_MODE_MISMATCH", retryable: false });
+    }
+    const isLiveLocal = preparation.sourceKind === "local" && effectiveLocalMode === "live";
+
+    if (isLiveLocal && sourceCheckoutService) {
+      const liveTargetCandidate = isPreparedLiveLocal ? preparation.checkoutPath : preparation.locator;
+      const state = await stateStore.readState();
+      const customTargetRoots = state.preferences.customTargets.map((target) => target.globalPath);
+      const validated = await validateLiveLocalPath(
+        liveTargetCandidate,
+        stateStore.rootPath,
+        customTargetRoots,
+      );
+      if (!validated.ok) {
+        return ok({
+          status: "failed",
+          reasonCode: validated.code,
+          retryable: false,
+        }, [{ code: validated.code, message: validated.message }]);
+      }
+
+      if (securityScanner) {
+        try {
+          const scanTarget = preparation.requestedPath
+            ? path.join(validated.realPath, preparation.requestedPath)
+            : validated.realPath;
+          const report = await securityScanner.scanSkillDirectory(scanTarget);
+          const summary = securityScanner.summary(report);
+          if (summary.status === "failed") {
+            return ok({
+              status: "failed",
+              reasonCode: "IMPORT_SECURITY_SCAN_FAILED",
+              retryable: true,
+            });
+          }
+          if (
+            preparation.securityScan
+            && isPreparedLiveLocal
+            && (
+              preparation.securityScan.rootContentHash !== summary.rootContentHash
+              || preparation.securityScan.scannerRevision !== summary.scannerRevision
+            )
+          ) {
+            await importPreparationCacheStore.writeImportPreparationRecord({ ...preparation, status: "stale" });
+            return ok({
+              status: "failed",
+              reasonCode: "IMPORT_PREPARATION_CONTENT_CHANGED",
+              retryable: true,
+            });
+          }
+        } catch (error) {
+          return ok({
+            status: "failed",
+            reasonCode: "IMPORT_SECURITY_SCAN_FAILED",
+            retryable: true,
+          }, [{ code: "IMPORT_SECURITY_SCAN_FAILED", message: String(error) }]);
+        }
+      }
+
+      type LiveImportPromotion = {
+        committed: ImportSourceResult;
+        warnings: Warning[];
+        transaction: OperationRecoveryTransaction;
+      };
+      const protectedLiveResult = await protectedGroupOperationService.execute<
+        ImportSourceResult,
+        LiveImportPromotion
+      >(
+        {
+          kind: "import",
+          sourceId: preparation.sourceId,
+          sourceKind: "local",
+          checkoutOwnership: "live-readonly",
+          preparationId,
+        },
+        {
+          promote: async (transaction) => {
+            const snapshot = await sourceCheckoutService.buildUpdateSnapshot({
+              kind: "local",
+              localMode: "live",
+              sourceId: preparation.sourceId,
+              locator: preparation.locator,
+              displayName: preparation.displayName,
+              checkoutPath: validated.realPath,
+              ...(preparation.requestedPath ? { requestedPath: preparation.requestedPath } : {}),
+            });
+            if (!snapshot.ok || snapshot.data.leafs.length === 0) {
+              const code = snapshot.ok
+                ? "IMPORT_PREPARATION_EMPTY"
+                : snapshot.errors[0]?.code ?? "IMPORT_PREPARATION_INVALID";
+              const message = snapshot.ok
+                ? "Prepared live local import contains no valid skills."
+                : snapshot.errors[0]?.message ?? "Unable to read prepared live local import.";
+              return fail({ code, message }, snapshot.warnings);
+            }
+            const committed = await sourceAuthorityService.commitPreparedSource({
+              preparedCheckout: {
+                locator: preparation.locator,
+                displayName: preparation.displayName,
+                ...(preparation.requestedPath ? { requestedPath: preparation.requestedPath } : {}),
+                kind: "local",
+                localMode: "live",
+                sourceId: preparation.sourceId,
+                checkoutPath: validated.realPath,
+                leafs: snapshot.data.leafs,
+                invalidLeafs: snapshot.data.invalidLeafs,
+                ...(snapshot.data.duplicateLeafs ? { duplicateLeafs: snapshot.data.duplicateLeafs } : {}),
+                ...(snapshot.data.contentHash ? { contentHash: snapshot.data.contentHash } : {}),
+              },
+              removePreparedOnFailure: false,
+            });
+            if (!committed.ok) {
+              return fail(committed.errors, [...snapshot.warnings, ...committed.warnings]);
+            }
+            await importPreparationCacheStore.deleteImportPreparationRecord(preparationId);
+            if (!isPreparedLiveLocal && await pathExists(expectedCacheCheckoutPath)) {
+              await removePath(expectedCacheCheckoutPath).catch(() => {});
+            }
+            return ok({
+              committed: {
+                status: "ready",
+                sourceId: committed.data.manifest.id,
+                canonicalRepo: preparation.canonicalRepo,
+                preparationId,
+                usedPreparation: true,
+              },
+              warnings: [...snapshot.warnings, ...committed.warnings],
+              transaction,
+            });
+          },
+          apply: async ({ committed, warnings: committedWarnings, transaction }): Promise<Result<ImportSourceResult>> => {
+            if (committed.status !== "ready") {
+              return ok(committed, committedWarnings);
+            }
+            const lockFile = await readAuthorityLockFile();
+            const sourceLeafs = lockFile.leafInventory.filter((leaf) => leaf.sourceId === committed.sourceId);
+            const availableTargets = await getAvailableTargets();
+            const finalDraft = resolveImportDraftForPreparedSource(
+              sourceLeafs,
+              availableTargets,
+              canonicalRepo ?? committed.canonicalRepo,
+              draft,
+            );
+            if (!finalDraft.ok) {
+              return fail({
+                code: finalDraft.errors[0]?.code ?? "IMPORT_PREVIEW_INVALID",
+                message: "Unable to resolve the final import draft.",
+              }, [...committedWarnings, ...finalDraft.warnings]);
+            }
+            const applied = await applyDraft(
+              committed.sourceId,
+              finalDraft.data,
+              scope,
+              transaction,
+            );
+            if (!applied.ok) {
+              return fail({
+                code: applied.errors[0]?.code ?? "IMPORT_APPLY_FAILED",
+                message: "Unable to apply the imported live local group.",
+              }, [...committedWarnings, ...finalDraft.warnings, ...applied.warnings]);
+            }
+            return ok(committed, [...committedWarnings, ...finalDraft.warnings, ...applied.warnings]);
+          },
+        },
+      );
+      if (protectedLiveResult.ok) return protectedLiveResult;
+      return ok({
+        status: "failed",
+        reasonCode: protectedLiveResult.errors[0]?.code ?? "IMPORT_APPLY_FAILED",
+        retryable: true,
+      }, protectedLiveResult.warnings);
     }
 
     const canonicalCheckoutPath = path.join(

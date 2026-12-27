@@ -19,6 +19,19 @@ package_zip() {
   rm -f "$zip_path"
   ditto -c -k --norsrc --noextattr --noqtn --noacl --keepParent "$app_bundle" "$zip_path"
 
+  (
+    extracted="$(mktemp -d)"
+    trap 'rm -rf "$extracted"' EXIT
+    ditto -x -k "$zip_path" "$extracted"
+    extracted_app="$extracted/Skill Flow.app"
+    codesign --verify --deep --strict "$extracted_app"
+    details="$(codesign -dv --verbose=4 "$app_bundle" 2>&1)"
+    if grep -q '^Authority=Developer ID Application:' <<< "$details" &&
+       xcrun stapler validate "$app_bundle" >/dev/null 2>&1; then
+      xcrun stapler validate "$extracted_app"
+      spctl -a -vv "$extracted_app"
+    fi
+  )
   echo "ZIP: $zip_path"
 }
 

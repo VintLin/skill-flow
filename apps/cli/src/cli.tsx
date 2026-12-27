@@ -2,7 +2,7 @@
 import { realpathSync } from "node:fs";
 import fs from "node:fs/promises";
 import { fileURLToPath } from "node:url";
-import { Command } from "commander";
+import { Command, Option } from "commander";
 import packageJson from "../package.json" with { type: "json" };
 import { SkillFlowApp } from "@skill-flow/query/runtime";
 import { formatGroupRef } from "@skill-flow/integration/utils/naming";
@@ -32,6 +32,7 @@ import {
 import { registerMetaCommands } from "./commands/meta.js";
 import { registerInspectCommand } from "./commands/inspect.js";
 import { registerApplyCommand } from "./commands/apply.js";
+import { registerSyncCommands } from "./commands/sync.js";
 import { registerImportCommand } from "./commands/import.js";
 import { registerProjectCommand } from "./commands/project.js";
 import { registerUsageCommand } from "./commands/usage.js";
@@ -57,6 +58,7 @@ registerMetaCommands(program);
 registerInspectCommand(program, getApp);
 registerApplyCommand(program, getApp);
 registerImportCommand(program, getApp);
+registerSyncCommands(program, getApp);
 registerProjectCommand(program, getApp);
 registerUsageCommand(program, getApp);
 registerUpdateCommands(program, getApp);
@@ -118,6 +120,7 @@ securityProgram
 
 program
   .command("add")
+  .addOption(new Option("--local-mode <live|copy>", "Link a local workspace or copy it into managed storage").choices(["live", "copy"]))
   .argument("<source>", "Source locator")
   .option("--path <repoSubpath>", "Filter Git sources to a specific repo subpath")
   .option("--from <catalog>", "Interpret source using a named catalog")
@@ -130,6 +133,7 @@ program
     source: string,
     options: {
       path?: string;
+      localMode?: "live" | "copy";
       from?: string;
       skill?: string[];
       agent?: string[];
@@ -181,6 +185,7 @@ program
 
     const request = {
       locator: resolvedSource,
+      ...(options.localMode ? { localMode: options.localMode } : {}),
       ...(options.path ? { path: options.path } : {}),
       ...(options.skill?.length ? { requestedSkills: options.skill } : {}),
       ...(options.agent?.length ? { requestedAgents: options.agent } : {}),

@@ -45,4 +45,32 @@ final class DesktopRuntime {
         state.view.selectedSourceId = normalizedSourceId
         state.view.currentRoute = .detail(sourceId: normalizedSourceId)
     }
+
+    func relocateLocalSource(sourceId: String, newPath: String) async throws -> BridgeResponse {
+        try await dependencies.relocateLocalSource(sourceId, newPath)
+    }
+
+    func absorbLocalScanSkill(
+        candidateId: String,
+        expectedContentHash: String,
+        targetIds: [String],
+        commitStrategy: String? = nil,
+        autoTag: String? = nil,
+        matchedSourceId: String? = nil,
+        matchKind: String? = nil,
+        sourcePath: String? = nil
+    ) async throws -> BridgeResponse {
+        try await dependencies.absorbLocalScanSkill(
+            DesktopRuntimeDependencies.AbsorbLocalScanSkillRequest(
+                candidateId: candidateId,
+                expectedContentHash: expectedContentHash,
+                targetIds: targetIds,
+                commitStrategy: commitStrategy,
+                autoTag: autoTag,
+                matchedSourceId: matchedSourceId,
+                matchKind: matchKind,
+                sourcePath: sourcePath
+            )
+        )
+    }
 }

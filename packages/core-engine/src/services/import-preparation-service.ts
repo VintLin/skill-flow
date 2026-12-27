@@ -44,8 +44,13 @@ export class ImportPreparationService {
   async prepareImportSource(
     locator: string,
     addOptions: AddSourceOptionsWithCheckout = {},
+    internal?: { allowInternalSourcePath: true },
   ): Promise<Result<ImportPreparationResult>> {
     const cacheKey = this.cacheKey(locator, addOptions);
+    if (internal?.allowInternalSourcePath) {
+      // Never reuse a privileged scan preparation for a user-supplied locator.
+      return this.prepareFreshImportSource(locator, "absorb:" + crypto.randomUUID(), addOptions, true);
+    }
     const inFlight = this.inFlight.get(cacheKey);
     if (inFlight) {
       return inFlight;
@@ -92,7 +97,7 @@ export class ImportPreparationService {
     }
 
     const securityScan = await this.scanPreparation(record);
-    if (!securityScan.ok) {
+    if (!securityScan.ok || securityScan.data.summary.status === "failed") {
       return ok({
         status: "failed",
         reasonCode: "IMPORT_SECURITY_SCAN_FAILED",
@@ -129,8 +134,12 @@ export class ImportPreparationService {
       });
     }
 
+    if (checkoutKind === "local" && (record.localMode === "live" || record.cacheKey?.endsWith("#localMode=live"))) {
+      return ok({ status: "failed", reasonCode: "IMPORT_LOCAL_MODE_MISMATCH", retryable: false });
+    }
     const snapshot = await this.options.checkoutService.buildUpdateSnapshot({
       kind: checkoutKind,
+      ...(record.localMode ? { localMode: record.localMode } : {}),
       sourceId: record.sourceId,
       locator: record.locator,
       displayName: record.displayName,
@@ -166,6 +175,8 @@ export class ImportPreparationService {
         displayName: record.displayName,
         ...(record.requestedPath ? { requestedPath: record.requestedPath } : {}),
         kind: checkoutKind,
+        ...(record.localMode ? { localMode: record.localMode } : {}),
+        ...(snapshot.data.duplicateLeafs?.length ? { duplicateLeafs: snapshot.data.duplicateLeafs } : {}),
         sourceId: record.sourceId,
         checkoutPath: record.checkoutPath,
         leafs: snapshot.data.leafs,
@@ -208,6 +219,7 @@ export class ImportPreparationService {
     locator: string,
     cacheKey: string,
     addOptions: AddSourceOptionsWithCheckout,
+    allowInternalSourcePath = false,
   ): Promise<Result<ImportPreparationResult>> {
     const preparationId = `prep-${crypto.randomUUID()}`;
     const checkoutPath = this.options.cacheStore.getImportPreparationCheckoutPath(preparationId);
@@ -233,6 +245,7 @@ export class ImportPreparationService {
 
     const prepared = await this.options.checkoutService.prepareSourceCheckout(locator, {
       options: addOptions,
+      ...(allowInternalSourcePath ? { allowInternalSourcePath } : {}),
       checkoutPath,
     });
     if (!prepared.ok) {
@@ -264,6 +277,8 @@ export class ImportPreparationService {
       locator: prepared.data.locator,
       canonicalRepo: cacheKey,
       sourceKind: prepared.data.kind,
+      ...(prepared.data.localMode ? { localMode: prepared.data.localMode } : {}),
+      ...(prepared.data.duplicateLeafs?.length ? { duplicateLeafs: prepared.data.duplicateLeafs } : {}),
       checkoutPath: prepared.data.checkoutPath,
       sourceId: prepared.data.sourceId,
       displayName: prepared.data.displayName,
@@ -283,6 +298,8 @@ export class ImportPreparationService {
       preparationId,
       locator: record.locator,
       canonicalRepo: record.canonicalRepo,
+      ...(record.localMode ? { localMode: record.localMode } : {}),
+      ...(record.duplicateLeafs ? { duplicateLeafs: record.duplicateLeafs } : {}),
       preparedAt,
       expiresAt,
       ...(securityScan.ok ? { securityScan: securityScan.data.summary } : {}),
@@ -292,6 +309,8 @@ export class ImportPreparationService {
   private async findReusablePreparation(cacheKey: string): Promise<ImportPreparationResult | undefined> {
     const cache = await this.options.cacheStore.pruneImportPreparationRecords();
     const records = Object.values(cache.records)
+      .filter(candidate => !candidate.cacheKey?.startsWith("absorb:"))
+      .filter(candidate => candidate.localMode !== "live" && !candidate.cacheKey?.endsWith("#localMode=live"))
       .filter((candidate) => candidate.cacheKey === cacheKey || candidate.locator === cacheKey)
       .sort((left, right) => {
         const preparedAtOrder = Date.parse(right.preparedAt) - Date.parse(left.preparedAt);
@@ -315,6 +334,8 @@ export class ImportPreparationService {
             preparationId: record.id,
             locator: record.locator,
             canonicalRepo: record.canonicalRepo,
+            ...(record.localMode ? { localMode: record.localMode } : {}),
+            ...(record.duplicateLeafs ? { duplicateLeafs: record.duplicateLeafs } : {}),
             preparedAt: record.preparedAt,
             expiresAt: record.expiresAt,
             ...(record.securityScan ? { securityScan: record.securityScan } : {}),
@@ -448,7 +469,8 @@ export class ImportPreparationService {
 
   private cacheKey(locator: string, options: AddSourceOptionsWithCheckout): string {
     const trimmed = locator.trim();
-    return options.path ? `${trimmed}#${options.path}` : trimmed;
+    const key = options.path ? `${trimmed}#${options.path}` : trimmed;
+    return options.localMode ? `${key}#localMode=${options.localMode}` : key;
   }
 
 }

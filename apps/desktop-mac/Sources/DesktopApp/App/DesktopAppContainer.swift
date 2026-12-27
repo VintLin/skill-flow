@@ -12,6 +12,7 @@ final class DesktopAppContainer {
     let runtime: DesktopRuntime
     let mainViewModel: MainViewModel
     let updater: DesktopAppUpdater
+    let iCloudSyncCoordinator: ICloudSyncCoordinator
     let settingsViewModel: SettingsViewModel
     let groupTagController: GroupTagController
     let menuBarScreenState: MenuBarScreenState
@@ -30,9 +31,21 @@ final class DesktopAppContainer {
         let resolvedQueryFacade = queryFacade ?? bridgeClient
         let resolvedCommandFacade = commandFacade ?? bridgeClient
         let mutationCoordinator = DesktopMutationCoordinator(commandFacade: resolvedCommandFacade)
-        let resolvedRuntime = runtime ?? DesktopRuntime(dependencies: .live(query: resolvedQueryFacade))
+        let resolvedRuntime = runtime ?? DesktopRuntime(
+            dependencies: .live(query: resolvedQueryFacade, command: resolvedCommandFacade)
+        )
         let groupTagStore = DesktopGroupTagStore()
         resolvedRuntime.state.groupTags.tagCollection = groupTagStore.loadTagCollection()
+
+        let externalStateWatcher = AuthorityStateWatcher()
+        let iCloudAdapter = ICloudDriveFileAdapter()
+        let portableSyncGateway = BridgePortableSyncGateway(client: bridgeClient)
+        let iCloudSyncCoordinator = ICloudSyncCoordinator(
+            adapter: iCloudAdapter,
+            gateway: portableSyncGateway,
+            watcher: externalStateWatcher
+        )
+        self.iCloudSyncCoordinator = iCloudSyncCoordinator
 
         self.runtime = resolvedRuntime
         let mainViewModel = MainViewModel(
@@ -40,7 +53,8 @@ final class DesktopAppContainer {
             queryFacade: resolvedQueryFacade,
             commandFacade: resolvedCommandFacade,
             mutationCoordinator: mutationCoordinator,
-            externalStateWatcher: AuthorityStateWatcher()
+            externalStateWatcher: externalStateWatcher,
+            syncCoordinator: iCloudSyncCoordinator
         )
         self.mainViewModel = mainViewModel
         let bundleURL = Bundle.main.bundleURL
@@ -59,11 +73,16 @@ final class DesktopAppContainer {
         mainViewModel.onProtectedOperationStateChanged = { [weak updater] in
             updater?.notifyProtectedOperationStateChanged()
         }
-        self.settingsViewModel = SettingsViewModel(
+        let settingsViewModel = SettingsViewModel(
             state: resolvedRuntime.state,
             commandFacade: resolvedCommandFacade,
-            updater: updater
+            updater: updater,
+            syncCoordinator: iCloudSyncCoordinator
         )
+        self.settingsViewModel = settingsViewModel
+        mainViewModel.onBootstrapPortableSync = { [weak settingsViewModel] in
+            await settingsViewModel?.loadPortableSyncStatus()
+        }
         self.groupTagController = GroupTagController(
             state: resolvedRuntime.state,
             store: groupTagStore,
@@ -111,6 +130,9 @@ final class DesktopAppContainer {
             },
             setSkillEnabled: { [weak mainViewModel] skillId, enabled, sourceId in
                 await mainViewModel?.setSkillEnabled(skillId, enabled: enabled, sourceId: sourceId)
+            },
+            setSkillsEnabled: { [weak mainViewModel] skillIds, enabled, sourceId in
+                await mainViewModel?.setSkillsEnabled(skillIds, enabled: enabled, sourceId: sourceId)
             },
             toggleAllTargets: { [weak mainViewModel] sourceId in
                 await mainViewModel?.toggleAllTargets(sourceId: sourceId)

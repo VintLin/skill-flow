@@ -23,6 +23,12 @@ DEV_SUFFIX=""
 VOLNAME="$APP_DISPLAY_NAME"
 SKIP_JS_BUILD=0
 CLEAN_SWIFT_SCRATCH=""
+SIGN_IDENTITY=""
+NOTARY_PROFILE="${SKILLFLOW_NOTARY_PROFILE:-}"
+ADHOC=0
+SKIP_NOTARIZE=0
+APP_ENTITLEMENTS="$ROOT_DIR/scripts/release/entitlements/app.entitlements"
+NODE_ENTITLEMENTS="$ROOT_DIR/scripts/release/entitlements/node.entitlements"
 
 usage() {
   cat <<'EOF'
@@ -31,6 +37,10 @@ Usage: package-desktop-mac.sh [options]
 Options:
   --arch <arm64|x86_64|universal>  Build architecture. Default: universal
   --output <dir>                   Output root. Default: dist/desktop-mac
+  --adhoc                          Ignore signing settings (default for dev or no identity)
+  --sign-identity <id>             Developer ID Application (SKILLFLOW_SIGNING_IDENTITY)
+  --notary-profile <profile>       Keychain profile (SKILLFLOW_NOTARY_PROFILE)
+  --skip-notarize                  Sign without submitting to Apple
   --skip-js-build                  Reuse existing CLI/package dist output
   --dev                            Mark artifacts as dev packages (reuses SwiftPM scratch cache)
   --clean                          Force a clean SwiftPM scratch directory before building
@@ -48,6 +58,19 @@ while [[ $# -gt 0 ]]; do
     --output)
       OUTPUT_DIR="${2:-}"
       shift 2
+      ;;
+    --adhoc)
+      ADHOC=1
+      shift
+      ;;
+    --sign-identity|--notary-profile)
+      [[ -n "${2:-}" && "$2" != -* ]] || { echo "Missing value for $1" >&2; exit 1; }
+      if [[ "$1" == --sign-identity ]]; then SIGN_IDENTITY="$2"; else NOTARY_PROFILE="$2"; fi
+      shift 2
+      ;;
+    --skip-notarize)
+      SKIP_NOTARIZE=1
+      shift
       ;;
     --skip-js-build)
       SKIP_JS_BUILD=1
@@ -78,6 +101,16 @@ while [[ $# -gt 0 ]]; do
       ;;
   esac
 done
+
+if [[ "$BUILD_MODE" != dev && "$ADHOC" == 0 ]]; then
+  SIGN_IDENTITY="${SIGN_IDENTITY:-${SKILLFLOW_SIGNING_IDENTITY:-}}"
+fi
+if [[ "$ADHOC" == 1 || -z "$SIGN_IDENTITY" ]]; then
+  SIGN_IDENTITY=""
+  NOTARY_PROFILE=""
+elif [[ "$SKIP_NOTARIZE" == 1 ]]; then
+  NOTARY_PROFILE=""
+fi
 
 case "$ARCH" in
   arm64|x86_64|universal)
@@ -343,6 +376,24 @@ seal_app_bundle() {
   chmod -R u+w "$APP_BUNDLE"
   xattr -cr "$APP_BUNDLE"
 
+  if [[ -n "$SIGN_IDENTITY" ]]; then
+    # The outer signature covers the main executable. Sign real files only, never npm/npx symlinks.
+    find "$APP_BUNDLE/Contents" -depth -type f ! -path "$APP_BUNDLE/Contents/MacOS/$EXECUTABLE_NAME" -print0 |
+      while IFS= read -r -d '' nested; do
+        kind="$(file -b "$nested")"
+        [[ "$kind" == *Mach-O* ]] || continue
+        codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" \
+          --entitlements "$NODE_ENTITLEMENTS" "$nested"
+      done
+    codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" \
+      --identifier "$BUNDLE_ID" --entitlements "$APP_ENTITLEMENTS" "$APP_BUNDLE"
+
+    # Verify the sealed bundle and probe every re-signed Node runtime before submitting.
+    "$ROOT_DIR/scripts/release/validate-mac-artifacts.sh" "$APP_BUNDLE" "${ARCH/universal/arm64,x86_64}" \
+      --mode signed --skip-notary-check
+    return
+  fi
+
   # A stable designated requirement lets macOS identify later ad-hoc builds as the same app.
   designated_requirement="=designated => identifier \"$BUNDLE_ID\""
   codesign \
@@ -352,6 +403,22 @@ seal_app_bundle() {
     --requirements "$designated_requirement" \
     "$APP_BUNDLE"
   codesign --verify --deep --strict --verbose=2 "$APP_BUNDLE"
+}
+
+notarize() {
+  local submission="$1" target="$2"
+  local result="$WORK_DIR/${submission##*/}.json"
+  local args=(--keychain-profile "$NOTARY_PROFILE" --wait --output-format json)
+  if [[ -n "${SKILLFLOW_NOTARY_KEYCHAIN:-}" ]]; then
+    args+=(--keychain "$SKILLFLOW_NOTARY_KEYCHAIN")
+  fi
+  xcrun notarytool submit "$submission" "${args[@]}" > "$result"
+  if [[ "$(plutil -extract status raw -o - "$result")" != Accepted ]]; then
+    echo "Notarization failed for $target. See $result for the submission ID." >&2
+    exit 1
+  fi
+  xcrun stapler staple "$target"
+  xcrun stapler validate "$target"
 }
 
 mkdir -p "$APP_BUNDLE/Contents/MacOS" "$APP_BUNDLE/Contents/Resources"
@@ -424,16 +491,33 @@ stage_helper "$HELPER_STAGE"
 cp -R "$HELPER_STAGE" "$APP_BUNDLE/Contents/Resources/helper"
 stage_node_runtimes
 seal_app_bundle
+if [[ -n "$NOTARY_PROFILE" ]]; then
+  TMP_ZIP="$WORK_DIR/notary.zip"
+  trap 'rm -f "$TMP_ZIP"' EXIT
+  ditto -c -k --keepParent "$APP_BUNDLE" "$TMP_ZIP"
+  notarize "$TMP_ZIP" "$APP_BUNDLE"
+  spctl -a -vv "$APP_BUNDLE"
+  rm -f "$TMP_ZIP"
+fi
 
 mkdir -p "$DMG_STAGE"
-cp -R "$APP_BUNDLE" "$DMG_STAGE/"
+ditto "$APP_BUNDLE" "$DMG_STAGE/$APP_FILE_NAME"
 ln -s /Applications "$DMG_STAGE/Applications"
 
-diskutil image create from \
-  --volumeName "$VOLNAME" \
-  --format UDZO \
-  "$DMG_STAGE" \
-  "$DMG_PATH" >/dev/null
+if diskutil image create from --help >/dev/null 2>&1; then
+  diskutil image create from --volumeName "$VOLNAME" --format UDZO "$DMG_STAGE" "$DMG_PATH" >/dev/null
+else
+  # Older macOS release runners only support the hdiutil interface.
+  hdiutil create -volname "$VOLNAME" -format UDZO -srcfolder "$DMG_STAGE" "$DMG_PATH" >/dev/null
+fi
+if [[ -n "$SIGN_IDENTITY" ]]; then
+  codesign --force --timestamp --sign "$SIGN_IDENTITY" "$DMG_PATH"
+  codesign --verify --strict "$DMG_PATH"
+  if [[ -n "$NOTARY_PROFILE" ]]; then
+    notarize "$DMG_PATH" "$DMG_PATH"
+    spctl -a -t open --context context:primary-signature -v "$DMG_PATH"
+  fi
+fi
 
 rm -rf "$HELPER_STAGE" "$DMG_STAGE"
 

@@ -567,6 +567,9 @@ struct GroupCardModel: Identifiable, Equatable {
     let targets: [GroupCardTarget]
     let saveState: SaveState
     let privateNote: String?
+    let localMode: String?
+    let availability: String?
+    let duplicateLeafs: [DuplicateLeafPayload]
 
     init(
         id: String,
@@ -591,7 +594,10 @@ struct GroupCardModel: Identifiable, Equatable {
         skills: [GroupCardSkill],
         targets: [GroupCardTarget],
         saveState: SaveState,
-        privateNote: String? = nil
+        privateNote: String? = nil,
+        localMode: String? = nil,
+        availability: String? = nil,
+        duplicateLeafs: [DuplicateLeafPayload] = []
     ) {
         self.id = id
         self.title = title
@@ -616,6 +622,17 @@ struct GroupCardModel: Identifiable, Equatable {
         self.targets = targets
         self.saveState = saveState
         self.privateNote = privateNote
+        self.localMode = localMode
+        self.availability = availability
+        self.duplicateLeafs = duplicateLeafs
+    }
+
+    var isLiveLocalSource: Bool {
+        localMode?.lowercased() == "live"
+    }
+
+    var isMissingAvailability: Bool {
+        availability?.lowercased() == "missing"
     }
 
     var hasCustomDisplayName: Bool {
@@ -879,6 +896,9 @@ struct DetailViewData {
     let groupDocuments: [DocumentTab]
     let targets: [DetailTarget]
     let skills: [DetailSkill]
+    let localMode: String?
+    let availability: String?
+    let duplicateLeafs: [DuplicateLeafPayload]
 
     init(
         sourceId: String,
@@ -911,7 +931,10 @@ struct DetailViewData {
         fileTree: [FileTreeItem],
         groupDocuments: [DocumentTab],
         targets: [DetailTarget],
-        skills: [DetailSkill]
+        skills: [DetailSkill],
+        localMode: String? = nil,
+        availability: String? = nil,
+        duplicateLeafs: [DuplicateLeafPayload] = []
     ) {
         self.sourceId = sourceId
         self.revision = revision
@@ -944,6 +967,9 @@ struct DetailViewData {
         self.groupDocuments = groupDocuments
         self.targets = targets
         self.skills = skills
+        self.localMode = localMode
+        self.availability = availability
+        self.duplicateLeafs = duplicateLeafs
     }
 
     var hasCustomDisplayName: Bool {
@@ -964,7 +990,126 @@ enum ImportPageMode: String, Equatable {
     case localScan
 }
 
+enum ImportLocalSubMode: String, CaseIterable, Identifiable, Equatable, Sendable {
+    case importFolder
+    case agentScan
+
+    var id: String { rawValue }
+}
+
+enum LocalImportMode: String, CaseIterable, Identifiable, Equatable, Sendable {
+    case live
+    case copy
+
+    var id: String { rawValue }
+
+    static func recommended(for path: String, homeDirectory: String = NSHomeDirectory()) -> LocalImportMode {
+        let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return .live }
+
+        let strippedFileScheme: String
+        if trimmed.hasPrefix("file://"), let url = URL(string: trimmed) {
+            strippedFileScheme = url.path
+        } else {
+            strippedFileScheme = trimmed
+        }
+
+        let normalizedHome = URL(fileURLWithPath: homeDirectory, isDirectory: true).standardizedFileURL.path
+        let expanded: String
+        if strippedFileScheme == "~" {
+            expanded = normalizedHome
+        } else if strippedFileScheme.hasPrefix("~/") {
+            expanded = normalizedHome + "/" + strippedFileScheme.dropFirst(2)
+        } else {
+            expanded = strippedFileScheme
+        }
+        let standardized = URL(fileURLWithPath: expanded).standardizedFileURL.path
+        let downloadsPath = URL(fileURLWithPath: normalizedHome, isDirectory: true)
+            .appendingPathComponent("Downloads", isDirectory: true)
+            .standardizedFileURL.path
+
+        let copyRoots = [
+            downloadsPath,
+            "/tmp",
+            "/private/tmp",
+            "/var/folders",
+            "/private/var/folders",
+            "/Volumes",
+        ]
+
+        for root in copyRoots {
+            if standardized == root || standardized.hasPrefix(root + "/") {
+                return .copy
+            }
+        }
+        return .live
+    }
+}
+
+enum LocalScanTakeoverMode: String, CaseIterable, Identifiable, Equatable, Sendable {
+    case absorb
+    case observe
+
+    var id: String { rawValue }
+}
+
+enum DetailSkillFilterMode: String, CaseIterable, Identifiable, Equatable, Sendable {
+    case all
+    case enabled
+    case disabled
+
+    var id: String { rawValue }
+}
+
+struct DetailSkillListFilter: Equatable, Sendable {
+    struct Counts: Equatable, Sendable {
+        let all: Int
+        let enabled: Int
+        let disabled: Int
+    }
+
+    var query: String = ""
+    var mode: DetailSkillFilterMode = .all
+
+    func counts(for skills: [DetailSkill]) -> Counts {
+        let enabledCount = skills.reduce(into: 0) { count, skill in
+            if skill.isEnabled { count += 1 }
+        }
+        return Counts(
+            all: skills.count,
+            enabled: enabledCount,
+            disabled: skills.count - enabledCount
+        )
+    }
+
+    func filteredSkills(from skills: [DetailSkill]) -> [DetailSkill] {
+        let normalizedQuery = query
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
+
+        return skills.filter { skill in
+            switch mode {
+            case .all:
+                break
+            case .enabled:
+                guard skill.isEnabled else { return false }
+            case .disabled:
+                guard !skill.isEnabled else { return false }
+            }
+
+            guard !normalizedQuery.isEmpty else { return true }
+            let haystack = [skill.title, skill.id, skill.summary]
+            return haystack.contains { field in
+                field.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
+                    .contains(normalizedQuery)
+            }
+        }
+    }
+}
+
 struct ImportGroupSkill: Identifiable, Equatable {
+    let matchedSourceId: String?
+    let matchKind: String?
     let id: String
     let title: String
     let summary: String
@@ -978,8 +1123,12 @@ struct ImportGroupSkill: Identifiable, Equatable {
         summary: String,
         selectedByDefault: Bool,
         selection: ImportSkillSelection? = nil,
-        selectorAliases: [String] = []
+        selectorAliases: [String] = [],
+        matchedSourceId: String? = nil,
+        matchKind: String? = nil
     ) {
+        self.matchedSourceId = matchedSourceId
+        self.matchKind = matchKind
         self.id = id
         self.title = title
         self.summary = summary
@@ -999,6 +1148,33 @@ struct LocalImportChoice: Identifiable, Equatable {
     let label: String
     let locator: String
     let selectedSkills: [ImportSkillSelection]
+    let candidateId: String?
+    let contentHash: String?
+    let matchedSourceId: String?
+    let matchKind: String?
+    let securityScan: SecurityScanSummaryViewData?
+
+    init(
+        id: String,
+        label: String,
+        locator: String,
+        selectedSkills: [ImportSkillSelection],
+        candidateId: String? = nil,
+        contentHash: String? = nil,
+        matchedSourceId: String? = nil,
+        matchKind: String? = nil,
+        securityScan: SecurityScanSummaryViewData? = nil
+    ) {
+        self.id = id
+        self.label = label
+        self.locator = locator
+        self.selectedSkills = selectedSkills
+        self.candidateId = candidateId
+        self.contentHash = contentHash
+        self.matchedSourceId = matchedSourceId
+        self.matchKind = matchKind
+        self.securityScan = securityScan
+    }
 }
 
 struct LocalImportDetectedSkill: Identifiable, Equatable {
@@ -1007,6 +1183,41 @@ struct LocalImportDetectedSkill: Identifiable, Equatable {
     let localPath: String
     let discoveredTargets: [String]
     let validationStatus: String
+    let skillId: String?
+    let candidateId: String?
+    let contentHash: String?
+    let matchedSourceId: String?
+    let matchKind: String?
+    let securityScan: SecurityScanSummaryViewData?
+    let importable: Bool
+
+    init(
+        id: String,
+        title: String,
+        localPath: String,
+        discoveredTargets: [String],
+        validationStatus: String,
+        skillId: String? = nil,
+        candidateId: String? = nil,
+        contentHash: String? = nil,
+        matchedSourceId: String? = nil,
+        matchKind: String? = nil,
+        securityScan: SecurityScanSummaryViewData? = nil,
+        importable: Bool = true
+    ) {
+        self.id = id
+        self.title = title
+        self.localPath = localPath
+        self.discoveredTargets = discoveredTargets
+        self.validationStatus = validationStatus
+        self.skillId = skillId
+        self.candidateId = candidateId
+        self.contentHash = contentHash
+        self.matchedSourceId = matchedSourceId
+        self.matchKind = matchKind
+        self.securityScan = securityScan
+        self.importable = importable
+    }
 }
 
 struct LocalImportInfo: Equatable {
@@ -1014,9 +1225,16 @@ struct LocalImportInfo: Equatable {
     let selectedChoiceId: String?
     let choices: [LocalImportChoice]
     let detectedSkills: [LocalImportDetectedSkill]
+    var provenance: LocalScanProvenancePayload? = nil
+    var commitStrategy: String? = nil
+    var autoTag: String? = nil
 }
 
 struct ImportGroupItem: Identifiable, Equatable {
+    let sourceMetadata: SourceSummaryPayload?
+    var localMode: String? { sourceMetadata?.localMode }
+    var availability: String? { sourceMetadata?.availability }
+    var duplicateLeafs: [DuplicateLeafPayload]? { sourceMetadata?.duplicateLeafs }
     let id: String
     let title: String
     let locator: String
@@ -1066,8 +1284,10 @@ struct ImportGroupItem: Identifiable, Equatable {
         enrichPhase: ImportLoadPhase,
         previewPhase: ImportLoadPhase,
         skills: [ImportGroupSkill],
-        targets: [ImportGroupTarget]
+        targets: [ImportGroupTarget],
+        sourceMetadata: SourceSummaryPayload? = nil
     ) {
+        self.sourceMetadata = sourceMetadata
         self.id = id
         self.title = title
         self.locator = locator

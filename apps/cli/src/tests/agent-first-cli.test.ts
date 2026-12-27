@@ -608,3 +608,50 @@ describe.sequential("agent-first CLI contract, guardrails, and workflows", () =>
     expect(JSON.parse(uninstallOk.stdout).ok).toBe(true);
   });
 });
+
+describe.sequential("local portable sync commands", () => {
+  const sandbox = useSkillFlowSandbox();
+  function invoke(...args: string[]) {
+    const result = runCliRaw([...args, "--json"]);
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+    return JSON.parse(result.stdout).data;
+  }
+
+  test("live add, relocate, export, read-only reconcile and apply use persisted state", async () => {
+    const dir = path.join(sandbox.sandboxRoot, "live-source");
+    const moved = dir + "-moved";
+    const out = path.join(sandbox.sandboxRoot, "bundle");
+    await fs.mkdir(dir);
+    await fs.writeFile(path.join(dir, "SKILL.md"), skillDoc("demo", "Shared skill"));
+    invoke("add", dir, "--yes", "--local-mode", "live");
+    const manifest = JSON.parse(await fs.readFile(path.join(sandbox.stateRoot, "manifest.json"), "utf8"));
+    expect(manifest.sources[0].localMode).toBe("live");
+    await fs.rename(dir, moved);
+    expect(invoke("relocate", manifest.sources[0].id, moved).localPath).toBe(await fs.realpath(moved));
+    expect(invoke("sync", "status").enabled).toBe(false);
+    const beforeUnsafeExport = await snapshotTree(sandbox.stateRoot);
+    expect(runCliRaw(["sync", "export", "--out", sandbox.stateRoot, "--json"]).status).not.toBe(0);
+    expect(await snapshotTree(sandbox.stateRoot)).toBe(beforeUnsafeExport);
+    const exported = invoke("sync", "export", "--out", out);
+    expect(await fs.readdir(path.join(out, "sources"))).toHaveLength(1);
+    const before = await snapshotTree(sandbox.stateRoot);
+    expect(invoke("sync", "reconcile", "--from", out, "--dry-run").plan).toBeDefined();
+    expect(await snapshotTree(sandbox.stateRoot)).toBe(before);
+    expect(invoke("sync", "reconcile", "--from", out).mergedContentDigest).toBe(exported.contentDigest);
+    expect(invoke("sync", "status").lastSyncedContentDigest).toBe(exported.contentDigest);
+  }, 30_000);
+
+  test("import prepare and commit honor live mode and reject unknown values", async () => {
+    const dir = path.join(sandbox.sandboxRoot, "import-workspace");
+    await fs.mkdir(dir);
+    await fs.writeFile(path.join(dir, "SKILL.md"), skillDoc("demo", "Imported skill"));
+    expect(runCliRaw(["import", "prepare", dir, "--local-mode", "invalid"]).status).not.toBe(0);
+    const preparation = invoke("import", "prepare", dir, "--local-mode", "live");
+    const mismatch = runCliRaw(["import", "commit", preparation.preparationId, "--local-mode", "copy", "--json"]);
+    expect(mismatch.status).not.toBe(0);
+    expect(await fs.readFile(path.join(dir, "SKILL.md"), "utf8")).toContain("Imported skill");
+    const imported = invoke("import", "commit", preparation.preparationId, "--local-mode", "live");
+    const lock = JSON.parse(await fs.readFile(path.join(sandbox.stateRoot, "lock.json"), "utf8"));
+    expect(lock.sources[imported.sourceId]).toMatchObject({ localMode: "live", localPath: await fs.realpath(dir) });
+  }, 20_000);
+});

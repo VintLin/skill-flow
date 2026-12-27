@@ -373,4 +373,32 @@ describe.sequential("ImportPreparationService", () => {
       retryable: false,
     });
   });
+
+  test("blocks commit with IMPORT_SECURITY_SCAN_FAILED when security scan fails", async () => {
+    const repoPath = await createRepo(sandbox.sandboxRoot, {
+      "skills/frontend-design/SKILL.md": skillDoc("frontend-design", "Design frontends."),
+    });
+    const { stateStore, service } = createService(sandbox.stateRoot);
+    await stateStore.init();
+
+    const prepared = await service.prepareImportSource(repoPath, {
+      sourceIdOverride: "scan-fail-source",
+    });
+    expect(prepared.ok).toBe(true);
+    if (!prepared.ok || prepared.data.status !== "ready") return;
+
+    const scanner = (service as unknown as { securityScanner: { scanSkillDirectory: (p: string) => Promise<unknown> } }).securityScanner;
+    vi.spyOn(scanner, "scanSkillDirectory").mockRejectedValueOnce(new Error("scanner crashed"));
+
+    const committed = await service.commitPreparedImportSource(prepared.data.preparationId);
+
+    expect(committed.ok).toBe(true);
+    if (!committed.ok) return;
+    expect(committed.data).toEqual({
+      status: "failed",
+      reasonCode: "IMPORT_SECURITY_SCAN_FAILED",
+      retryable: true,
+    });
+    expect((await stateStore.readState()).manifest.sources).toEqual([]);
+  });
 });

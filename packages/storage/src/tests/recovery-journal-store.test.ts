@@ -150,6 +150,68 @@ describe("RecoveryJournalStore", () => {
 
     await expect(store.read()).rejects.toThrow(/missing import preparation snapshot/i);
   });
+
+  test("accepts live-readonly local recovery journals without checkout or preparation snapshots", async () => {
+    const stateRoot = await fs.mkdtemp(path.join(os.tmpdir(), "skill-flow-recovery-store-"));
+    roots.push(stateRoot);
+    const store = new RecoveryJournalStore(stateRoot);
+    await fs.mkdir(path.dirname(store.journalPath), { recursive: true });
+    await fs.writeFile(store.journalPath, JSON.stringify({
+      schemaVersion: 1,
+      transactionId: "recovery-123-12345678-1234-4123-8123-123456789abc",
+      kind: "import",
+      sourceId: "live-workspace",
+      sourceKind: "local",
+      checkoutOwnership: "live-readonly",
+      startedAt: "2026-08-22T00:00:00.000Z",
+      phase: "prepared",
+      authorityBefore: {},
+      targets: [],
+    }), "utf8");
+
+    const parsed = await store.read();
+    expect(parsed?.checkoutOwnership).toBe("live-readonly");
+    expect(parsed?.checkout).toBeUndefined();
+  });
+
+  test("rejects live-readonly journals with non-local sourceKind or checkout snapshots", async () => {
+    const stateRoot = await fs.mkdtemp(path.join(os.tmpdir(), "skill-flow-recovery-store-"));
+    roots.push(stateRoot);
+    const store = new RecoveryJournalStore(stateRoot);
+    await fs.mkdir(path.dirname(store.journalPath), { recursive: true });
+
+    await fs.writeFile(store.journalPath, JSON.stringify({
+      schemaVersion: 1,
+      transactionId: "recovery-123-12345678-1234-4123-8123-123456789abc",
+      kind: "update",
+      sourceId: "repo",
+      sourceKind: "git",
+      checkoutOwnership: "live-readonly",
+      startedAt: "2026-08-22T00:00:00.000Z",
+      phase: "prepared",
+      authorityBefore: {},
+      targets: [],
+    }), "utf8");
+    await expect(store.read()).rejects.toThrow(/live-readonly recovery requires local sourceKind/i);
+
+    await fs.writeFile(store.journalPath, JSON.stringify({
+      schemaVersion: 1,
+      transactionId: "recovery-123-12345678-1234-4123-8123-123456789abc",
+      kind: "update",
+      sourceId: "repo",
+      sourceKind: "local",
+      checkoutOwnership: "live-readonly",
+      startedAt: "2026-08-22T00:00:00.000Z",
+      phase: "prepared",
+      authorityBefore: {},
+      checkout: {
+        ...checkoutSnapshot(stateRoot),
+        sourceKind: "local",
+      },
+      targets: [],
+    }), "utf8");
+    await expect(store.read()).rejects.toThrow(/live-readonly journal cannot contain checkout snapshot/i);
+  });
 });
 
 function checkoutSnapshot(stateRoot: string): Record<string, unknown> {

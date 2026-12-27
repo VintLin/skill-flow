@@ -6,16 +6,25 @@ import path from "node:path";
 import { promisify } from "node:util";
 import type {
   DeploymentTargetId,
+  DeploymentTargetName,
+  DuplicateLeafRecord,
   InvalidLeafRecord,
+  LocalSourceMode,
   LockFile,
   Result,
   SourceKind,
   SourceLockRecord,
 } from "@skill-flow/domain/types";
 import {
+  getBuiltInTargetDefinitions,
+  getTargetScanRoots,
+} from "@skill-flow/integration/utils/constants";
+import {
   copyDirectory,
   ensureDir,
+  expandHomePath,
   hashDirectory,
+  isPathInside,
   pathExists,
   readJsonFile,
   removePath,
@@ -35,6 +44,121 @@ import { InventoryService } from "./inventory-service.js";
 
 const execFileAsync = promisify(execFile);
 
+export type LiveLocalPathValidationResult =
+  | { ok: true; realPath: string; expandedPath: string }
+  | { ok: false; code: string; message: string };
+
+export async function validateLiveLocalPath(
+  targetPath: string,
+  stateRoot: string,
+  targetRoots?: Iterable<string>,
+): Promise<LiveLocalPathValidationResult> {
+  const trimmed = targetPath.trim();
+  if (!trimmed) {
+    return {
+      ok: false,
+      code: "LIVE_LOCAL_PATH_INVALID",
+      message: "Live local source path must not be empty.",
+    };
+  }
+
+  const homeDir = path.resolve(expandHomePath("~"));
+  const expandedPath = path.resolve(expandHomePath(trimmed, homeDir));
+  let realPath: string;
+  try {
+    realPath = await fs.realpath(expandedPath);
+  } catch (error) {
+    return {
+      ok: false,
+      code: "LIVE_LOCAL_PATH_UNAVAILABLE",
+      message: `Live local source path '${targetPath}' could not be resolved: ${String(error)}`,
+    };
+  }
+
+  let stats;
+  try {
+    stats = await fs.stat(realPath);
+  } catch (error) {
+    return {
+      ok: false,
+      code: "LIVE_LOCAL_PATH_UNAVAILABLE",
+      message: `Live local source path '${targetPath}' could not be read: ${String(error)}`,
+    };
+  }
+  if (!stats.isDirectory()) {
+    return {
+      ok: false,
+      code: "LIVE_LOCAL_PATH_NOT_DIRECTORY",
+      message: `Live local source path '${targetPath}' must be a directory.`,
+    };
+  }
+
+  const fsRoot = path.parse(realPath).root;
+  if (realPath === fsRoot) {
+    return {
+      ok: false,
+      code: "LIVE_LOCAL_PATH_UNSAFE",
+      message: `Refusing to link filesystem root '${realPath}' as a live local source.`,
+    };
+  }
+
+  const realHome = await fs.realpath(homeDir).catch(() => homeDir);
+  if (realPath === realHome || expandedPath === homeDir) {
+    return {
+      ok: false,
+      code: "LIVE_LOCAL_PATH_UNSAFE",
+      message: `Refusing to link home directory '${realHome}' as a live local source.`,
+    };
+  }
+
+  const resolvedStateRoot = path.resolve(stateRoot);
+  const realStateRoot = await fs.realpath(resolvedStateRoot).catch(() => resolvedStateRoot);
+  if (
+    realPath === realStateRoot
+    || isPathInside(realStateRoot, realPath)
+    || expandedPath === resolvedStateRoot
+    || isPathInside(resolvedStateRoot, expandedPath)
+  ) {
+    return {
+      ok: false,
+      code: "LIVE_LOCAL_PATH_UNSAFE",
+      message: `Refusing to link path '${realPath}' inside SkillFlow state directory '${realStateRoot}'.`,
+    };
+  }
+
+  const knownTargetRoots = new Set<string>();
+  for (const def of getBuiltInTargetDefinitions()) {
+    if (def.globalPath) knownTargetRoots.add(def.globalPath);
+    for (const root of getTargetScanRoots(def.id as DeploymentTargetName)) {
+      if (root) knownTargetRoots.add(root);
+    }
+  }
+  if (targetRoots) {
+    for (const root of targetRoots) {
+      if (root) knownTargetRoots.add(root);
+    }
+  }
+
+  for (const rawTargetRoot of knownTargetRoots) {
+    const resolvedTargetRoot = path.resolve(expandHomePath(rawTargetRoot, homeDir));
+    const realTargetRoot = await fs.realpath(resolvedTargetRoot).catch(() => resolvedTargetRoot);
+    if (
+      realPath === realTargetRoot
+      || isPathInside(realTargetRoot, realPath)
+      || expandedPath === resolvedTargetRoot
+      || isPathInside(resolvedTargetRoot, expandedPath)
+    ) {
+      return {
+        ok: false,
+        code: "LIVE_LOCAL_PATH_UNSAFE",
+        message: `Refusing to link agent target directory '${realTargetRoot}' as a live local source.`,
+      };
+    }
+  }
+
+  return { ok: true, realPath, expandedPath };
+}
+
 export type SourceCheckoutKind = Extract<SourceKind, "local" | "git" | "clawhub">;
 
 export type PreparedSourceCheckout = {
@@ -43,10 +167,12 @@ export type PreparedSourceCheckout = {
   displayName: string;
   requestedPath?: string;
   kind: SourceCheckoutKind;
+  localMode?: LocalSourceMode;
   sourceId: string;
   checkoutPath: string;
   leafs: LockFile["leafInventory"];
   invalidLeafs: InvalidLeafRecord[];
+  duplicateLeafs?: DuplicateLeafRecord[];
   commitSha?: string;
   contentHash?: string;
   resolvedVersion?: string;
@@ -79,10 +205,13 @@ export type SourcePreviewCheckout = {
   displayName: string;
   requestedPath?: string;
   leafs: LockFile["leafInventory"];
+  duplicateLeafs?: DuplicateLeafRecord[];
 };
 
 export type SourceCheckoutServiceOptions = {
   sourceRoot: string;
+  stateRoot?: string;
+  targetRoots?: Iterable<string> | (() => Promise<Iterable<string>>);
   inventoryService?: InventoryService;
 };
 
@@ -106,11 +235,41 @@ export class SourceCheckoutService {
     this.inventoryService = options.inventoryService ?? new InventoryService();
   }
 
+  private async validateLocalPath(localPath: string) {
+    const roots = this.options.targetRoots;
+    return validateLiveLocalPath(localPath, this.getStateRoot(), typeof roots === "function" ? await roots() : roots);
+  }
+
   async previewSource(
     locator: string,
     options: AddSourceOptions = {},
   ): Promise<Result<SourcePreviewCheckout>> {
     const resolved = await this.resolveSource(locator, options);
+    const validated = resolved.kind === "local"
+      ? await this.validateLocalPath(resolved.localPath!) : undefined;
+    if (validated && !validated.ok) return fail({ code: validated.code, message: validated.message });
+    if (validated && options.localMode === "live") {
+      const snapshot = await this.buildSnapshot(
+        resolved.kind,
+        resolved.sourceId,
+        resolved.locator,
+        resolved.displayName,
+        validated.realPath,
+        resolved.requestedPath,
+        options,
+      );
+      if (!snapshot.ok) {
+        return fail(snapshot.errors, snapshot.warnings);
+      }
+      return ok({
+        locator: resolved.locator,
+        displayName: resolved.displayName,
+        ...(resolved.requestedPath ? { requestedPath: resolved.requestedPath } : {}),
+        leafs: snapshot.data.leafs,
+        duplicateLeafs: snapshot.data.duplicateLeafs,
+      }, snapshot.warnings);
+    }
+
     const tempCheckoutPath = path.join(
       this.getSourceRoot(resolved.kind),
       `.preview-${process.pid}-${crypto.randomUUID()}`,
@@ -137,6 +296,7 @@ export class SourceCheckoutService {
         displayName: resolved.displayName,
         ...(resolved.requestedPath ? { requestedPath: resolved.requestedPath } : {}),
         leafs: snapshot.data.leafs,
+        duplicateLeafs: snapshot.data.duplicateLeafs,
       }, snapshot.warnings);
     } catch (error) {
       return fail({
@@ -157,6 +317,7 @@ export class SourceCheckoutService {
       existingCheckoutPath?: string;
       suffix?: string;
       allowEmptyLeafs?: boolean;
+      allowInternalSourcePath?: boolean;
     } = {},
   ): Promise<Result<PreparedSourceCheckout>> {
     const options = input.options ?? {};
@@ -165,6 +326,44 @@ export class SourceCheckoutService {
       input.existingSources ?? [],
       Boolean(options.sourceIdOverride),
     );
+
+    const validated = resolved.kind === "local" && (!input.allowInternalSourcePath || options.localMode === "live")
+      ? await this.validateLocalPath(resolved.localPath!) : undefined;
+    if (validated && !validated.ok) return fail({ code: validated.code, message: validated.message });
+    if (validated && options.localMode === "live") {
+      const snapshot = await this.buildSnapshot(
+        resolved.kind,
+        resolved.sourceId,
+        resolved.locator,
+        resolved.displayName,
+        validated.realPath,
+        resolved.requestedPath,
+        options,
+        input.allowEmptyLeafs === undefined ? {} : { allowEmptyLeafs: input.allowEmptyLeafs },
+      );
+      if (!snapshot.ok) {
+        return fail(snapshot.errors, snapshot.warnings);
+      }
+
+      return ok({
+        locator: resolved.locator,
+        ...(options.originLocator ? { originLocator: options.originLocator } : {}),
+        displayName: resolved.displayName,
+        ...(resolved.requestedPath ? { requestedPath: resolved.requestedPath } : {}),
+        kind: resolved.kind,
+        localMode: "live",
+        sourceId: resolved.sourceId,
+        checkoutPath: validated.realPath,
+        leafs: snapshot.data.leafs,
+        invalidLeafs: snapshot.data.lock.invalidLeafs,
+        duplicateLeafs: snapshot.data.duplicateLeafs,
+        ...(snapshot.data.lock.contentHash ? { contentHash: snapshot.data.lock.contentHash } : {}),
+        ...(snapshot.data.lock.importedFromTargets ? { importedFromTargets: snapshot.data.lock.importedFromTargets } : {}),
+        ...(snapshot.data.lock.observedTargets ? { observedTargets: snapshot.data.lock.observedTargets } : {}),
+        ...(snapshot.data.lock.importMode ? { importMode: snapshot.data.lock.importMode } : {}),
+      }, snapshot.warnings);
+    }
+
     const checkoutPath = input.checkoutPath ?? path.join(
       this.getSourceRoot(resolved.kind),
       `.${input.suffix ?? "prepare"}-${process.pid}-${crypto.randomUUID()}`,
@@ -207,10 +406,12 @@ export class SourceCheckoutService {
       displayName: resolved.displayName,
       ...(resolved.requestedPath ? { requestedPath: resolved.requestedPath } : {}),
       kind: resolved.kind,
+      ...(resolved.kind === "local" && options.localMode ? { localMode: options.localMode } : {}),
       sourceId: resolved.sourceId,
       checkoutPath,
       leafs: snapshot.data.leafs,
       invalidLeafs: snapshot.data.lock.invalidLeafs,
+      duplicateLeafs: snapshot.data.duplicateLeafs,
       ...(snapshot.data.lock.commitSha ? { commitSha: snapshot.data.lock.commitSha } : {}),
       ...(snapshot.data.lock.contentHash ? { contentHash: snapshot.data.lock.contentHash } : {}),
       ...(snapshot.data.lock.resolvedVersion ? { resolvedVersion: snapshot.data.lock.resolvedVersion } : {}),
@@ -225,6 +426,7 @@ export class SourceCheckoutService {
 
   async buildUpdateSnapshot(input: {
     kind: SourceCheckoutKind;
+    localMode?: LocalSourceMode;
     sourceId: string;
     locator: string;
     displayName: string;
@@ -233,6 +435,7 @@ export class SourceCheckoutService {
   }): Promise<Result<{
     leafs: LockFile["leafInventory"];
     invalidLeafs: InvalidLeafRecord[];
+    duplicateLeafs?: DuplicateLeafRecord[];
     commitSha?: string;
     contentHash?: string;
     resolvedVersion?: string;
@@ -245,7 +448,7 @@ export class SourceCheckoutService {
       input.displayName,
       input.checkoutPath,
       input.requestedPath,
-      {},
+      input.localMode ? { localMode: input.localMode } : {},
       { allowEmptyLeafs: true },
     );
     if (!snapshot.ok) {
@@ -255,6 +458,7 @@ export class SourceCheckoutService {
     return ok({
       leafs: snapshot.data.leafs,
       invalidLeafs: snapshot.data.lock.invalidLeafs,
+      duplicateLeafs: snapshot.data.duplicateLeafs,
       ...(snapshot.data.lock.commitSha ? { commitSha: snapshot.data.lock.commitSha } : {}),
       ...(snapshot.data.lock.contentHash ? { contentHash: snapshot.data.lock.contentHash } : {}),
       ...(snapshot.data.lock.resolvedVersion ? { resolvedVersion: snapshot.data.lock.resolvedVersion } : {}),
@@ -406,7 +610,7 @@ export class SourceCheckoutService {
 
     if (
       existingSources.some(
-        (source) => source.kind === "local" && path.resolve(source.locator) === resolved.localPath,
+        (source) => source.kind === "local" && path.resolve(expandHomePath(source.locator)) === resolved.localPath,
       )
     ) {
       return resolved;
@@ -452,6 +656,10 @@ export class SourceCheckoutService {
     }
   }
 
+  private getStateRoot(): string {
+    return this.options.stateRoot ?? path.dirname(this.options.sourceRoot);
+  }
+
   private getSourceRoot(kind: SourceCheckoutKind): string {
     return path.join(this.options.sourceRoot, kind);
   }
@@ -479,7 +687,7 @@ export class SourceCheckoutService {
     originBranch?: string,
   ): Promise<void> {
     if (source.kind === "local") {
-      await copyDirectory(source.localPath!, checkoutPath);
+      await copyDirectory(source.localPath!, checkoutPath, { filterIgnored: true });
       return;
     }
 
@@ -553,6 +761,7 @@ export class SourceCheckoutService {
     Result<{
       lock: SourceCheckoutLock;
       leafs: LockFile["leafInventory"];
+      duplicateLeafs: DuplicateLeafRecord[];
     }>
   > {
     const requestedPath =
@@ -564,17 +773,22 @@ export class SourceCheckoutService {
             ? maybeOptions
             : (requestedPathOrOptions ?? {}));
     const sourceMetadata = await this.readSourceSnapshot(kind, checkoutPath);
+    const useLocalWorkspaceScan = kind === "local"
+      && (addOptions.localMode === "live" || addOptions.localMode === "copy");
     const scanned = await this.inventoryService.scanSource(
       sourceId,
       checkoutPath,
       displayName,
+      useLocalWorkspaceScan ? { scanMode: "local-workspace" } : { scanMode: "remote" },
     );
     const requestedMatches = this.findRequestedLeafs(scanned.leafs, requestedPath);
     const metadataWarnings = scanned.leafs.flatMap((leaf) =>
-      (leaf.diagnostics ?? []).map((diagnostic) => ({
-        code: "SKILL_METADATA_WARNING",
-        message: `${leaf.relativePath}: ${diagnostic.message}`,
-      })),
+      (leaf.diagnostics ?? [])
+        .filter((diagnostic) => diagnostic.severity !== "info")
+        .map((diagnostic) => ({
+          code: "SKILL_METADATA_WARNING",
+          message: `${leaf.relativePath}: ${diagnostic.message}`,
+        })),
     );
 
     if (
@@ -634,8 +848,10 @@ export class SourceCheckoutService {
             : {}),
         },
         leafs: scanned.leafs,
+        duplicateLeafs: scanned.duplicateLeafs,
       },
       [
+        ...(scanned.warnings ?? []),
         ...metadataWarnings,
         ...scanned.duplicateLeafs.map((leaf) => ({
           code: "DUPLICATE_LEAF",

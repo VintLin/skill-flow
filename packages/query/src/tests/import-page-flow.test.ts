@@ -869,9 +869,12 @@ describe.sequential("import page flow", () => {
 
     expect(result.data.localScanGroups).toHaveLength(1);
     expect(result.data.localScanGroups[0]).toMatchObject({
-      id: `local:${deriveSourceId(localPath)}`,
-      title: "local-review",
+      id: "local:unsorted",
+      title: "Local Skills",
       status: "local-only",
+      provenance: { tier: "L5-unsorted" },
+      commitStrategy: "individual-sources-with-tag",
+      autoTag: "local-imported",
       sourcePaths: [{
         path: localPath,
         kind: "target-agent",
@@ -1033,7 +1036,22 @@ describe.sequential("import page flow", () => {
     });
     expect(group.skills[0].variants).toHaveLength(2);
     expect(group.skills[0].variants.every((variant) => variant.selectedByDefault === false)).toBe(true);
-    expect(group.importChoices).toHaveLength(0);
+    expect(group.importChoices).toHaveLength(2);
+    for (const variant of group.skills[0].variants) {
+      expect(group.importChoices.find(choice => choice.sourceChoiceId === variant.id)).toMatchObject({
+        sourcePath: variant.path, contentHash: variant.contentHash, scanId: variant.candidateId,
+        detectedSkills: [{ sourcePath: variant.path, contentHash: variant.contentHash }],
+      });
+    }
+    const chosen = group.importChoices.find(choice => choice.enabledTargets.includes("cursor"))!;
+    const committed = await app.absorbLocalScanSkill({
+      candidateId: chosen.scanId, expectedContentHash: chosen.contentHash!, targetIds: chosen.enabledTargets,
+      sourcePath: chosen.sourcePath, commitStrategy: "individual-sources-with-tag", autoTag: "selected-variant",
+    });
+    expect(committed).toMatchObject({ ok: true, data: { autoTag: "selected-variant" } });
+    if (!committed.ok) return;
+    expect(await fs.readFile(path.join(committed.data.absorbedSources[0]!.leafPath, "SKILL.md"), "utf8")).toContain("for Cursor");
+    expect((await fs.lstat(path.join(process.env.SKILL_FLOW_TARGET_CODEX!, "resume-review"))).isDirectory()).toBe(true);
   });
 
   test("scanLocalImportGroups ignores relocated -external backups and identical duplicate copies after takeover", async () => {
@@ -1051,7 +1069,11 @@ describe.sequential("import page flow", () => {
     );
 
     const app = new SkillFlowApp();
-    const imported = await app.importSource(codexSkillPath, {
+    // Ordinary directory import cannot use an agent target as the source. Deploy a
+    // separate copy to exercise the planner's legacy -external relocation path.
+    const source = path.join(sandbox.sandboxRoot, "figma");
+    await fs.cp(codexSkillPath, source, { recursive: true });
+    const imported = await app.importSource(source, {
       selectedSkills: [
         { uiId: "figma", selector: { kind: "repoPath", path: "." } },
       ],
@@ -1067,14 +1089,30 @@ describe.sequential("import page flow", () => {
     ).then(() => true).catch(() => false);
     expect(relocatedExists).toBe(true);
 
-    // Relocated backup `figma-external` in Codex root + identical copy in Cursor root
-    // must NOT resurface as unmanaged skills on rescan.
+    // Relocated backup `figma-external` in Codex root must NOT resurface, while the
+    // unmanaged identical copy in Cursor root surfaces via L1-installed exact match
+    // so the user can take it over with one click.
     const rescan = await app.scanLocalImportGroups();
     expect(rescan.ok).toBe(true);
     if (!rescan.ok) return;
-    expect(rescan.data.localScanGroups).toEqual([]);
+    const cursorRealPath = await fs.realpath(path.join(process.env.SKILL_FLOW_TARGET_CURSOR!, "figma"));
+    expect(rescan.data.localScanGroups).toHaveLength(1);
+    expect(rescan.data.localScanGroups[0]).toMatchObject({
+      provenance: {
+        tier: "L1-installed",
+        matchedSourceId: imported.data.status === "ready" ? imported.data.sourceId : "figma",
+        matchKind: "exact",
+      },
+      commitStrategy: "link-to-installed",
+      sourcePaths: [{
+        path: cursorRealPath,
+        target: "cursor",
+        alreadyManaged: false,
+      }],
+    });
 
-    // If the separate Cursor copy is later edited so its content diverges, rescan detects it.
+    // If the separate Cursor copy is later edited so its content diverges, rescan detects
+    // it as an L1 name-drift candidate requiring explicit user choice (never auto-overwrite).
     await fs.writeFile(
       path.join(process.env.SKILL_FLOW_TARGET_CURSOR!, "figma", "SKILL.md"),
       skillDoc("figma", "Inspect Figma files (modified locally)."),
@@ -1084,7 +1122,18 @@ describe.sequential("import page flow", () => {
     expect(divergentRescan.ok).toBe(true);
     if (!divergentRescan.ok) return;
     expect(divergentRescan.data.localScanGroups).toHaveLength(1);
-    const cursorRealPath = await fs.realpath(path.join(process.env.SKILL_FLOW_TARGET_CURSOR!, "figma"));
+    expect(divergentRescan.data.localScanGroups[0]).toMatchObject({
+      provenance: {
+        tier: "L1-installed",
+        matchedSourceId: imported.data.status === "ready" ? imported.data.sourceId : "figma",
+        matchKind: "name-drift",
+      },
+      skills: [{
+        id: "figma",
+        selectionRequired: true,
+        matchKind: "name-drift",
+      }],
+    });
     expect(divergentRescan.data.localScanGroups[0].sourcePaths[0].path).toBe(cursorRealPath);
   });
 

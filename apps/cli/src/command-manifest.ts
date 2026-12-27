@@ -79,11 +79,33 @@ export const CLI_COMMAND_MANIFEST: readonly CliCommandSpec[] = [
     notes: "Alias: search. Interactive TUI opens only when TTY and --json is omitted.",
   },
   {
+    command: "relocate",
+    summary: "Relink a live local source to a directory on this Mac",
+    effect: "state-write", supportsJson: true, options: ["--json"],
+  },
+  {
+    command: "sync status",
+    summary: "Read sync settings and initialize a stable device ID on first use",
+    effect: "state-write", supportsJson: true, options: ["--json"],
+  },
+  {
+    command: "sync export",
+    summary: "Export portable intent to a local directory",
+    effect: "state-write", supportsJson: true, options: ["--out <dir>", "--json"],
+  },
+  {
+    command: "sync reconcile",
+    summary: "Merge a local portable bundle, including explicit uninstall tombstones",
+    effect: "state-write", supportsJson: true, supportsDryRun: true,
+    options: ["--from <dir>", "--dry-run", "--json"],
+    notes: "Desktop coordinates iCloud Drive access with NSFileCoordinator.",
+  },
+  {
     command: "add",
     summary: "Import and optionally deploy a skill source (non-TTY requires --yes or --all)",
     effect: "state-write",
     supportsJson: true,
-    options: ["--path <subpath>", "--from <catalog>", "--skill <id>", "--agent <target>", "--yes", "--all", "--json"],
+    options: ["--local-mode <live|copy>", "--path <subpath>", "--from <catalog>", "--skill <id>", "--agent <target>", "--yes", "--all", "--json"],
   },
   {
     command: "apply",
@@ -129,14 +151,14 @@ export const CLI_COMMAND_MANIFEST: readonly CliCommandSpec[] = [
     summary: "Stage a source for two-phase import and return preparationId",
     effect: "state-write",
     supportsJson: true,
-    options: ["--json"],
+    options: ["--local-mode <live|copy>", "--json"],
   },
   {
     command: "import commit",
     summary: "Commit a prepared import with explicit skill/target draft (defaults to OFF)",
     effect: "state-write",
     supportsJson: true,
-    options: ["--draft <file|->", "--skill <selector>", "--target <id>", "--name <displayName>", "--project <projectId>", "--ack-security-warnings", "--json"],
+    options: ["--local-mode <live|copy>", "--draft <file|->", "--skill <selector>", "--target <id>", "--name <displayName>", "--project <projectId>", "--ack-security-warnings", "--json"],
   },
   {
     command: "check-updates",

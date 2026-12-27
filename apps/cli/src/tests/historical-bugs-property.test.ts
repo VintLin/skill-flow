@@ -41,7 +41,14 @@ describe("Historical bug-fix property tests (cli/bridge: B1.1, B5.3)", () => {
         protocolVersion: "1.0",
         requestId: `req-${i}`,
         command,
-        payload: { count: i, nested: { ok: true, items: ["a", "b"] } },
+        payload: {
+          count: i, nested: { ok: true, items: ["a", "b"] },
+          ...(command === "relocate-local-source" ? { sourceId: "demo", newPath: "~/demo" } : {}),
+          ...(command === "absorb-local-scan-skill" ? { candidateId: "demo", expectedContentHash: "hash", targetIds: [] } : {}),
+          ...(command === "confirm-portable-sync-commit" ? { expectedDigest: "digest", revision: i } : {}),
+          ...(command === "set-portable-sync-enabled" ? { enabled: i % 2 === 0 } : {}),
+          ...(command === "reconcile-portable-sync-bundle" ? { remoteFiles: {}, dryRun: true } : {}),
+        },
       });
       expect(req.command).toBe(command);
       expect(req.requestId).toBe(`req-${i}`);

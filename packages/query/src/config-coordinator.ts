@@ -42,7 +42,11 @@ type ConfigCoordinatorDeps = {
   };
   getAvailableTargets(): Promise<DeploymentTargetId[]>;
   recoverInterruptedOperation?(): Promise<Result<{ recovered: boolean }>>;
-  pruneMissingCheckouts(): Promise<Result<{ removedSourceIds: string[] }>>;
+  pruneMissingCheckouts(): Promise<Result<{
+    removedSourceIds: string[];
+    missingLiveSourceIds?: string[];
+    restoredLiveSourceIds?: string[];
+  }>>;
   ensureBuiltInSources?(): Promise<Result<{ sourceIds: string[] }>>;
   getConfigData(): Promise<
     Result<{ manifest: ManifestFile; lockFile: LockFile; summaries: WorkflowSummary[] }>
@@ -94,6 +98,14 @@ export class ConfigCoordinator {
         phase: "refresh-sources",
         level: "warning",
         message: `Removed ${pruned.data.removedSourceIds.length} missing group${pruned.data.removedSourceIds.length === 1 ? "" : "s"} from config state.`,
+      });
+    }
+    if ((pruned.data.missingLiveSourceIds?.length ?? 0) > 0) {
+      const count = pruned.data.missingLiveSourceIds!.length;
+      onEvent?.({
+        phase: "refresh-sources",
+        level: "warning",
+        message: `Marked ${count} live local source${count === 1 ? "" : "s"} as missing without removing bindings.`,
       });
     }
 

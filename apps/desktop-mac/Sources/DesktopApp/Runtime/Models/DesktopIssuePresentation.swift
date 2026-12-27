@@ -112,8 +112,12 @@ enum DesktopIssuePresentationCatalog {
             return error("601", "toast.operation.source_not_found", "issue.detail.operation.source_not_found", internalCode, [.groupLocator])
         case "COLLECTION_NOT_FOUND":
             return error("602", "toast.operation.collection_not_found", "issue.detail.operation.collection_not_found", internalCode, [.groupLocator])
+        case "COLLECTION_ORIGIN_MISSING":
+            return error("603", "toast.operation.collection_origin_missing", "issue.detail.operation.collection_origin_missing", internalCode, [.groupLocator])
         case "GROUP_DELETE_INCOMPLETE":
             return error("604", "toast.operation.uninstall_incomplete", "issue.detail.operation.uninstall_incomplete", internalCode, [.groupLocator])
+        case "LIVE_SOURCE_READONLY":
+            return error("605", "toast.operation.live_source_readonly", "issue.detail.operation.live_source_readonly", internalCode, [.groupLocator])
         case "STATE_MIGRATION_BLOCKED":
             return error("701", "toast.state.migration_blocked", "issue.detail.state.migration_blocked", internalCode, [])
         default:

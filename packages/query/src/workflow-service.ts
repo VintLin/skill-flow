@@ -85,6 +85,8 @@ export class WorkflowService {
       );
       const issueCounts = issueCountsBySource.get(source.id) ?? { warning: 0, error: 0 };
       const invalidLeafCount = invalidCountBySource.get(source.id) ?? 0;
+      const availability = lock?.availability;
+      const isMissingLocalSource = availability === "missing";
 
       return {
         source: summarySource,
@@ -99,13 +101,16 @@ export class WorkflowService {
           Boolean(lock),
           issueCounts,
           source.kind === "collection",
+          availability,
         ),
         issueCounts,
-        ...(issueCounts.error > 0
-          ? { healthReason: "audit errors detected" }
-          : issueCounts.warning > 0
-            ? { healthReason: "audit warnings detected" }
-            : {}),
+        ...(isMissingLocalSource
+          ? { healthReason: "local source directory missing" }
+          : issueCounts.error > 0
+            ? { healthReason: "audit errors detected" }
+            : issueCounts.warning > 0
+              ? { healthReason: "audit warnings detected" }
+              : {}),
       };
     });
   }
@@ -123,6 +128,8 @@ export class WorkflowService {
       locator: source.locator,
       kind: source.kind,
       ...(source.ownership ? { ownership: source.ownership } : {}),
+      ...(source.localMode ? { localMode: source.localMode } : {}),
+      ...(source.syncId ? { syncId: source.syncId } : {}),
       displayName,
       originalDisplayName: collectionDisplayName || this.originalDisplayNameForSource(source),
       addedAt: source.createdAt,
@@ -240,11 +247,17 @@ export class WorkflowService {
     lockFile: LockFile,
   ): SourceLockSummaryRecord {
     const ownership = manifestSource.ownership ?? source.ownership;
+    const localMode = manifestSource.localMode ?? source.localMode;
     return {
       id: source.sourceId,
       locator: source.canonicalLocator,
       kind: source.revision.provider,
       ...(ownership ? { ownership } : {}),
+      ...(localMode ? { localMode } : {}),
+      ...(source.availability ? { availability: source.availability } : {}),
+      ...(source.duplicateLeafs && source.duplicateLeafs.length > 0
+        ? { duplicateLeafs: source.duplicateLeafs.map((item) => ({ ...item })) }
+        : {}),
       displayName: manifestSource.displayName,
       originalDisplayName: this.originalDisplayNameForSource(manifestSource),
       checkoutPath: source.localPath,
@@ -276,7 +289,13 @@ export class WorkflowService {
     leaf: LockFile["leafInventory"][number],
     sourceTitle: string | undefined,
   ): LeafSummaryRecord {
-    const diagnostics = (leaf.diagnostics ?? []).map((diagnostic) => diagnostic.message);
+    const diagnostics = (leaf.diagnostics ?? [])
+      .filter((diagnostic) =>
+        diagnostic.severity === undefined
+        || diagnostic.severity === "warning"
+        || diagnostic.severity === "error",
+      )
+      .map((diagnostic) => diagnostic.message);
     return {
       id: leaf.id,
       sourceId: leaf.sourceId,
@@ -301,8 +320,12 @@ export class WorkflowService {
     hasLock = false,
     issueCounts: { warning: number; error: number } = { warning: 0, error: 0 },
     isCollectionSource = false,
+    availability?: LockFile["sources"][string]["availability"],
   ): HealthStatus {
     if (!hasLock && !isCollectionSource) {
+      return "BLOCKED";
+    }
+    if (availability === "missing" || availability === "blocked") {
       return "BLOCKED";
     }
     if (issueCounts.error > 0) {

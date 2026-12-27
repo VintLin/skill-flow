@@ -35,6 +35,10 @@ final class ImportScreenState {
     var placeholderIndex: Int = 0
     var localChoiceByItemId: [String: String] = [:]
     var securityReviewCardId: String?
+    var localSubMode: ImportLocalSubMode = .agentScan
+    var selectedFolderPath: String?
+    var folderLocalMode: LocalImportMode = .live
+    var localScanTakeoverModeByItemId: [String: LocalScanTakeoverMode] = [:]
 }
 
 @MainActor
@@ -81,6 +85,96 @@ final class ImportScreenContainer {
 
     func setImportPageMode(_ mode: ImportPageMode) {
         mainViewModel.importPageMode = mode
+    }
+
+    var localSubMode: ImportLocalSubMode {
+        screenState.localSubMode
+    }
+
+    func setLocalSubMode(_ mode: ImportLocalSubMode) {
+        screenState.localSubMode = mode
+    }
+
+    var folderLocalMode: LocalImportMode {
+        screenState.folderLocalMode
+    }
+
+    func setFolderLocalMode(_ mode: LocalImportMode) {
+        screenState.folderLocalMode = mode
+        mainViewModel.updateLocalFolderMode(mode)
+    }
+
+    var localFolderPreviewPhase: ImportLoadPhase {
+        mainViewModel.localFolderPreviewPhase
+    }
+
+    func localFolderPreviewCard(locale: Locale) -> ImportViewModel.Card? {
+        guard let item = mainViewModel.localFolderPreviewItem else { return nil }
+        return ImportViewModel.card(
+            from: item,
+            locale: locale,
+            targetVisibility: .settingsVisible(mainViewModel.importPageTargetIds),
+            submittedQuery: ""
+        )
+    }
+
+    func chooseLocalFolder(_ path: String) async {
+        let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        let recommendedMode = LocalImportMode.recommended(for: trimmed)
+        screenState.selectedFolderPath = trimmed
+        screenState.folderLocalMode = recommendedMode
+        screenState.localSubMode = .importFolder
+        mainViewModel.importPageMode = .localScan
+        screenState.searchText = ""
+        if !mainViewModel.importSubmittedQuery.isEmpty {
+            await mainViewModel.submitImportSearch("")
+        }
+        await mainViewModel.previewLocalFolder(path: trimmed, localMode: recommendedMode)
+    }
+
+    func localScanTakeoverMode(for cardId: String) -> LocalScanTakeoverMode {
+        screenState.localScanTakeoverModeByItemId[cardId] ?? .absorb
+    }
+
+    func setLocalScanTakeoverMode(_ mode: LocalScanTakeoverMode, for cardId: String) {
+        screenState.localScanTakeoverModeByItemId[cardId] = mode
+    }
+
+    func observeLocalScanCard(_ card: ImportViewModel.Card) async {
+        let candidates = matchingExternalCandidates(for: card)
+        if !candidates.isEmpty {
+            await observeExternalCandidates(candidates)
+            return
+        }
+        let paths = Array(localPaths(forCardId: card.id, fallbackLocator: card.locator)).sorted()
+        guard !paths.isEmpty else { return }
+        if await mainViewModel.observeLocalPaths(paths, displayName: card.title) {
+            await mainViewModel.loadLocalImportGroups(path: nil, force: true)
+        }
+    }
+
+    func ignoreLocalScanCard(_ card: ImportViewModel.Card) {
+        let candidates = matchingExternalCandidates(for: card)
+        if !candidates.isEmpty {
+            ignoreExternalCandidates(candidates)
+            return
+        }
+        let paths = Array(localPaths(forCardId: card.id, fallbackLocator: card.locator)).sorted()
+        let now = ISO8601DateFormatter().string(from: Date())
+        let store = DesktopWorkspaceMemoryStore.makeShared()
+        for path in paths {
+            _ = store.saveExternalCandidateDisposition(
+                ExternalCandidateDisposition(
+                    candidateId: "\(card.id):\(path)",
+                    realPath: path,
+                    contentHash: "",
+                    disposition: "ignored",
+                    updatedAt: now
+                )
+            )
+        }
+        mainViewModel.localImportGroups.removeAll { $0.id == card.id }
     }
 
     func observeExternalCandidates(_ candidates: [SourceManagement.ExternalSkillCandidate]) async {
@@ -167,7 +261,28 @@ final class ImportScreenContainer {
         )
     }
 
+    nonisolated static func resolvedExistingLocalDirectoryPath(from query: String) -> String? {
+        var trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        if (trimmed.hasPrefix("\"") && trimmed.hasSuffix("\"") && trimmed.count >= 2)
+            || (trimmed.hasPrefix("'") && trimmed.hasSuffix("'") && trimmed.count >= 2) {
+            trimmed = String(trimmed.dropFirst().dropLast()).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        guard !trimmed.isEmpty else { return nil }
+        guard trimmed.hasPrefix("/") || trimmed.hasPrefix("~") else { return nil }
+        let expanded = NSString(string: trimmed).expandingTildeInPath
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: expanded, isDirectory: &isDirectory),
+              isDirectory.boolValue else {
+            return nil
+        }
+        return expanded
+    }
+
     func submitSearch(_ query: String) async {
+        if let localDirectory = Self.resolvedExistingLocalDirectoryPath(from: query) {
+            await chooseLocalFolder(localDirectory)
+            return
+        }
         await mainViewModel.submitImportSearch(query)
     }
 
@@ -177,6 +292,10 @@ final class ImportScreenContainer {
     }
 
     func submitDirectLocator(_ locator: String) async {
+        if let localDirectory = Self.resolvedExistingLocalDirectoryPath(from: locator) {
+            await chooseLocalFolder(localDirectory)
+            return
+        }
         screenState.searchText = locator
         await mainViewModel.submitImportSearch(locator)
     }
@@ -197,7 +316,63 @@ final class ImportScreenContainer {
         mainViewModel.importPageMode = .localScan
     }
 
+    func effectiveSecurityScan(for card: ImportViewModel.Card) -> SecurityScanSummaryViewData? {
+        if let choice = selectedLocalChoice(for: card), let choiceScan = choice.securityScan {
+            return choiceScan
+        }
+        if card.provider == "local" {
+            let detected = resolvedLocalDetectedSkills(for: card)
+            let draft = draft(for: card)
+            let selectedSkillIds = Set(ImportSkillSelectionResolver.selectedSkillIds(for: card.skills, draft: draft))
+            let relevant = detected.filter { skill in
+                guard skill.importable else { return false }
+                if !selectedSkillIds.isEmpty, let skillId = skill.skillId {
+                    return selectedSkillIds.contains(skillId)
+                }
+                return true
+            }
+            let scans = relevant.compactMap(\.securityScan)
+            if let aggregated = ImportLogic.aggregateSecurityScans(scans) {
+                return aggregated
+            }
+        }
+        return card.securityScan
+    }
+
+    func batchManageableLocalScanCards(from cards: [ImportViewModel.Card]) -> [ImportViewModel.Card] {
+        cards.filter { card in
+            guard !card.isInstalledLocally else { return false }
+            guard localScanTakeoverMode(for: card.id) == .absorb else { return false }
+            guard !card.requiresLocalVariantSelection else { return false }
+            let scan = effectiveSecurityScan(for: card)
+            if scan?.requiresReview == true || scan?.status == "failed" || (scan?.warningCount ?? 0) > 0 {
+                return false
+            }
+            return true
+        }
+    }
+
+    func manageAllLocalScanCards(_ cards: [ImportViewModel.Card]) async {
+        for card in batchManageableLocalScanCards(from: cards) {
+            await handleImportAction(for: card)
+        }
+    }
+
     func importGroup(_ card: ImportViewModel.Card, acknowledgeSecurityWarnings: Bool = false) async {
+        if effectiveSecurityScan(for: card)?.status == "failed" {
+            mainViewModel.showImportSecurityScanFailedToast()
+            return
+        }
+
+        if card.provider == "local" {
+            if localScanTakeoverMode(for: card.id) == .observe {
+                await observeLocalScanCard(card)
+                return
+            }
+            await absorbLocalScanCard(card)
+            return
+        }
+
         let initialDraft = draft(for: card)
         var importCard = card
 
@@ -213,6 +388,12 @@ final class ImportScreenContainer {
         let selectedSkills = selectedSkillsForImport(for: importCard, draft: initialDraft)
         let skillSelectionMode = skillSelectionModeForImport(for: importCard)
         let draft = draft(for: importCard)
+        let resolvedLocalMode: String? = {
+            if importCard.provider == "local-folder" {
+                return screenState.folderLocalMode.rawValue
+            }
+            return importCard.localMode
+        }()
 
         await mainViewModel.importImportGroup(
             groupId: importCard.id,
@@ -220,11 +401,187 @@ final class ImportScreenContainer {
             selectedSkills: selectedSkills,
             skillSelectionMode: skillSelectionMode,
             enabledTargets: draft.enabledTargetIds,
-            acknowledgeSecurityWarnings: acknowledgeSecurityWarnings
+            acknowledgeSecurityWarnings: acknowledgeSecurityWarnings,
+            localMode: resolvedLocalMode
         )
 
-        if mainViewModel.importDisplayGroups.first(where: { $0.id == card.id })?.isInstalledLocally == true {
+        if mainViewModel.importDisplayGroups.first(where: { $0.id == card.id })?.isInstalledLocally == true
+            || mainViewModel.localFolderPreviewItem?.id == card.id && mainViewModel.localFolderPreviewItem?.isInstalledLocally == true {
             state.importState.draftsByItemId.removeValue(forKey: card.id)
+        }
+    }
+
+    private struct LocalScanAbsorbTarget {
+        let candidateId: String
+        let expectedContentHash: String
+        let sourcePath: String?
+        let matchedSourceId: String?
+        let matchKind: String?
+    }
+
+    private func resolvedLocalDetectedSkills(for card: ImportViewModel.Card) -> [LocalImportDetectedSkill] {
+        if !card.localDetectedSkills.isEmpty {
+            return card.localDetectedSkills
+        }
+        return mainViewModel.importDisplayGroups.first(where: { $0.id == card.id })?.localImport?.detectedSkills ?? []
+    }
+
+    private func absorbLocalScanCard(_ card: ImportViewModel.Card) async {
+        let currentDraft = draft(for: card)
+        let targets = resolveLocalScanAbsorbTargets(for: card, draft: currentDraft)
+        guard !targets.isEmpty else {
+            mainViewModel.showToast(
+                style: .error,
+                text: mainViewModel.localizedText("toast.import.failed", ["Local skill candidate metadata is unavailable."])
+            )
+            return
+        }
+
+        var allSucceeded = true
+        for target in targets {
+            let normalizedStrategy = Self.normalizedAbsorbCommitStrategy(
+                raw: card.localCommitStrategy,
+                matchedSourceId: target.matchedSourceId
+            )
+            let ok = await mainViewModel.absorbLocalScanSkill(
+                groupId: card.id,
+                candidateId: target.candidateId,
+                expectedContentHash: target.expectedContentHash,
+                targetIds: currentDraft.enabledTargetIds,
+                commitStrategy: normalizedStrategy,
+                autoTag: card.localAutoTag,
+                matchedSourceId: target.matchedSourceId,
+                matchKind: target.matchKind,
+                sourcePath: target.sourcePath
+            )
+            if !ok {
+                allSucceeded = false
+                break
+            }
+        }
+
+        if allSucceeded {
+            state.importState.draftsByItemId.removeValue(forKey: card.id)
+        }
+    }
+
+    private func resolveLocalScanAbsorbTargets(
+        for card: ImportViewModel.Card,
+        draft: ImportDraftState
+    ) -> [LocalScanAbsorbTarget] {
+        let detectedSkills = resolvedLocalDetectedSkills(for: card)
+        let externalCandidates = matchingExternalCandidates(for: card)
+        let choice = selectedLocalChoice(for: card)
+
+        if card.requiresLocalVariantSelection {
+            guard let choice else { return [] }
+            let matchedDetected = detectedSkills.first { $0.localPath == choice.locator }
+            let matchedExternal = externalCandidates.first { $0.path == choice.locator }
+            guard let candidateId = choice.candidateId?.nonEmpty
+                ?? matchedDetected?.candidateId?.nonEmpty
+                ?? matchedExternal?.id.nonEmpty,
+                  let contentHash = choice.contentHash?.nonEmpty
+                ?? matchedDetected?.contentHash?.nonEmpty
+                ?? matchedExternal?.contentHash.nonEmpty else {
+                return []
+            }
+            return [
+                LocalScanAbsorbTarget(
+                    candidateId: candidateId,
+                    expectedContentHash: contentHash,
+                    sourcePath: choice.locator.nonEmpty,
+                    matchedSourceId: choice.matchedSourceId?.nonEmpty
+                        ?? matchedDetected?.matchedSourceId?.nonEmpty
+                        ?? card.localProvenance?.matchedSourceId?.nonEmpty,
+                    matchKind: choice.matchKind?.nonEmpty
+                        ?? matchedDetected?.matchKind?.nonEmpty
+                        ?? card.localProvenance?.matchKind?.nonEmpty
+                )
+            ]
+        }
+
+        let selectedSkillIds = Set(ImportSkillSelectionResolver.selectedSkillIds(for: card.skills, draft: draft))
+        var seenCandidateIds = Set<String>()
+        var results: [LocalScanAbsorbTarget] = []
+
+        for detected in detectedSkills where detected.importable {
+            if !selectedSkillIds.isEmpty, let skillId = detected.skillId, !selectedSkillIds.contains(skillId) {
+                continue
+            }
+            let matchingChoice = (choice?.locator == detected.localPath) ? choice : nil
+            let matchingExternal = externalCandidates.first { $0.path == detected.localPath }
+            guard let candidateId = detected.candidateId?.nonEmpty
+                ?? matchingChoice?.candidateId?.nonEmpty
+                ?? matchingExternal?.id.nonEmpty,
+                  let contentHash = detected.contentHash?.nonEmpty
+                ?? matchingChoice?.contentHash?.nonEmpty
+                ?? matchingExternal?.contentHash.nonEmpty,
+                  seenCandidateIds.insert(candidateId).inserted else {
+                continue
+            }
+            results.append(
+                LocalScanAbsorbTarget(
+                    candidateId: candidateId,
+                    expectedContentHash: contentHash,
+                    sourcePath: detected.localPath.nonEmpty,
+                    matchedSourceId: detected.matchedSourceId?.nonEmpty
+                        ?? matchingChoice?.matchedSourceId?.nonEmpty
+                        ?? card.localProvenance?.matchedSourceId?.nonEmpty,
+                    matchKind: detected.matchKind?.nonEmpty
+                        ?? matchingChoice?.matchKind?.nonEmpty
+                        ?? card.localProvenance?.matchKind?.nonEmpty
+                )
+            )
+        }
+
+        if !results.isEmpty {
+            return results
+        }
+
+        if let choice,
+           let candidateId = choice.candidateId?.nonEmpty,
+           let contentHash = choice.contentHash?.nonEmpty {
+            return [
+                LocalScanAbsorbTarget(
+                    candidateId: candidateId,
+                    expectedContentHash: contentHash,
+                    sourcePath: choice.locator.nonEmpty,
+                    matchedSourceId: choice.matchedSourceId?.nonEmpty ?? card.localProvenance?.matchedSourceId?.nonEmpty,
+                    matchKind: choice.matchKind?.nonEmpty ?? card.localProvenance?.matchKind?.nonEmpty
+                )
+            ]
+        }
+
+        for candidate in externalCandidates where seenCandidateIds.insert(candidate.id).inserted {
+            guard !candidate.contentHash.isEmpty else { continue }
+            results.append(
+                LocalScanAbsorbTarget(
+                    candidateId: candidate.id,
+                    expectedContentHash: candidate.contentHash,
+                    sourcePath: candidate.path.nonEmpty,
+                    matchedSourceId: card.localProvenance?.matchedSourceId?.nonEmpty,
+                    matchKind: card.localProvenance?.matchKind?.nonEmpty
+                )
+            )
+        }
+        return results
+    }
+
+    private static func normalizedAbsorbCommitStrategy(
+        raw: String?,
+        matchedSourceId: String?
+    ) -> String? {
+        switch raw {
+        case "attach-existing", "link-to-installed":
+            return matchedSourceId != nil ? "attach-existing" : "single-group"
+        case "single-group", "group-source":
+            return "single-group"
+        case "individual-sources-with-tag":
+            return "individual-sources-with-tag"
+        case nil:
+            return matchedSourceId != nil ? "attach-existing" : nil
+        default:
+            return nil
         }
     }
 
@@ -243,7 +600,12 @@ final class ImportScreenContainer {
             return
         }
 
-        if card.requiresLocalVariantSelection {
+        if card.provider == "local", localScanTakeoverMode(for: card.id) == .observe {
+            await observeLocalScanCard(card)
+            return
+        }
+
+        if card.requiresLocalVariantSelection && selectedLocalChoice(for: card) == nil {
             mainViewModel.showImportLocalVariantRequiredToast()
             return
         }
@@ -253,9 +615,15 @@ final class ImportScreenContainer {
             return
         }
 
-        if card.securityScan?.requiresReview == true {
-            screenState.securityReviewCardId = card.id
-            return
+        if let securityScan = effectiveSecurityScan(for: card) {
+            if securityScan.status == "failed" {
+                mainViewModel.showImportSecurityScanFailedToast()
+                return
+            }
+            if securityScan.requiresReview {
+                screenState.securityReviewCardId = card.id
+                return
+            }
         }
 
         await importGroup(card)
@@ -263,6 +631,9 @@ final class ImportScreenContainer {
 
     var securityReviewCard: ImportViewModel.Card? {
         guard let id = screenState.securityReviewCardId else { return nil }
+        if let folderCard = localFolderPreviewCard(locale: .current), folderCard.id == id {
+            return folderCard
+        }
         return snapshot(locale: .current)?.content.first(where: { $0.id == id })
     }
 
@@ -271,7 +642,8 @@ final class ImportScreenContainer {
     }
 
     func openSecurityReview(for card: ImportViewModel.Card) {
-        guard card.securityScan?.warningCount ?? 0 > 0 else { return }
+        let scan = effectiveSecurityScan(for: card)
+        guard (scan?.warningCount ?? 0) > 0 || scan?.requiresReview == true else { return }
         screenState.securityReviewCardId = card.id
     }
 
@@ -281,6 +653,10 @@ final class ImportScreenContainer {
             return
         }
         screenState.securityReviewCardId = nil
+        if effectiveSecurityScan(for: card)?.status == "failed" {
+            mainViewModel.showImportSecurityScanFailedToast()
+            return
+        }
         await importGroup(card, acknowledgeSecurityWarnings: true)
     }
 
@@ -338,9 +714,13 @@ final class ImportScreenContainer {
     }
 
     func selectedLocalChoice(for card: ImportViewModel.Card) -> LocalImportChoice? {
-        let selectedChoiceId = screenState.localChoiceByItemId[card.id] ?? card.selectedLocalChoiceId
-        return card.localChoices.first { $0.id == selectedChoiceId }
-            ?? card.localChoices.first
+        if let selectedChoiceId = screenState.localChoiceByItemId[card.id] ?? card.selectedLocalChoiceId {
+            return card.localChoices.first { $0.id == selectedChoiceId }
+        }
+        if card.requiresLocalVariantSelection {
+            return nil
+        }
+        return card.localChoices.first
     }
 
     func setLocalChoice(_ choiceId: String, for card: ImportViewModel.Card) {
@@ -446,7 +826,15 @@ final class ImportScreenContainer {
     }
 
     private func refreshedImportCard(for card: ImportViewModel.Card) -> ImportViewModel.Card? {
-        mainViewModel.importDisplayGroups
+        if let item = mainViewModel.localFolderPreviewItem, item.id == card.id {
+            return ImportViewModel.card(
+                from: item,
+                locale: Locale.current,
+                targetVisibility: .settingsVisible(mainViewModel.importPageTargetIds),
+                submittedQuery: ""
+            )
+        }
+        return mainViewModel.importDisplayGroups
             .first { $0.id == card.id }
             .map {
                 ImportViewModel.card(

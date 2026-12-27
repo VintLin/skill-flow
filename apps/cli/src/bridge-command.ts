@@ -5,6 +5,10 @@ import {
   type BridgeRequest,
   type BridgeResponse,
   isJsonObject,
+  parseLocalMode,
+  parseRemoteFiles,
+  parseAbsorbLocalScanSkill,
+  parseSyncConfirmation,
   type JsonObject,
   type JsonValue,
 } from "@skill-flow/shared-types/protocol";
@@ -120,6 +124,37 @@ export function getBridgeCommandHandlerNames(): BridgeCommandName[] {
 }
 
 const bridgeCommandHandlers = {
+  "relocate-local-source": async (app, request) => {
+    const payload = expectObjectPayload(request.payload, request.command);
+    const id = expectString(payload.sourceId, "sourceId", request.command);
+    const newPath = expectString(payload.newPath, "newPath", request.command);
+    return runBridgeMutationWithWorkspace(app, request, () => app.relocateLocalSource(id, newPath));
+  },
+  "absorb-local-scan-skill": async (app, request) => {
+    const input = parseAbsorbLocalScanSkill(request.payload);
+    return runBridgeMutationWithWorkspace(app, request, () => app.absorbLocalScanSkill(input));
+  },
+  "confirm-portable-sync-commit": async (app, request) => {
+    const input = parseSyncConfirmation(request.payload);
+    return runBridgeValue(request, () => app.confirmPortableSyncCommit(input));
+  },
+  "portable-sync-status": (app, request) => runBridgeValue(request, () => app.getPortableSyncStatus()),
+  "set-portable-sync-enabled": async (app, request) => {
+    const payload = expectObjectPayload(request.payload, request.command);
+    const enabled = expectBoolean(payload.enabled, "enabled", request.command);
+    return runBridgeValue(request, () => app.setPortableSyncEnabled(enabled));
+  },
+  "export-portable-sync-bundle": (app, request) => runBridgeValue(request, () => app.exportPortableSyncBundle()),
+  "reconcile-portable-sync-bundle": async (app, request) => {
+    const payload = expectObjectPayload(request.payload, request.command);
+    const remoteFiles = parseRemoteFiles(payload.remoteFiles);
+    const dryRun = expectOptionalBoolean(payload.dryRun, "dryRun", request.command) ?? false;
+    const data = await app.reconcilePortableSyncBundle(remoteFiles, { dryRun });
+    const result = async () => ({ ok: true as const, data, warnings: data.warnings, errors: [] });
+    return data.changed && !dryRun
+      ? runBridgeMutationWithWorkspace(app, request, result)
+      : runBridgeResult(request, result);
+  },
   bootstrap: async (app, request) => {
     const payload = expectOptionalObject(request.payload, "bootstrap");
     const includeExternalCandidates = payload?.includeExternalCandidates === true;
@@ -204,12 +239,15 @@ const bridgeCommandHandlers = {
   "prepare-import-source": async (app, request) => {
     const payload = expectObjectPayload(request.payload, "prepare-import-source");
     const locator = expectString(payload.locator, "locator", "prepare-import-source");
-    return runBridgeResult(request, () => app.prepareImportSource(locator));
+    const localMode = parseLocalMode(payload.localMode);
+    return runBridgeResult(request, () => localMode ? app.prepareImportSource(locator, { localMode }) : app.prepareImportSource(locator));
   },
   "preview-import-source": async (app, request) => {
     const payload = expectObjectPayload(request.payload, "preview-import-source");
     const locator = expectString(payload.locator, "locator", "preview-import-source");
     const includeSecurityScan = expectOptionalBoolean(payload.includeSecurityScan, "includeSecurityScan", "preview-import-source");
+    const localMode = parseLocalMode(payload.localMode);
+    if (localMode) return runBridgeResult(request, () => app.previewImportSource(locator, includeSecurityScan, { localMode }));
     return runBridgeResult(request, () => includeSecurityScan === undefined
       ? app.previewImportSource(locator)
       : app.previewImportSource(locator, includeSecurityScan));
@@ -224,9 +262,10 @@ const bridgeCommandHandlers = {
       "acknowledgeSecurityWarnings",
       "commit-import-source",
     ) ?? false;
-    return runBridgeMutationWithWorkspace(app, request, () => acknowledgeSecurityWarnings === undefined
-      ? app.commitPreparedImportSource(preparationId, draft, scope)
-      : app.commitPreparedImportSource(preparationId, draft, scope, acknowledgeSecurityWarnings));
+    const localMode = parseLocalMode(payload.localMode);
+    return runBridgeMutationWithWorkspace(app, request, () => app.commitPreparedImportSource(
+      preparationId, draft, scope, acknowledgeSecurityWarnings, ...(localMode ? [{ localMode }] : []),
+    ));
   },
   "import-source": async (app, request) => {
     const payload = expectObjectPayload(request.payload, "import-source");
@@ -238,9 +277,10 @@ const bridgeCommandHandlers = {
       "acknowledgeSecurityWarnings",
       "import-source",
     ) ?? false;
-    return runBridgeMutationWithWorkspace(app, request, () => acknowledgeSecurityWarnings === undefined
-      ? app.importSource(locator, draft, scope)
-      : app.importSource(locator, draft, scope, acknowledgeSecurityWarnings));
+    const localMode = parseLocalMode(payload.localMode);
+    return runBridgeMutationWithWorkspace(app, request, () => app.importSource(
+      locator, draft, scope, acknowledgeSecurityWarnings, ...(localMode ? [{ localMode }] : []),
+    ));
   },
   "toggle-pin": async (app, request) => {
     const payload = expectObjectPayload(request.payload, "toggle-pin");
@@ -288,9 +328,10 @@ const bridgeCommandHandlers = {
       "collectionId",
       "restore-collection-sources",
     );
-    return runBridgeResult(request, () => (
-      app as SkillFlowApp & CollectionBridgeApp
-    ).restoreCollectionSources(collectionId));
+    const force = expectOptionalBoolean(payload.force, "force", request.command);
+    return runBridgeResult(request, () => force === undefined
+      ? app.restoreCollectionSources(collectionId)
+      : app.restoreCollectionSources(collectionId, { force }));
   },
   doctor: (app, request) => {
     const payload = request.payload === undefined ? {} : expectObjectPayload(request.payload, "doctor");

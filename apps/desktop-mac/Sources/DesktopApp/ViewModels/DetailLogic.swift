@@ -249,7 +249,10 @@ final class DetailLogic {
             fileTree: fileTree,
             groupDocuments: groupDocumentDescriptors,
             targets: targets,
-            skills: skills
+            skills: skills,
+            localMode: summary.localMode,
+            availability: summary.availability,
+            duplicateLeafs: summary.duplicateLeafs ?? []
         )
 
         return DetailViewData(
@@ -283,7 +286,10 @@ final class DetailLogic {
             fileTree: fileTree,
             groupDocuments: groupDocumentDescriptors.map(\.placeholderTab),
             targets: targets,
-            skills: skills
+            skills: skills,
+            localMode: summary.localMode,
+            availability: summary.availability,
+            duplicateLeafs: summary.duplicateLeafs ?? []
         )
     }
 
@@ -481,6 +487,9 @@ final class DetailLogic {
             },
             editableSkillDocuments: input.summary.sourceKind.lowercased() == "local"
                 && input.summary.ownership.lowercased() == "managed"
+                && input.summary.localMode?.lowercased() != "live",
+            isLiveLocalSource: input.summary.localMode?.lowercased() == "live",
+            prefersNormalizedSkillName: input.summary.sourceKind.lowercased() == "local"
         )
         let catalogSnapshot = DetailContentCatalog().snapshot(for: catalogContext)
         var skillsByLeafId: [String: PreparedDetailSkillContent] = [:]
@@ -641,7 +650,7 @@ final class DetailLogic {
             ?? fallbackLinkName
     }
 
-    nonisolated private static func sanitizedDetailTitle(_ value: String?) -> String? {
+    nonisolated static func sanitizedDetailTitle(_ value: String?) -> String? {
         guard let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty else {
             return nil
         }

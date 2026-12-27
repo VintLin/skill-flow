@@ -87,8 +87,15 @@ struct ImportViewModel: Equatable {
         let localValidationStatus: String?
         let selectedLocalChoiceId: String?
         let localChoices: [LocalImportChoice]
+        let localDetectedSkills: [LocalImportDetectedSkill]
         let requiresLocalVariantSelection: Bool
         let needsSkillDetails: Bool
+        let localMode: String?
+        let availability: String?
+        let duplicateLeafs: [DuplicateLeafPayload]
+        let localProvenance: LocalScanProvenancePayload?
+        let localCommitStrategy: String?
+        let localAutoTag: String?
 
         init(
             id: String,
@@ -114,8 +121,15 @@ struct ImportViewModel: Equatable {
             localValidationStatus: String? = nil,
             selectedLocalChoiceId: String? = nil,
             localChoices: [LocalImportChoice] = [],
+            localDetectedSkills: [LocalImportDetectedSkill] = [],
             requiresLocalVariantSelection: Bool = false,
-            needsSkillDetails: Bool = false
+            needsSkillDetails: Bool = false,
+            localMode: String? = nil,
+            availability: String? = nil,
+            duplicateLeafs: [DuplicateLeafPayload] = [],
+            localProvenance: LocalScanProvenancePayload? = nil,
+            localCommitStrategy: String? = nil,
+            localAutoTag: String? = nil
         ) {
             self.id = id
             self.title = title
@@ -140,8 +154,15 @@ struct ImportViewModel: Equatable {
             self.localValidationStatus = localValidationStatus
             self.selectedLocalChoiceId = selectedLocalChoiceId
             self.localChoices = localChoices
+            self.localDetectedSkills = localDetectedSkills
             self.requiresLocalVariantSelection = requiresLocalVariantSelection
             self.needsSkillDetails = needsSkillDetails
+            self.localMode = localMode
+            self.availability = availability
+            self.duplicateLeafs = duplicateLeafs
+            self.localProvenance = localProvenance
+            self.localCommitStrategy = localCommitStrategy
+            self.localAutoTag = localAutoTag
         }
     }
 
@@ -202,8 +223,15 @@ struct ImportViewModel: Equatable {
             localValidationStatus: item.localImport?.validationStatus,
             selectedLocalChoiceId: item.localImport?.selectedChoiceId,
             localChoices: item.localImport?.choices ?? [],
+            localDetectedSkills: item.localImport?.detectedSkills ?? [],
             requiresLocalVariantSelection: item.localImport?.validationStatus == "version-conflict",
-            needsSkillDetails: needsSkillDetails(for: item)
+            needsSkillDetails: needsSkillDetails(for: item),
+            localMode: item.localMode,
+            availability: item.availability,
+            duplicateLeafs: item.duplicateLeafs ?? [],
+            localProvenance: item.localImport?.provenance,
+            localCommitStrategy: item.localImport?.commitStrategy,
+            localAutoTag: item.localImport?.autoTag
         )
     }
 
@@ -262,8 +290,15 @@ struct ImportViewModel: Equatable {
             localValidationStatus: baseCard.localValidationStatus,
             selectedLocalChoiceId: baseCard.selectedLocalChoiceId,
             localChoices: baseCard.localChoices,
+            localDetectedSkills: baseCard.localDetectedSkills,
             requiresLocalVariantSelection: baseCard.requiresLocalVariantSelection,
-            needsSkillDetails: baseCard.needsSkillDetails
+            needsSkillDetails: baseCard.needsSkillDetails,
+            localMode: baseCard.localMode,
+            availability: baseCard.availability,
+            duplicateLeafs: baseCard.duplicateLeafs,
+            localProvenance: baseCard.localProvenance,
+            localCommitStrategy: baseCard.localCommitStrategy,
+            localAutoTag: baseCard.localAutoTag
         )
     }
 
@@ -492,6 +527,9 @@ struct ImportViewModel: Equatable {
     }
 
     private static func subtitle(for item: ImportGroupItem, locale: Locale) -> String {
+        if item.provider == "local-folder" {
+            return localized("source.author.local", locale: locale)
+        }
         if item.provider == "local" || item.localImport != nil {
             return localized("import.card.subtitle.local_scan", locale: locale)
         }
@@ -521,6 +559,9 @@ struct ImportViewModel: Equatable {
     }
 
     private static func headerMetaLine(for item: ImportGroupItem, locale: Locale) -> String? {
+        if item.provider == "local-folder" {
+            return item.locator
+        }
         guard item.provider == "local" || item.localImport != nil else {
             return nil
         }

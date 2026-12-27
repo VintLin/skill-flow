@@ -24,6 +24,7 @@ enum BridgeCommand: String, Codable, Sendable, CaseIterable {
     case doctor
     case adoptExternalSource = "adopt-external-source"
     case migrateExternalSkill = "migrate-external-skill"
+    case absorbLocalScanSkill = "absorb-local-scan-skill"
     case configureExternalSource = "configure-external-source"
     case externalStatus = "external-status"
     case externalUpdate = "external-update"
@@ -45,6 +46,12 @@ enum BridgeCommand: String, Codable, Sendable, CaseIterable {
     case agentEffectiveView = "agent-effective-view"
     case copyAgentConfiguration = "copy-agent-configuration"
     case bulkSourceOperation = "bulk-source-operation"
+    case relocateLocalSource = "relocate-local-source"
+    case portableSyncStatus = "portable-sync-status"
+    case setPortableSyncEnabled = "set-portable-sync-enabled"
+    case exportPortableSyncBundle = "export-portable-sync-bundle"
+    case reconcilePortableSyncBundle = "reconcile-portable-sync-bundle"
+    case confirmPortableSyncCommit = "confirm-portable-sync-commit"
 }
 
 enum BridgeHelperTerminationRole: Sendable, Equatable {
@@ -68,10 +75,15 @@ extension BridgeCommand {
         case .commitImportSource,
              .importSource,
              .migrateExternalSkill,
+             .absorbLocalScanSkill,
+             .confirmPortableSyncCommit,
              .update,
              .syncProjectScope,
              .setProjectSkillOverride,
              .copyAgentConfiguration,
+             .relocateLocalSource,
+             .reconcilePortableSyncBundle,
+             .setPortableSyncEnabled,
              .bulkSourceOperation:
             return .durableMutation
         case .saveSkillDocument:
@@ -103,12 +115,19 @@ extension BridgeCommand {
              .previewImportSource,
              .commitImportSource,
              .importSource,
+             .absorbLocalScanSkill,
              .externalUpdate,
              .add,
              .checkUpdates,
-             .update:
+             .update,
+             .relocateLocalSource,
+             .reconcilePortableSyncBundle:
             return true
-        case .bootstrap,
+        case .portableSyncStatus,
+             .confirmPortableSyncCommit,
+             .setPortableSyncEnabled,
+             .exportPortableSyncBundle,
+             .bootstrap,
              .scanExternalCandidates,
              .list,
              .inspectStateMigration,
@@ -374,4 +393,63 @@ struct AnyCodable: Codable, @unchecked Sendable {
             try container.encodeNil()
         }
     }
+}
+
+struct DuplicateLeafPayload: Decodable, Equatable, Sendable {
+    let path: String
+    let keptPath: String
+}
+
+struct SourceSummaryPayload: Decodable, Equatable, Sendable {
+    let localMode: String?
+    let availability: String?
+    let duplicateLeafs: [DuplicateLeafPayload]?
+}
+
+struct LocalScanProvenancePayload: Decodable, Equatable, Sendable {
+    let tier: String
+    let matchedSourceId: String?
+    let matchKind: String?
+    let label: String?
+    let upstreamLocator: String?
+    let installerKind: String?
+    let staleMetadata: Bool?
+    let repoRoot: String?
+    let remoteUrl: String?
+}
+
+struct RelocateLocalSourcePayload: Decodable, Sendable {
+    let sourceId: String
+    let locator: String
+    let localPath: String
+    let availability: String
+    let leafIds: [String]
+    let preservedSelectedLeafIds: [String]
+    let droppedSelectedLeafIds: [String]
+    let workspace: AnyCodable?
+}
+
+struct PortableSyncStatusPayload: Decodable, Sendable {
+    let enabled: Bool
+    let deviceId: String
+    let lastSyncedRevision: Int
+    let lastSyncedAt: String?
+    let lastSyncedContentDigest: String?
+}
+
+struct PortableSyncExportPayload: Decodable, Sendable {
+    let contentDigest: String
+    let revision: Int
+    let files: [String: String]
+}
+
+struct PortableSyncReconcilePayload: Decodable, Sendable {
+    let changed: Bool
+    let mergedContentDigest: String
+    let revision: Int
+    let mergedFiles: [String: String]
+    let deletedRelativePaths: [String]
+    let summary: String
+    let warnings: [BridgeIssue]?
+    let workspace: AnyCodable?
 }

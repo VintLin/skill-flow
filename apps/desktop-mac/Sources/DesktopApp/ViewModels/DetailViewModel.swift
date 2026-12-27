@@ -41,6 +41,9 @@ final class DetailViewModel {
         let groupDocuments: [DocumentDescriptor]
         let targets: [DetailTarget]
         let skills: [DetailSkill]
+        let localMode: String?
+        let availability: String?
+        let duplicateLeafs: [DuplicateLeafPayload]
 
         init(
             sourceId: String,
@@ -73,7 +76,10 @@ final class DetailViewModel {
             fileTree: [FileTreeItem],
             groupDocuments: [DocumentDescriptor],
             targets: [DetailTarget],
-            skills: [DetailSkill]
+            skills: [DetailSkill],
+            localMode: String? = nil,
+            availability: String? = nil,
+            duplicateLeafs: [DuplicateLeafPayload] = []
         ) {
             self.sourceId = sourceId
             self.revision = revision
@@ -106,6 +112,9 @@ final class DetailViewModel {
             self.groupDocuments = groupDocuments
             self.targets = targets
             self.skills = skills
+            self.localMode = localMode
+            self.availability = availability
+            self.duplicateLeafs = duplicateLeafs
         }
 
         var hasCustomDisplayName: Bool {
@@ -144,6 +153,17 @@ final class DetailViewModel {
     let groupDocuments: [DocumentDescriptor]
     let targets: [DetailTarget]
     let skills: [DetailSkill]
+    let localMode: String?
+    let availability: String?
+    let duplicateLeafs: [DuplicateLeafPayload]
+
+    var isLiveLocalSource: Bool {
+        localMode?.lowercased() == "live"
+    }
+
+    var isMissingAvailability: Bool {
+        availability?.lowercased() == "missing"
+    }
 
     var hasCustomDisplayName: Bool {
         title.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -181,6 +201,9 @@ final class DetailViewModel {
         groupDocuments = snapshot.groupDocuments
         targets = snapshot.targets
         skills = snapshot.skills
+        localMode = snapshot.localMode
+        availability = snapshot.availability
+        duplicateLeafs = snapshot.duplicateLeafs
     }
 }
 
@@ -215,7 +238,10 @@ extension DetailViewModel.Snapshot {
         fileTree: [FileTreeItem],
         groupDocuments: [DocumentDescriptor],
         targets: [DetailTarget],
-        skills: [DetailSkill]
+        skills: [DetailSkill],
+        localMode: String? = nil,
+        availability: String? = nil,
+        duplicateLeafs: [DuplicateLeafPayload] = []
     ) {
         let resolvedOriginalDisplayName = originalDisplayName ?? title
         self.init(
@@ -250,7 +276,10 @@ extension DetailViewModel.Snapshot {
                 fileTree: fileTree,
                 groupDocuments: groupDocuments,
                 targets: targets,
-                skills: skills
+                skills: skills,
+                localMode: localMode,
+                availability: availability,
+                duplicateLeafs: duplicateLeafs
             ),
             title: title,
             originalDisplayName: resolvedOriginalDisplayName,
@@ -280,7 +309,10 @@ extension DetailViewModel.Snapshot {
             fileTree: fileTree,
             groupDocuments: groupDocuments,
             targets: targets,
-            skills: skills
+            skills: skills,
+            localMode: localMode,
+            availability: availability,
+            duplicateLeafs: duplicateLeafs
         )
     }
 
@@ -316,7 +348,10 @@ extension DetailViewModel.Snapshot {
             fileTree: detail.fileTree,
             groupDocuments: detail.groupDocuments.map(\.descriptor),
             targets: detail.targets,
-            skills: detail.skills
+            skills: detail.skills,
+            localMode: detail.localMode,
+            availability: detail.availability,
+            duplicateLeafs: detail.duplicateLeafs
         )
     }
 

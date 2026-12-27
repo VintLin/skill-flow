@@ -548,6 +548,7 @@ async function prepareAddSession(
   | { ok: false; message: string; warnings?: string[] }
 > {
   const added = await app.prepareAddSource(request.locator, {
+    ...(request.localMode ? { localMode: request.localMode } : {}),
     ...(request.path ? { path: request.path } : {}),
     ...(!request.yes && !request.all && !request.requestedAgents?.length
       ? { skipTargetDetection: true }

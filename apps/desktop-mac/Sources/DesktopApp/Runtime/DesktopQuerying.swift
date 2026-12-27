@@ -11,8 +11,10 @@ protocol DesktopImportQuerying: Sendable {
     func scanLocalImportGroups(path: String?) async throws -> BridgeResponse
     func scanLocalImportGroups(path: String?, includeSecurityScan: Bool) async throws -> BridgeResponse
     func prepareImportSource(locator: String) async throws -> BridgeResponse
+    func prepareImportSource(locator: String, localMode: String?) async throws -> BridgeResponse
     func previewImportSource(locator: String) async throws -> BridgeResponse
     func previewImportSource(locator: String, includeSecurityScan: Bool) async throws -> BridgeResponse
+    func previewImportSource(locator: String, includeSecurityScan: Bool, localMode: String?) async throws -> BridgeResponse
 }
 
 protocol DesktopDetailEnrichmentQuerying: Sendable {
@@ -44,9 +46,15 @@ extension DesktopImportQuerying {
         try await scanLocalImportGroups(path: path)
     }
     func prepareImportSource(locator: String) async throws -> BridgeResponse { throw BridgeClientError.invalidResponse }
+    func prepareImportSource(locator: String, localMode: String?) async throws -> BridgeResponse {
+        try await prepareImportSource(locator: locator)
+    }
     func previewImportSource(locator: String) async throws -> BridgeResponse { throw BridgeClientError.invalidResponse }
     func previewImportSource(locator: String, includeSecurityScan: Bool) async throws -> BridgeResponse {
         try await previewImportSource(locator: locator)
+    }
+    func previewImportSource(locator: String, includeSecurityScan: Bool, localMode: String?) async throws -> BridgeResponse {
+        try await previewImportSource(locator: locator, includeSecurityScan: includeSecurityScan)
     }
 }
 

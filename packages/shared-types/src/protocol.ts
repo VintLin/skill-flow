@@ -24,6 +24,7 @@ export const BRIDGE_COMMAND_NAMES = [
   "doctor",
   "adopt-external-source",
   "migrate-external-skill",
+  "absorb-local-scan-skill",
   "configure-external-source",
   "external-status",
   "external-update",
@@ -45,6 +46,12 @@ export const BRIDGE_COMMAND_NAMES = [
   "agent-effective-view",
   "copy-agent-configuration",
   "bulk-source-operation",
+  "relocate-local-source",
+  "portable-sync-status",
+  "set-portable-sync-enabled",
+  "export-portable-sync-bundle",
+  "reconcile-portable-sync-bundle",
+  "confirm-portable-sync-commit",
 ] as const;
 
 const BRIDGE_COMMAND_NAME_SET = new Set<string>(BRIDGE_COMMAND_NAMES);
@@ -95,6 +102,53 @@ export type BridgeUpdateCheckProgress = {
   phase: "checking" | "preparing" | "completed" | "unchanged" | "failed";
 };
 
+export function parseLocalMode(value: unknown): "live" | "copy" | undefined {
+  if (value === undefined || value === "live" || value === "copy") return value;
+  throw new Error("localMode must be 'live' or 'copy'.");
+}
+
+export function parseRemoteFiles(value: unknown): Record<string, string> {
+  if (!isJsonObject(value) || Object.values(value).some(file => typeof file !== "string")) {
+    throw new Error("remoteFiles must be an object of UTF-8 JSON strings.");
+  }
+  return value as Record<string, string>;
+}
+
+export function parseAbsorbLocalScanSkill(payload: unknown) {
+  if (!isJsonObject(payload)) throw new Error("Expected an absorb payload.");
+  const { candidateId, expectedContentHash, targetIds, commitStrategy, matchKind, matchedSourceId, autoTag, sourcePath } = payload;
+  if (typeof candidateId !== "string" || !candidateId.trim()) throw new Error("candidateId is required.");
+  if (typeof expectedContentHash !== "string" || !expectedContentHash.trim()) throw new Error("expectedContentHash is required.");
+  if (!Array.isArray(targetIds) || targetIds.some(id => typeof id !== "string" || !id.trim())) {
+    throw new Error("targetIds must be an array of non-empty strings.");
+  }
+  if (commitStrategy !== undefined && commitStrategy !== "single-group" && commitStrategy !== "individual-sources-with-tag"
+    && commitStrategy !== "attach-existing") throw new Error("Invalid commitStrategy.");
+  if (matchKind !== undefined && matchKind !== "exact" && matchKind !== "name-drift") throw new Error("Invalid matchKind.");
+  for (const [field, value] of Object.entries({ matchedSourceId, autoTag, sourcePath })) {
+    if (value !== undefined && (typeof value !== "string" || !value.trim())) throw new Error(field + " must be a non-empty string.");
+  }
+  if (commitStrategy === "attach-existing" && !matchedSourceId) throw new Error("attach-existing requires matchedSourceId.");
+  return {
+    candidateId, expectedContentHash, targetIds: targetIds as string[],
+    ...(commitStrategy ? { commitStrategy } as const : {}),
+    ...(matchKind ? { matchKind } as const : {}),
+    ...(typeof matchedSourceId === "string" ? { matchedSourceId } : {}),
+    ...(typeof autoTag === "string" ? { autoTag } : {}),
+    ...(typeof sourcePath === "string" ? { sourcePath } : {}),
+  } as const;
+}
+
+export function parseSyncConfirmation(payload: unknown) {
+  if (!isJsonObject(payload) || typeof payload.expectedDigest !== "string" || !payload.expectedDigest.trim()) {
+    throw new Error("expectedDigest is required.");
+  }
+  if (typeof payload.revision !== "number" || !Number.isSafeInteger(payload.revision) || payload.revision < 0) {
+    throw new Error("revision must be a non-negative integer.");
+  }
+  return { expectedDigest: payload.expectedDigest, revision: payload.revision };
+}
+
 export function parseBridgeRequest(input: unknown): BridgeRequest {
   if (!isJsonObject(input)) {
     throw new Error("Bridge request must be a JSON object.");
@@ -124,6 +178,42 @@ export function parseBridgeRequest(input: unknown): BridgeRequest {
 
   if ("payload" in input && !isJsonValue(input.payload)) {
     throw new Error("Bridge request 'payload' must be valid JSON.");
+  }
+
+  const payload = isJsonObject(input.payload) ? input.payload : undefined;
+  switch (command) {
+    case "prepare-import-source":
+    case "preview-import-source":
+    case "commit-import-source":
+    case "import-source":
+      parseLocalMode(payload?.localMode);
+      break;
+    case "restore-collection-sources":
+      if (payload?.force !== undefined && typeof payload.force !== "boolean") throw new Error("force must be boolean.");
+      break;
+    case "relocate-local-source":
+      for (const field of ["sourceId", "newPath"]) {
+        const value = payload?.[field];
+        if (typeof value !== "string" || !value.trim()) throw new Error(field + " must be a non-empty string.");
+      }
+      break;
+    case "absorb-local-scan-skill":
+      parseAbsorbLocalScanSkill(payload);
+      break;
+    case "confirm-portable-sync-commit":
+      parseSyncConfirmation(payload);
+      break;
+    case "set-portable-sync-enabled":
+      if (typeof payload?.enabled !== "boolean") throw new Error("enabled must be boolean.");
+      break;
+    case "reconcile-portable-sync-bundle":
+      parseRemoteFiles(payload?.remoteFiles);
+      if (payload?.dryRun !== undefined && typeof payload.dryRun !== "boolean") throw new Error("dryRun must be boolean.");
+      break;
+    case "portable-sync-status":
+    case "export-portable-sync-bundle":
+      if (input.payload !== undefined && !payload) throw new Error("Expected a JSON object.");
+      break;
   }
 
   return {

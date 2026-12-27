@@ -136,8 +136,116 @@ final class DesktopUpdateAdapterTests: XCTestCase {
         XCTAssertEqual(syntaxCheck.terminationStatus, 0)
     }
 
+    func testUniversalInstallationOnAppleSiliconSelectsOnlyUniversalAssets() {
+        let assets = ["arm64", "universal"].flatMap { arch in
+            ["zip", "dmg"].map { suffix in
+                let name = "Skill-Flow-\(arch).\(suffix)"
+                return GitHubReleaseAsset(
+                    name: name,
+                    browserDownloadURL: "https://github.com/VintLin/skill-flow/releases/download/v2.0.0/\(name)"
+                )
+            }
+        }
+        for translated in [false, true] {
+            let token = GitHubReleaseFeedAdapter.currentArchitectureAssetToken(
+                bundleIdentifier: "com.skillflow.desktop.universal", isRosettaTranslated: translated
+            )
+            XCTAssertEqual(token, "universal")
+            let archive = GitHubReleaseFeedAdapter.preferredArchiveURL(from: assets, preferredArch: token)
+            let installer = GitHubReleaseFeedAdapter.preferredInstallerURL(from: assets, preferredArch: token)
+            XCTAssertEqual(archive?.lastPathComponent, "Skill-Flow-universal.zip")
+            XCTAssertEqual(installer?.lastPathComponent, "Skill-Flow-universal.dmg")
+            XCTAssertNil(GitHubReleaseFeedAdapter.preferredArchiveURL(from: [assets[0]], preferredArch: token))
+        }
+    }
+
+    func testInstalledProductionAndDevBundleIdentifiersOverrideRosetta() {
+        for prefix in ["com.skillflow.desktop", "com.skillflow.desktop.dev"] {
+            for arch in ["arm64", "x86_64", "universal"] {
+                let preference = GitHubReleaseFeedAdapter.currentArchitecturePreference(
+                    bundleIdentifier: "\(prefix).\(arch)", isRosettaTranslated: true
+                )
+                XCTAssertEqual(preference.token, arch)
+                XCTAssertTrue(preference.strictMatch)
+                XCTAssertEqual(GitHubReleaseFeedAdapter.currentArchitectureAssetToken(
+                    bundleIdentifier: "\(prefix).\(arch)", isRosettaTranslated: true
+                ), arch)
+            }
+        }
+    }
+
+    func testRecognizedBundleIdentifiersRequireExactArchAssetWithoutUniversalFallback() async throws {
+        let allAssets = ["arm64", "x86_64", "universal"].flatMap { arch in
+            ["zip", "dmg"].map { suffix in
+                let name = "Skill-Flow-\(arch).\(suffix)"
+                return GitHubReleaseAsset(
+                    name: name,
+                    browserDownloadURL: "https://github.com/VintLin/skill-flow/releases/download/v2.0.0/\(name)"
+                )
+            }
+        }
+
+        for prefix in ["com.skillflow.desktop", "com.skillflow.desktop.dev"] {
+            for arch in ["arm64", "x86_64", "universal"] {
+                let bundleId = "\(prefix).\(arch)"
+                let missingTargetAssets = allAssets.filter { !$0.name.contains("-\(arch).") }
+
+                // Strict bundle ID must return nil instead of falling back to universal or another arch.
+                XCTAssertNil(
+                    GitHubReleaseFeedAdapter.preferredArchiveURL(from: missingTargetAssets, bundleIdentifier: bundleId),
+                    "Bundle \(bundleId) must not fall back when \(arch) archive is missing"
+                )
+                XCTAssertNil(
+                    GitHubReleaseFeedAdapter.preferredInstallerURL(from: missingTargetAssets, bundleIdentifier: bundleId),
+                    "Bundle \(bundleId) must not fall back when \(arch) installer is missing"
+                )
+
+                // Exact match succeeds when present.
+                XCTAssertEqual(
+                    GitHubReleaseFeedAdapter.preferredArchiveURL(from: allAssets, bundleIdentifier: bundleId)?.lastPathComponent,
+                    "Skill-Flow-\(arch).zip"
+                )
+                XCTAssertEqual(
+                    GitHubReleaseFeedAdapter.preferredInstallerURL(from: allAssets, bundleIdentifier: bundleId)?.lastPathComponent,
+                    "Skill-Flow-\(arch).dmg"
+                )
+            }
+        }
+
+        // End-to-end feed adapter with recognized arm64 bundle ID receiving only universal + x86_64 assets.
+        let payload = """
+        {
+          "tag_name": "v2.1.0",
+          "html_url": "https://github.com/VintLin/skill-flow/releases/tag/v2.1.0",
+          "assets": [
+            {"name":"Skill-Flow-universal.zip","browser_download_url":"https://github.com/VintLin/skill-flow/releases/download/v2.1.0/Skill-Flow-universal.zip","size":100},
+            {"name":"Skill-Flow-x86_64.zip","browser_download_url":"https://github.com/VintLin/skill-flow/releases/download/v2.1.0/Skill-Flow-x86_64.zip","size":90},
+            {"name":"Skill-Flow-universal.dmg","browser_download_url":"https://github.com/VintLin/skill-flow/releases/download/v2.1.0/Skill-Flow-universal.dmg","size":120}
+          ]
+        }
+        """
+        let strictAdapter = GitHubReleaseFeedAdapter(
+            gitHubCLIAPIFetcher: { _ in Data(payload.utf8) },
+            bundleIdentifier: "com.skillflow.desktop.arm64"
+        )
+        let strictRelease = try await strictAdapter.fetchLatestRelease()
+        XCTAssertNil(strictRelease.archiveURL)
+        XCTAssertNil(strictRelease.installerURL)
+
+        // Unrecognized bundle ID preserves fallback to universal.
+        let fallbackAdapter = GitHubReleaseFeedAdapter(
+            gitHubCLIAPIFetcher: { _ in Data(payload.utf8) },
+            bundleIdentifier: "com.example.unrecognized"
+        )
+        let fallbackRelease = try await fallbackAdapter.fetchLatestRelease()
+        XCTAssertEqual(fallbackRelease.archiveURL?.lastPathComponent, "Skill-Flow-universal.zip")
+        XCTAssertEqual(fallbackRelease.installerURL?.lastPathComponent, "Skill-Flow-universal.dmg")
+    }
+
     func testGitHubReleaseFeedPrefersArm64UnderRosetta() {
-        let token = GitHubReleaseFeedAdapter.currentArchitectureAssetToken(isRosettaTranslated: true)
+        let token = GitHubReleaseFeedAdapter.currentArchitectureAssetToken(
+            bundleIdentifier: "other.app.universal", isRosettaTranslated: true
+        )
         XCTAssertEqual(token, "arm64")
 
         let archiveURL = GitHubReleaseFeedAdapter.preferredArchiveURL(

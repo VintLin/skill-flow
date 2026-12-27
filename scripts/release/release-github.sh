@@ -2,20 +2,37 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-ARCH="${1:-all}"
-OUTPUT_DIR="${2:-$ROOT_DIR/dist/desktop-mac}"
+ARCH=all
+OUTPUT_DIR="$ROOT_DIR/dist/desktop-mac"
+if [[ $# -gt 0 && "$1" != -* ]]; then ARCH="$1"; shift; fi
+if [[ $# -gt 0 && "$1" != -* ]]; then OUTPUT_DIR="$1"; shift; fi
+
+# Keep release validation in sync with the requested build. Publishing separately
+# enforces notarization even when these local build options were used.
+HAS_PROFILE="${SKILLFLOW_NOTARY_PROFILE:-}"
+SKIP_NOTARIZE=0
+for option in "$@"; do
+  case "$option" in
+    --notary-profile) HAS_PROFILE=1 ;;
+    --skip-notarize|--adhoc) SKIP_NOTARIZE=1 ;;
+  esac
+done
+VALIDATION_ARGS=(--mode auto)
+if [[ -z "$HAS_PROFILE" || "$SKIP_NOTARIZE" == 1 ]]; then
+  VALIDATION_ARGS+=(--skip-notary-check)
+fi
 
 validate_arch() {
   local target_arch="$1"
   local expected_archs="$2"
+  local prefix="$OUTPUT_DIR/$target_arch/Skill-Flow-$target_arch"
   "$ROOT_DIR/scripts/release/validate-mac-artifacts.sh" \
-    "$OUTPUT_DIR/$target_arch/Skill Flow.app" \
-    "$expected_archs"
+    "$OUTPUT_DIR/$target_arch/Skill Flow.app" "$expected_archs" \
+    "${VALIDATION_ARGS[@]}" --zip "$prefix.zip" --dmg "$prefix.dmg"
 }
 
-"$ROOT_DIR/scripts/release/build-desktop-mac.sh" "$ARCH" "$OUTPUT_DIR"
+"$ROOT_DIR/scripts/release/build-desktop-mac.sh" "$ARCH" "$OUTPUT_DIR" "$@"
 "$ROOT_DIR/scripts/release/package-desktop-mac-zip.sh" "$ARCH" "$OUTPUT_DIR"
-"$ROOT_DIR/scripts/release/generate-sha256.sh" "$ARCH" "$OUTPUT_DIR"
 
 case "$ARCH" in
   arm64)
@@ -39,6 +56,7 @@ case "$ARCH" in
     ;;
 esac
 
+"$ROOT_DIR/scripts/release/generate-sha256.sh" "$ARCH" "$OUTPUT_DIR"
 if [[ "$ARCH" == "all" ]]; then
   echo "GitHub release artifacts ready in: $OUTPUT_DIR"
   echo "Upload:"

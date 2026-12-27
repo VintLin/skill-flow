@@ -364,6 +364,45 @@ struct SharedGroupCard: View {
         case localFile
     }
 
+    struct EmbeddedSegmentFooterConfig: Equatable {
+        struct SegmentOption: Equatable, Identifiable {
+            let id: String
+            let title: String
+        }
+
+        let selectedOptionId: String
+        let options: [SegmentOption]
+        let noticeText: String?
+        let noticeHelpText: String?
+        let noticeIsWarning: Bool
+        let versionChoices: [LocalDiscoveryFooterConfig.VersionChoice]
+        let selectedChoiceId: String?
+        let statusText: String?
+        let isConflict: Bool
+
+        init(
+            selectedOptionId: String,
+            options: [SegmentOption],
+            noticeText: String? = nil,
+            noticeHelpText: String? = nil,
+            noticeIsWarning: Bool = false,
+            versionChoices: [LocalDiscoveryFooterConfig.VersionChoice] = [],
+            selectedChoiceId: String? = nil,
+            statusText: String? = nil,
+            isConflict: Bool = false
+        ) {
+            self.selectedOptionId = selectedOptionId
+            self.options = options
+            self.noticeText = noticeText
+            self.noticeHelpText = noticeHelpText
+            self.noticeIsWarning = noticeIsWarning
+            self.versionChoices = versionChoices
+            self.selectedChoiceId = selectedChoiceId
+            self.statusText = statusText
+            self.isConflict = isConflict
+        }
+    }
+
     struct LocalDiscoveryFooterConfig: Equatable {
         struct VersionChoice: Equatable, Identifiable {
             let id: String
@@ -433,6 +472,13 @@ struct SharedGroupCard: View {
     let actionButtonIcon: ActionIcon
     let isActionButtonDisabled: Bool
     let onActionButton: (() -> Void)?
+    let secondaryHeaderActionTitle: String?
+    let onSecondaryHeaderAction: (() -> Void)?
+    let onRelocateLocalFolder: (() -> Void)?
+    let onUnpackCollection: (() -> Void)?
+    let isAgentsRowDisabled: Bool
+    let embeddedSegmentFooter: EmbeddedSegmentFooterConfig?
+    let onSelectEmbeddedSegment: ((String) -> Void)?
     let onRetryConfiguration: (() -> Void)?
     let groupTagItems: [GroupTagDisplayItem]
     let groupTagSuggestions: [GroupTagDisplayItem]
@@ -450,7 +496,7 @@ struct SharedGroupCard: View {
     let onLocalLinkAction: (() -> Void)?
     let onLocalIgnoreAction: (() -> Void)?
     let onInspectStatusBadge: (() -> Void)?
-    private let handlerPresenceMask: UInt8
+    private let handlerPresenceMask: UInt16
 
     @State private var isActionMenuOpen = false
     @State private var isActionButtonHovered = false
@@ -494,6 +540,13 @@ struct SharedGroupCard: View {
         actionButtonIcon: ActionIcon = .import,
         isActionButtonDisabled: Bool = false,
         onActionButton: (() -> Void)? = nil,
+        secondaryHeaderActionTitle: String? = nil,
+        onSecondaryHeaderAction: (() -> Void)? = nil,
+        onRelocateLocalFolder: (() -> Void)? = nil,
+        onUnpackCollection: (() -> Void)? = nil,
+        isAgentsRowDisabled: Bool = false,
+        embeddedSegmentFooter: EmbeddedSegmentFooterConfig? = nil,
+        onSelectEmbeddedSegment: ((String) -> Void)? = nil,
         onRetryConfiguration: (() -> Void)? = nil,
         groupTagItems: [GroupTagDisplayItem] = [],
         groupTagSuggestions: [GroupTagDisplayItem] = [],
@@ -535,6 +588,13 @@ struct SharedGroupCard: View {
         self.actionButtonIcon = actionButtonIcon
         self.isActionButtonDisabled = isActionButtonDisabled
         self.onActionButton = onActionButton
+        self.secondaryHeaderActionTitle = secondaryHeaderActionTitle
+        self.onSecondaryHeaderAction = onSecondaryHeaderAction
+        self.onRelocateLocalFolder = onRelocateLocalFolder
+        self.onUnpackCollection = onUnpackCollection
+        self.isAgentsRowDisabled = isAgentsRowDisabled
+        self.embeddedSegmentFooter = embeddedSegmentFooter
+        self.onSelectEmbeddedSegment = onSelectEmbeddedSegment
         self.onRetryConfiguration = onRetryConfiguration
         self.groupTagItems = groupTagItems
         self.groupTagSuggestions = groupTagSuggestions
@@ -552,7 +612,7 @@ struct SharedGroupCard: View {
         self.onLocalLinkAction = onLocalLinkAction
         self.onLocalIgnoreAction = onLocalIgnoreAction
         self.onInspectStatusBadge = onInspectStatusBadge
-        var mask: UInt8 = 0
+        var mask: UInt16 = 0
         if onOpen != nil { mask |= 1 << 0 }
         if onRename != nil { mask |= 1 << 1 }
         if onActionButton != nil { mask |= 1 << 2 }
@@ -561,6 +621,10 @@ struct SharedGroupCard: View {
         if onDeleteGroupTag != nil { mask |= 1 << 5 }
         if onSelectGroupTag != nil { mask |= 1 << 6 }
         if onInspectStatusBadge != nil { mask |= 1 << 7 }
+        if onSecondaryHeaderAction != nil { mask |= 1 << 8 }
+        if onRelocateLocalFolder != nil { mask |= 1 << 9 }
+        if onUnpackCollection != nil { mask |= 1 << 10 }
+        if onSelectEmbeddedSegment != nil { mask |= 1 << 11 }
         self.handlerPresenceMask = mask
     }
 
@@ -609,6 +673,10 @@ struct SharedGroupCard: View {
         VStack(alignment: .leading, spacing: scale.cardSpacing) {
             header
 
+            if card.isMissingAvailability, let onRelocateLocalFolder {
+                missingFolderBanner(action: onRelocateLocalFolder)
+            }
+
             if displayMode.showsHeaderDivider {
                 dashedDivider
             }
@@ -618,17 +686,17 @@ struct SharedGroupCard: View {
                     if !displayMode.isLocalDiscovery || !card.targets.isEmpty {
                         cardRow(
                             section: .agents,
-                            title: displayMode.isLocalDiscovery
-                                ? t("import.local.discovery.source_agents")
-                                : t("common.section.agents"),
+                            title: t("common.section.agents"),
                             selection: card.targetSelection,
                             items: card.targets.map { ($0.id, $0.label, $0.shortLabel, $0.isEnabled, nil, nil, nil) },
                             compact: true,
                             loading: card.targetsLoading,
-                            isReadOnly: displayMode.isLocalDiscovery,
+                            isReadOnly: isAgentsRowDisabled,
                             onToggleAll: onToggleAllTargets,
                             action: onToggleTarget
                         )
+                        .opacity(isAgentsRowDisabled ? 0.45 : 1.0)
+                        .allowsHitTesting(!isAgentsRowDisabled)
                         .padding(.horizontal, -scale.cardInset)
                     }
                 case .skills:
@@ -643,7 +711,11 @@ struct SharedGroupCard: View {
                     }
                 }
             }
-            if displayMode.isLocalDiscovery {
+            if let embeddedFooter = embeddedSegmentFooter {
+                Spacer(minLength: 0)
+                dashedDivider
+                embeddedSegmentFooterSection(embeddedFooter)
+            } else if displayMode.isLocalDiscovery {
                 Spacer(minLength: 0)
                 if let footer = localDiscoveryFooter {
                     dashedDivider
@@ -834,13 +906,71 @@ struct SharedGroupCard: View {
     private var headerAction: some View {
         if configurationNeedsRetry, let onRetryConfiguration {
             retryConfigurationButton(action: onRetryConfiguration)
+        } else if showsPrimaryActionButton {
+            HStack(spacing: 6) {
+                if let secondaryTitle = secondaryHeaderActionTitle,
+                   let onSecondaryHeaderAction,
+                   !isBusy {
+                    Button(action: onSecondaryHeaderAction) {
+                        Text(secondaryTitle)
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(AppTheme.textMuted(for: theme))
+                            .padding(.horizontal, 6)
+                            .frame(height: 26)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+                importButton
+            }
         } else if displayMode.isLocalDiscovery {
             EmptyView()
-        } else if showsPrimaryActionButton {
-            importButton
         } else {
             pinButton
         }
+    }
+
+    private func missingFolderBanner(action: @escaping () -> Void) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: "folder.badge.questionmark")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(AppTheme.statusWarning(for: theme))
+            Text(t("group_card.status.folder_missing"))
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(AppTheme.textMuted(for: theme))
+                .lineLimit(1)
+            Spacer(minLength: 4)
+            Button(action: action) {
+                Text(t("group_card.action.locate_folder"))
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(AppTheme.brand(for: accent, in: theme))
+                    .padding(.horizontal, 8)
+                    .frame(height: 24)
+                    .background(AppTheme.brand(for: accent, in: theme).opacity(theme == .dark ? 0.18 : 0.12))
+                    .clipShape(RoundedRectangle(cornerRadius: 6))
+            }
+            .buttonStyle(.plain)
+            .disabled(isBusy)
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 6)
+        .background(AppTheme.statusWarning(for: theme).opacity(theme == .dark ? 0.12 : 0.08))
+        .clipShape(RoundedRectangle(cornerRadius: 7))
+    }
+
+    private var liveSourcePill: some View {
+        Text("LIVE")
+            .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+            .foregroundStyle(AppTheme.brand(for: accent, in: theme))
+            .padding(.horizontal, 5)
+            .padding(.vertical, 1)
+            .background(AppTheme.brand(for: accent, in: theme).opacity(theme == .dark ? 0.18 : 0.12))
+            .clipShape(RoundedRectangle(cornerRadius: 4))
+            .overlay {
+                RoundedRectangle(cornerRadius: 4)
+                    .stroke(AppTheme.brand(for: accent, in: theme).opacity(0.30), lineWidth: 0.5)
+            }
+            .fixedSize()
     }
 
     private func retryConfigurationButton(action: @escaping () -> Void) -> some View {
@@ -980,6 +1110,9 @@ struct SharedGroupCard: View {
             }
         } else {
             HStack(spacing: 10) {
+                if card.isLiveLocalSource {
+                    liveSourcePill
+                }
                 if let downloadCount = card.stats.downloadCount {
                     statItem(icon: .downloads, text: countText(downloadCount))
                 } else if showsLoadingStatPlaceholders {
@@ -1128,6 +1261,16 @@ struct SharedGroupCard: View {
                         isActionMenuOpen = false
                         isEditingTags = false
                         isDeletingTags.toggle()
+                    }
+                }
+                if let onUnpackCollection {
+                    actionMenuButton(
+                        title: t("group_card.action.unpack_collection"),
+                        icon: .groupEditor,
+                        foreground: AppTheme.textMuted(for: theme)
+                    ) {
+                        isActionMenuOpen = false
+                        onUnpackCollection()
                     }
                 }
                 if canDelete {
@@ -1387,6 +1530,67 @@ struct SharedGroupCard: View {
     }
 
     @ViewBuilder
+    private func embeddedSegmentFooterSection(_ footer: EmbeddedSegmentFooterConfig) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if let statusText = footer.statusText, !statusText.isEmpty {
+                Text(statusText)
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(
+                        footer.isConflict
+                            ? AppTheme.statusWarning(for: theme)
+                            : AppTheme.textMuted(for: theme)
+                    )
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            if footer.versionChoices.count > 1 {
+                SkillFlowSegmentedControl(
+                    selection: Binding(
+                        get: { footer.selectedChoiceId ?? footer.versionChoices.first?.id ?? "local" },
+                        set: { onSelectLocalChoice?($0) }
+                    ),
+                    options: footer.versionChoices.map { .init(value: $0.id, title: $0.title) },
+                    theme: theme,
+                    accent: accent,
+                    size: .compact
+                )
+            }
+
+            if !footer.options.isEmpty {
+                SkillFlowSegmentedControl(
+                    selection: Binding(
+                        get: { footer.selectedOptionId },
+                        set: { onSelectEmbeddedSegment?($0) }
+                    ),
+                    options: footer.options.map { .init(value: $0.id, title: $0.title) },
+                    theme: theme,
+                    accent: accent,
+                    size: .compact
+                )
+            }
+
+            if let noticeText = footer.noticeText, !noticeText.isEmpty {
+                HStack(spacing: 5) {
+                    Image(systemName: footer.noticeIsWarning ? "exclamationmark.triangle" : "info.circle")
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(
+                            footer.noticeIsWarning
+                                ? AppTheme.statusWarning(for: theme)
+                                : AppTheme.textMuted(for: theme)
+                        )
+                    Text(noticeText)
+                        .font(.system(size: 10, weight: .regular))
+                        .foregroundStyle(AppTheme.textMuted(for: theme))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+                .help(footer.noticeHelpText ?? noticeText)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    @ViewBuilder
     private func localDiscoveryFooterSection(_ footer: LocalDiscoveryFooterConfig) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             if footer.statusText != nil || footer.versionChoices.count > 1 {
@@ -1403,17 +1607,16 @@ struct SharedGroupCard: View {
                     }
 
                     if footer.versionChoices.count > 1 {
-                        Picker("", selection: Binding(
-                            get: { footer.selectedChoiceId ?? footer.versionChoices.first?.id ?? "local" },
-                            set: { onSelectLocalChoice?($0) }
-                        )) {
-                            ForEach(footer.versionChoices) { choice in
-                                Text(choice.title).tag(choice.id)
-                            }
-                        }
-                        .pickerStyle(.segmented)
-                        .labelsHidden()
-                        .environment(\.colorScheme, theme == .dark ? .dark : .light)
+                        SkillFlowSegmentedControl(
+                            selection: Binding(
+                                get: { footer.selectedChoiceId ?? footer.versionChoices.first?.id ?? "local" },
+                                set: { onSelectLocalChoice?($0) }
+                            ),
+                            options: footer.versionChoices.map { .init(value: $0.id, title: $0.title) },
+                            theme: theme,
+                            accent: accent,
+                            size: .compact
+                        )
                     }
                 }
             }
@@ -1825,7 +2028,7 @@ struct SharedGroupCard: View {
                     items: card.skills.map { ($0.id, $0.label, $0.label, $0.isEnabled, $0.sourceTitle, $0.highlightQuery, $0.privateNote) },
                     compact: false,
                     loading: card.skillsLoading,
-                    isReadOnly: displayMode.isLocalDiscovery,
+                    isReadOnly: false,
                     onToggleAll: onToggleAllSkills,
                     action: { id, enabled, _ in
                         onToggleSkill(id, enabled)
@@ -2554,7 +2757,8 @@ extension SharedGroupCard {
         displayMode: GroupCardDisplayMode
     ) -> Bool {
         return displayMode.showsMetaLine && (
-            card.headerMetaLine?.isEmpty == false
+            card.isLiveLocalSource
+                || card.headerMetaLine?.isEmpty == false
                 || !visibleHeaderStatKinds(stats: card.stats).isEmpty
                 || (displayMode.showsLoadingStatPlaceholders && (card.skillsLoading || card.targetsLoading))
         )
@@ -2821,6 +3025,9 @@ extension SharedGroupCard: Equatable {
             && lhs.actionButtonHelpText == rhs.actionButtonHelpText
             && lhs.actionButtonIcon == rhs.actionButtonIcon
             && lhs.isActionButtonDisabled == rhs.isActionButtonDisabled
+            && lhs.secondaryHeaderActionTitle == rhs.secondaryHeaderActionTitle
+            && lhs.isAgentsRowDisabled == rhs.isAgentsRowDisabled
+            && lhs.embeddedSegmentFooter == rhs.embeddedSegmentFooter
             && lhs.groupTagItems == rhs.groupTagItems
             && lhs.groupTagSuggestions == rhs.groupTagSuggestions
             && lhs.canCreateGroupTag == rhs.canCreateGroupTag

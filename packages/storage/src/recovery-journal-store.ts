@@ -10,6 +10,8 @@ import { writeJsonFile } from "@skill-flow/integration/utils/fs";
 
 export type RecoveryOperationKind = "update" | "import";
 
+export type RecoveryCheckoutOwnership = "managed" | "live-readonly";
+
 type RecoveryPathSnapshotBase = {
   sourceId: string;
   path: string;
@@ -47,10 +49,11 @@ type RecoveryJournalBase = {
   transactionId: string;
   sourceId: string;
   sourceKind: SourceKind;
+  checkoutOwnership?: RecoveryCheckoutOwnership;
   startedAt: string;
   phase: "prepared" | "mutated";
   authorityBefore: StateStoreState;
-  checkout: RecoveryCheckoutSnapshot;
+  checkout?: RecoveryCheckoutSnapshot;
   targets: RecoveryTargetSnapshot[];
   projectFiles?: RecoveryProjectFileSnapshot[];
 };
@@ -62,7 +65,7 @@ export type RecoveryUpdateJournal = RecoveryJournalBase & {
 
 export type RecoveryImportJournal = RecoveryJournalBase & {
   kind: "import";
-  importPreparationBefore: ImportPreparationRecord;
+  importPreparationBefore?: ImportPreparationRecord;
 };
 
 export type RecoveryJournal = RecoveryUpdateJournal | RecoveryImportJournal;
@@ -124,6 +127,14 @@ function assertRecoveryJournal(value: unknown): asserts value is RecoveryJournal
     invalidJournal("missing sourceId");
   }
   if (!isManagedSourceKind(journal.sourceKind)) invalidJournal("invalid sourceKind");
+  if (
+    journal.checkoutOwnership !== undefined
+    && journal.checkoutOwnership !== "managed"
+    && journal.checkoutOwnership !== "live-readonly"
+  ) {
+    invalidJournal("invalid checkoutOwnership");
+  }
+  const checkoutOwnership: RecoveryCheckoutOwnership = journal.checkoutOwnership ?? "managed";
   if (typeof journal.startedAt !== "string" || Number.isNaN(Date.parse(journal.startedAt))) {
     invalidJournal("invalid startedAt");
   }
@@ -132,17 +143,28 @@ function assertRecoveryJournal(value: unknown): asserts value is RecoveryJournal
     invalidJournal("missing authority snapshot");
   }
   if (!Array.isArray(journal.targets)) invalidJournal("targets must be an array");
-  if (!journal.checkout) invalidJournal("missing checkout snapshot");
-  assertPathSnapshot(journal.checkout);
-  if (
-    journal.checkout.role !== "checkout"
-    || journal.checkout.sourceId !== journal.sourceId
-    || journal.checkout.sourceKind !== journal.sourceKind
-  ) {
-    invalidJournal("checkout ownership metadata mismatch");
+  if (checkoutOwnership === "live-readonly") {
+    if (journal.sourceKind !== "local") {
+      invalidJournal("live-readonly recovery requires local sourceKind");
+    }
+    if (journal.checkout !== undefined) {
+      invalidJournal("live-readonly journal cannot contain checkout snapshot");
+    }
+  } else {
+    if (!journal.checkout) invalidJournal("missing checkout snapshot");
+    assertPathSnapshot(journal.checkout);
+    if (
+      journal.checkout.role !== "checkout"
+      || journal.checkout.sourceId !== journal.sourceId
+      || journal.checkout.sourceKind !== journal.sourceKind
+    ) {
+      invalidJournal("checkout ownership metadata mismatch");
+    }
   }
   if (journal.kind === "import") {
-    if (!journal.importPreparationBefore) invalidJournal("missing import preparation snapshot");
+    if (checkoutOwnership === "managed" && !journal.importPreparationBefore) {
+      invalidJournal("missing import preparation snapshot");
+    }
   } else if (journal.importPreparationBefore !== undefined) {
     invalidJournal("update journal cannot contain import preparation snapshot");
   }

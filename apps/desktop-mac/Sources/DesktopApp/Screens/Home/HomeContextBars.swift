@@ -550,14 +550,17 @@ struct CopyAgentConfigDialog: View {
 
                 Spacer(minLength: 0)
 
-                Picker("", selection: $disableExtraTargetGroups) {
-                    Text(t("home.agent_bar.copy_dialog.mode.merge")).tag(false)
-                    Text(t("home.agent_bar.copy_dialog.mode.replace")).tag(true)
-                }
-                .labelsHidden()
-                .pickerStyle(.segmented)
+                SkillFlowSegmentedControl(
+                    selection: $disableExtraTargetGroups,
+                    options: [
+                        .init(value: false, title: t("home.agent_bar.copy_dialog.mode.merge")),
+                        .init(value: true, title: t("home.agent_bar.copy_dialog.mode.replace")),
+                    ],
+                    theme: theme,
+                    accent: accent,
+                    size: .regular
+                )
                 .frame(width: 172)
-                .environment(\.colorScheme, theme == .dark ? .dark : .light)
                 .help(
                     disableExtraTargetGroups
                         ? t("home.agent_bar.copy_dialog.policy.replace_hint")

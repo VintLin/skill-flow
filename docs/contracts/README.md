@@ -49,10 +49,17 @@ When adding, removing, or renaming a bridge command:
 5. Update `BridgeCommand.usesExtendedNetworkTimeout` when the command should use the extended desktop helper timeout.
 6. Run the TypeScript protocol tests, CLI bridge tests, and Swift bridge catalog tests.
 
+### Portable sync and live local sources
+
+Bridge 1.0 accepts optional `localMode` (`live` or `copy`) for preview, preparation, commit and direct import. Collection restore accepts optional boolean `force`. Relocation takes `sourceId` and `newPath` and returns the refreshed workspace. Reconciliation takes `remoteFiles` and optional boolean `dryRun`. Only a changed apply includes the workspace. Relocation and reconciliation use the extended helper timeout.
+
+The export and reconcile maps contain UTF-8 JSON strings keyed by relative file names. The desktop coordinator owns iCloud Drive access. CLI exchange uses dedicated local directories. A preview performs no writes. An apply archives a local notice before an explicit tombstone removal, retains bindings for unavailable sources and agents, and advances the local baseline only after successful local writes. Private notes, external sources, project state and checkout contents stay local.
+
 ## State Files
 
 | 文件 | 用途 |
 | --- | --- |
+| `sync-state.json` | Device identity, enabled flag, local path overrides, source mappings and confirmed sync baseline. |
 | `manifest.json` | User intent: sources, selected skills, enabled targets, display state. |
 | `lock.json` | Resolved state: inventory snapshots, projections, source metadata. |
 | `preferences.json` | Local preferences, target overrides, desktop-facing settings. |

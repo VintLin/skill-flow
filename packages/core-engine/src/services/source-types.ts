@@ -1,5 +1,6 @@
 import type {
   DeploymentTargetName,
+  LocalSourceMode,
   LockFile,
   SourceLockRecord,
   SourceManifestRecord,
@@ -21,6 +22,7 @@ export type SourcePreview = {
 
 export type AddSourceOptions = {
   path?: string;
+  localMode?: LocalSourceMode;
   enabledTargets?: DeploymentTargetName[];
   selectionMode?: "all" | "selected";
   project?: boolean;

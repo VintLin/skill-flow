@@ -37,7 +37,9 @@ export type DeploymentReconcileInput = {
   preferences?: PreferencesFile;
 };
 
-export type DeploymentPlanInput = Omit<DeploymentReconcileInput, "trustedTargetRoots">;
+export type DeploymentPlanInput = Omit<DeploymentReconcileInput, "trustedTargetRoots"> & {
+  absorbLeafByPhysicalPath?: ReadonlyMap<string, string>;
+};
 
 export type DeploymentApplyInput = Pick<DeploymentReconcileInput, "lockFile" | "adapters" | "trustedTargetRoots"> & {
   actions: DeploymentAction[];
@@ -118,6 +120,7 @@ export class DeploymentReconciler {
         .flatMap((source) => source.observedPaths ?? [])
         .map((observed) => observed.realPath),
       routerPlan?.directLeafIdsByTarget,
+      input.absorbLeafByPhysicalPath,
     );
     const uniqueSourceIds = [...new Set(input.sourceIds)];
     const actions: DeploymentAction[] = [];

@@ -78,7 +78,7 @@ struct SettingsView: View {
     }
 
     private let controlColumnWidth: CGFloat = SettingsView.actionControlWidth
-    private let dropdownControlWidth: CGFloat = 148
+    private let dropdownControlWidth: CGFloat = SettingsView.actionControlWidth
 
     private var colorScheme: ColorScheme {
         theme == .dark ? .dark : .light
@@ -178,14 +178,17 @@ struct SettingsView: View {
                     title: t("settings.section.appearance_display"),
                     rows: {
                         settingsRow(title: t("settings.row.theme.title"), description: t("settings.row.theme.description")) {
-                            Picker(t("settings.row.theme.title"), selection: $viewModel.themeModeRawValue) {
-                                Text(t("settings.option.theme.light")).tag("light")
-                                Text(t("settings.option.theme.dark")).tag("dark")
-                            }
-                            .labelsHidden()
-                            .pickerStyle(.segmented)
-                            .frame(width: controlColumnWidth, alignment: .trailing)
-                            .environment(\.colorScheme, colorScheme)
+                            SkillFlowSegmentedControl(
+                                selection: $viewModel.themeModeRawValue,
+                                options: [
+                                    .init(value: "light", title: t("settings.option.theme.light")),
+                                    .init(value: "dark", title: t("settings.option.theme.dark")),
+                                ],
+                                theme: theme,
+                                accent: currentAccent,
+                                size: .regular
+                            )
+                            .frame(width: controlColumnWidth)
                         }
 
                         settingsRow(
@@ -219,25 +222,31 @@ struct SettingsView: View {
                         }
 
                         settingsRow(title: t("settings.row.home_card_density.title"), description: t("settings.row.home_card_density.description")) {
-                            Picker(t("settings.row.home_card_density.title"), selection: $viewModel.homeCardDensityRawValue) {
-                                Text(t("settings.option.card_density.comfortable")).tag(DesktopCardDensity.comfortable.rawValue)
-                                Text(t("settings.option.card_density.compact")).tag(DesktopCardDensity.compact.rawValue)
-                            }
-                            .labelsHidden()
-                            .pickerStyle(.segmented)
-                            .frame(width: controlColumnWidth, alignment: .trailing)
-                            .environment(\.colorScheme, colorScheme)
+                            SkillFlowSegmentedControl(
+                                selection: $viewModel.homeCardDensityRawValue,
+                                options: [
+                                    .init(value: DesktopCardDensity.comfortable.rawValue, title: t("settings.option.card_density.comfortable")),
+                                    .init(value: DesktopCardDensity.compact.rawValue, title: t("settings.option.card_density.compact")),
+                                ],
+                                theme: theme,
+                                accent: currentAccent,
+                                size: .regular
+                            )
+                            .frame(width: controlColumnWidth)
                         }
 
                         settingsRow(title: t("settings.row.menu_card_density.title"), description: t("settings.row.menu_card_density.description")) {
-                            Picker(t("settings.row.menu_card_density.title"), selection: $viewModel.menuCardDensityRawValue) {
-                                Text(t("settings.option.card_density.comfortable")).tag(DesktopCardDensity.comfortable.rawValue)
-                                Text(t("settings.option.card_density.compact")).tag(DesktopCardDensity.compact.rawValue)
-                            }
-                            .labelsHidden()
-                            .pickerStyle(.segmented)
-                            .frame(width: controlColumnWidth, alignment: .trailing)
-                            .environment(\.colorScheme, colorScheme)
+                            SkillFlowSegmentedControl(
+                                selection: $viewModel.menuCardDensityRawValue,
+                                options: [
+                                    .init(value: DesktopCardDensity.comfortable.rawValue, title: t("settings.option.card_density.comfortable")),
+                                    .init(value: DesktopCardDensity.compact.rawValue, title: t("settings.option.card_density.compact")),
+                                ],
+                                theme: theme,
+                                accent: currentAccent,
+                                size: .regular
+                            )
+                            .frame(width: controlColumnWidth)
                         }
                     }
                 )
@@ -258,22 +267,25 @@ struct SettingsView: View {
                             title: t("settings.row.deployment_strategy.title"),
                             description: t("settings.row.deployment_strategy.description")
                         ) {
-                            Picker(t("settings.row.deployment_strategy.title"), selection: $viewModel.globalDeploymentStrategy) {
-                                Text(t("settings.option.deployment_strategy.symlink")).tag("symlink")
-                                Text(t("settings.option.deployment_strategy.copy")).tag("copy")
-                            }
-                            .labelsHidden()
-                            .pickerStyle(.segmented)
-                            .frame(width: controlColumnWidth, alignment: .trailing)
-                            .environment(\.colorScheme, colorScheme)
+                            SkillFlowSegmentedControl(
+                                selection: $viewModel.globalDeploymentStrategy,
+                                options: [
+                                    .init(value: "symlink", title: t("settings.option.deployment_strategy.symlink")),
+                                    .init(value: "copy", title: t("settings.option.deployment_strategy.copy")),
+                                ],
+                                theme: theme,
+                                accent: currentAccent,
+                                size: .regular
+                            )
+                            .frame(width: controlColumnWidth)
                         }
 
                         settingsRow(
                             title: t("settings.row.skill_updates.enabled.title"),
                             description: t("settings.row.skill_updates.enabled.description")
                         ) {
-                            Toggle("", isOn: $viewModel.skillUpdateEnabled)
-                                .labelsHidden()
+                            Toggle(t("settings.row.skill_updates.enabled.title"), isOn: $viewModel.skillUpdateEnabled)
+                                .toggleStyle(SkillFlowSwitchToggleStyle(theme: theme, accent: currentAccent))
                         }
 
                         if viewModel.skillUpdateEnabled {
@@ -281,14 +293,17 @@ struct SettingsView: View {
                                 title: t("settings.row.skill_updates.mode.title"),
                                 description: t("settings.row.skill_updates.mode.description")
                             ) {
-                                Picker(t("settings.row.skill_updates.mode.title"), selection: $viewModel.skillUpdateMode) {
-                                    Text(t("settings.option.skill_updates.check_only")).tag("check-only")
-                                    Text(t("settings.option.skill_updates.safe_auto_update")).tag("safe-auto-update")
-                                }
-                                .labelsHidden()
-                                .pickerStyle(.segmented)
-                                .frame(width: controlColumnWidth, alignment: .trailing)
-                                .environment(\.colorScheme, colorScheme)
+                                SkillFlowSegmentedControl(
+                                    selection: $viewModel.skillUpdateMode,
+                                    options: [
+                                        .init(value: "check-only", title: t("settings.option.skill_updates.check_only")),
+                                        .init(value: "safe-auto-update", title: t("settings.option.skill_updates.safe_auto_update")),
+                                    ],
+                                    theme: theme,
+                                    accent: currentAccent,
+                                    size: .regular
+                                )
+                                .frame(width: controlColumnWidth)
                             }
 
                             settingsRow(
@@ -346,8 +361,8 @@ struct SettingsView: View {
                             title: t("settings.row.skill_router.enabled.title"),
                             description: t("settings.row.skill_router.enabled.description")
                         ) {
-                            Toggle("", isOn: $viewModel.skillRouterEnabled)
-                                .labelsHidden()
+                            Toggle(t("settings.row.skill_router.enabled.title"), isOn: $viewModel.skillRouterEnabled)
+                                .toggleStyle(SkillFlowSwitchToggleStyle(theme: theme, accent: currentAccent))
                         }
 
                         if viewModel.skillRouterEnabled {
@@ -364,6 +379,60 @@ struct SettingsView: View {
                                     routerBudgetPresetBar
                                     routerTokenBudgetControl
                                 }
+                            }
+                        }
+                    }
+                )
+
+                settingsSection(
+                    title: t("settings.section.icloud_sync"),
+                    rows: {
+                        settingsRow(
+                            title: t("settings.row.icloud_sync.title"),
+                            description: viewModel.iCloudSyncStatusDescription(locale: locale),
+                            controlWidth: viewModel.iCloudSyncEnabled ? 196 : controlColumnWidth
+                        ) {
+                            HStack(spacing: 10) {
+                                if viewModel.iCloudSyncEnabled {
+                                    Button {
+                                        Task { await viewModel.syncICloudNow() }
+                                    } label: {
+                                        Group {
+                                            if viewModel.iCloudSyncStatus == .syncing {
+                                                ProgressView()
+                                                    .controlSize(.mini)
+                                            } else {
+                                                Text(t("settings.action.sync_now"))
+                                                    .font(.system(size: 11.5, weight: .semibold))
+                                                    .lineLimit(1)
+                                            }
+                                        }
+                                        .foregroundStyle(
+                                            viewModel.canSyncICloudNow
+                                                ? AppTheme.brand(for: currentAccent, in: theme)
+                                                : AppTheme.textMuted(for: theme)
+                                        )
+                                        .padding(.horizontal, 10)
+                                        .frame(height: 28)
+                                        .background(SettingsView.controlBackground(for: .pageBackground, theme: theme))
+                                        .clipShape(RoundedRectangle(cornerRadius: 7))
+                                        .overlay {
+                                            RoundedRectangle(cornerRadius: 7)
+                                                .stroke(AppTheme.cardBorder(for: theme), lineWidth: 0.5)
+                                        }
+                                    }
+                                    .buttonStyle(.plain)
+                                    .disabled(!viewModel.canSyncICloudNow)
+                                    .opacity(viewModel.canSyncICloudNow ? 1 : 0.65)
+                                }
+
+                                Toggle(t("settings.row.icloud_sync.title"), isOn: Binding(
+                                    get: { viewModel.iCloudSyncEnabled },
+                                    set: { enabled in
+                                        Task { await viewModel.setICloudSyncEnabled(enabled) }
+                                    }
+                                ))
+                                .toggleStyle(SkillFlowSwitchToggleStyle(theme: theme, accent: currentAccent))
                             }
                         }
                     }
@@ -418,18 +487,30 @@ struct SettingsView: View {
                                 Image(systemName: "eye.slash")
                                 Text(t("settings.update.badge_hidden"))
                                 Spacer()
-                                Button(t("settings.action.show_again")) {
+                                Button {
                                     viewModel.updater.setHeaderBadgeDismissed(false)
+                                } label: {
+                                    Text(t("settings.action.show_again"))
+                                        .font(.system(size: 11, weight: .semibold))
+                                        .foregroundStyle(AppTheme.brand(for: currentAccent, in: theme))
+                                        .padding(.horizontal, 10)
+                                        .frame(height: 26)
+                                        .background(Self.controlBackground(for: .pageBackground, theme: theme))
+                                        .clipShape(RoundedRectangle(cornerRadius: 7))
+                                        .overlay {
+                                            RoundedRectangle(cornerRadius: 7)
+                                                .stroke(AppTheme.cardBorder(for: theme), lineWidth: 0.5)
+                                        }
                                 }
-                                .buttonStyle(.bordered)
+                                .buttonStyle(.plain)
                             }
                             .font(.system(size: 11))
                             .foregroundStyle(AppTheme.textMuted(for: theme))
                         }
 
                         settingsRow(title: t("settings.row.launch_at_login.title"), description: t("settings.row.launch_at_login.description")) {
-                            Toggle("", isOn: $viewModel.autoLaunch)
-                                .labelsHidden()
+                            Toggle(t("settings.row.launch_at_login.title"), isOn: $viewModel.autoLaunch)
+                                .toggleStyle(SkillFlowSwitchToggleStyle(theme: theme, accent: currentAccent))
                         }
 
                         settingsRow(title: t("settings.row.clear_cache.title"), description: t("settings.row.clear_cache.description")) {
@@ -703,6 +784,7 @@ struct SettingsView: View {
         title: String,
         description: String,
         elevated: Bool = false,
+        controlWidth: CGFloat? = nil,
         @ViewBuilder control: () -> Control
     ) -> some View {
         HStack(alignment: .center, spacing: 16) {
@@ -720,7 +802,7 @@ struct SettingsView: View {
                 Spacer(minLength: 0)
                 control()
             }
-            .frame(width: controlColumnWidth, alignment: .trailing)
+            .frame(width: controlWidth ?? controlColumnWidth, alignment: .trailing)
         }
         .zIndex(Self.rowZIndex(isElevated: elevated))
     }
@@ -777,11 +859,11 @@ struct SettingsView: View {
                 .foregroundStyle(AppTheme.brand(for: currentAccent, in: theme))
             }
 
-            Toggle("", isOn: Binding(
+            Toggle(row.title, isOn: Binding(
                 get: { row.isVisible },
                 set: { viewModel.setAgentVisibility(targetId: row.targetId, isVisible: $0) }
             ))
-            .labelsHidden()
+            .toggleStyle(SkillFlowSwitchToggleStyle(theme: theme, accent: currentAccent))
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 10)

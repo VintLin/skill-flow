@@ -25,10 +25,13 @@ final class BridgeProtocolCatalogTests: XCTestCase {
             "preview-import-source",
             "commit-import-source",
             "import-source",
+            "absorb-local-scan-skill",
             "external-update",
             "add",
             "check-updates",
             "update",
+            "relocate-local-source",
+            "reconcile-portable-sync-bundle",
         ])
     }
 

@@ -19,6 +19,12 @@ export type SourceKind = typeof SOURCE_KINDS[number];
 /** Who is allowed to modify the source's files. Absent state means managed. */
 export type SourceOwnership = "managed" | "external";
 
+/** How a local source is stored: copied into SkillFlow storage or linked live in-place. */
+export type LocalSourceMode = "copy" | "live";
+
+/** Local filesystem / materialization availability state, decoupled from intentional removal. */
+export type SourceAvailabilityStatus = "available" | "missing" | "downloading" | "blocked";
+
 export type ExternalObservedPath = {
   /** User-selected absolute path, retained for readable diagnostics. */
   path: string;
@@ -51,6 +57,8 @@ export type ExternalSkillCandidate = {
   observedTargets: ExternalSkillCandidateObservedTarget[];
   sharedRoots: ExternalSkillCandidateSharedRoot[];
   suggestedTargetIds: DeploymentTargetId[];
+  matchedInstalledSourceIds?: SourceId[];
+  matchedInstalledByNameSourceIds?: SourceId[];
 };
 
 export type TargetStrategyOverride = {
@@ -800,6 +808,8 @@ export type SourceSummaryRecord = {
   locator: string;
   kind: SourceKind;
   ownership?: SourceOwnership;
+  localMode?: LocalSourceMode;
+  syncId?: string;
   displayName: string;
   originalDisplayName: string;
   addedAt: string;
@@ -814,6 +824,9 @@ export type SourceLockSummaryRecord = {
   locator: string;
   kind: SourceKind;
   ownership?: SourceOwnership;
+  localMode?: LocalSourceMode;
+  availability?: SourceAvailabilityStatus;
+  duplicateLeafs?: DuplicateLeafRecord[];
   displayName: string;
   originalDisplayName: string;
   checkoutPath: string;
@@ -1087,6 +1100,8 @@ export type LocalScanSourcePath = {
 };
 
 export type LocalScanSkillVariant = {
+  candidateId?: string;
+  matchKind?: "exact" | "name-drift";
   id: string;
   path: string;
   contentHash: string;
@@ -1145,12 +1160,42 @@ export type SecurityScanSummary = {
   findings?: SecurityFinding[];
 };
 
+export type LocalScanProvenance =
+  | {
+      tier: "L1-installed";
+      matchedSourceId: SourceId;
+      matchKind: "exact" | "name-drift";
+    }
+  | {
+      tier: "L2-installer";
+      label: string;
+      upstreamLocator?: string;
+      installerKind?: "agents-skill-lock" | "clawhub" | "plugin-root";
+      staleMetadata?: boolean;
+    }
+  | {
+      tier: "L3-git-root";
+      repoRoot: string;
+      remoteUrl?: string;
+    }
+  | {
+      tier: "L5-unsorted";
+    };
+
+export type LocalScanCommitStrategy =
+  | "link-to-installed"
+  | "group-source"
+  | "individual-sources-with-tag";
+
 export type LocalScanSkill = {
   id: string;
   title: string;
   status: LocalScanGroupStatus;
   variants: LocalScanSkillVariant[];
   selectionRequired: boolean;
+  matchedSourceId?: SourceId;
+  matchKind?: "exact" | "name-drift";
+  candidateIds?: string[];
 };
 
 export type LocalScanGroup = {
@@ -1160,6 +1205,9 @@ export type LocalScanGroup = {
   sourcePaths: LocalScanSourcePath[];
   skills: LocalScanSkill[];
   importChoices: LocalScanImportChoice[];
+  provenance?: LocalScanProvenance;
+  commitStrategy?: LocalScanCommitStrategy;
+  autoTag?: string;
 };
 
 export type ImportGroupCandidate = {
@@ -1204,6 +1252,8 @@ export type ImportPreparationCache = {
 
 export type ImportPreparationResult =
   | {
+      localMode?: LocalSourceMode;
+      duplicateLeafs?: DuplicateLeafRecord[];
       status: "preparing" | "ready" | "stale";
       preparationId: string;
       locator: string;
@@ -1225,6 +1275,8 @@ export type ImportCommitDraft = ImportDraft & {
 
 export type ImportPreviewResult =
   | {
+      localMode?: LocalSourceMode;
+      availability?: SourceAvailabilityStatus;
       status: "ready";
       version: 2;
       locator: string;
@@ -1238,6 +1290,7 @@ export type ImportPreviewResult =
       enabledTargets: DeploymentTargetId[];
       skills: ImportPreviewSkill[];
       targets: ImportPreviewTarget[];
+      duplicateLeafs?: DuplicateLeafRecord[];
       securityScan?: SecurityScanSummary;
     }
   | {
@@ -1269,6 +1322,7 @@ export type RepoPath = string;
 export type Diagnostic = {
   code: string;
   message: string;
+  severity?: "info" | "warning" | "error";
   path?: string;
   fieldPath?: string;
   retryable?: boolean;
@@ -1279,6 +1333,8 @@ export type SourceManifestRecord = {
   id: SourceId;
   kind: SourceKind;
   ownership?: SourceOwnership;
+  localMode?: LocalSourceMode;
+  syncId?: string;
   locator: string;
   canonicalLocator: string;
   displayName: string;
@@ -1431,6 +1487,9 @@ export type SourceLockRecord = {
   revision: SourceRevision;
   localPath: string;
   ownership?: SourceOwnership;
+  localMode?: LocalSourceMode;
+  availability?: SourceAvailabilityStatus;
+  duplicateLeafs?: DuplicateLeafRecord[];
   leafIds: SkillLeafId[];
   packageSlug?: string;
   resolvedVersion?: string;
@@ -1557,6 +1616,7 @@ export type LocalScanDetectedSkill = {
 };
 
 export type LocalScanImportChoice = {
+  contentHash?: string;
   scanId: string;
   sourceChoiceId: string;
   rootPath: string;
@@ -1672,9 +1732,12 @@ export type ImportDraft = {
   skillSelectionMode?: "all" | "selected";
   selectedSkills: ImportSkillSelection[];
   enabledTargets: DeploymentTargetId[];
+  localMode?: LocalSourceMode;
 };
 
 export type ImportPreparationRecord = {
+  localMode?: LocalSourceMode;
+  duplicateLeafs?: DuplicateLeafRecord[];
   id: string;
   cacheKey?: string;
   locator: string;

@@ -2807,6 +2807,445 @@ final class ImportScreenContainerTests: XCTestCase {
         XCTAssertEqual(model.recommendedImportGroups.first?.securityScan, summaryScan)
     }
 
+    func testAgentScanAbsorbDispatchesAbsorbLocalScanSkillWithFullPayload() async throws {
+        let state = DesktopAppState()
+        state.view.currentRoute = .importPage
+        let query = RecordingLocalImportQueryFacade()
+        let commands = RecordingImportCommandFacade()
+        query.localScanPayloads = [[
+            "localScanGroups": [[
+                "id": "local:installed:pack",
+                "title": "Pack",
+                "status": "local-only",
+                "provenance": [
+                    "tier": "L1-installed",
+                    "matchedSourceId": "pack",
+                    "matchKind": "exact",
+                ],
+                "commitStrategy": "link-to-installed",
+                "autoTag": "local-imported",
+                "sourcePaths": [[
+                    "path": "/Users/me/.codex/skills/demo",
+                    "kind": "target-agent",
+                    "contentHash": "hash-demo",
+                    "alreadyManaged": false,
+                    "target": "codex",
+                ]],
+                "skills": [[
+                    "id": "demo",
+                    "title": "Demo",
+                    "status": "local-only",
+                    "selectionRequired": false,
+                    "matchedSourceId": "pack",
+                    "matchKind": "exact",
+                    "candidateIds": ["candidate:demo-1"],
+                    "variants": [[
+                        "id": "demo:hash-demo",
+                        "candidateId": "candidate:demo-1",
+                        "matchKind": "exact",
+                        "path": "/Users/me/.codex/skills/demo",
+                        "contentHash": "hash-demo",
+                        "target": "codex",
+                        "selectedByDefault": true,
+                        "importable": true,
+                    ]],
+                ]],
+                "importChoices": [[
+                    "scanId": "candidate:demo-1",
+                    "sourceChoiceId": "local",
+                    "sourcePath": "/Users/me/.codex/skills/demo",
+                    "rootPath": "/Users/me/.codex/skills/demo",
+                    "selectedSkills": [[
+                        "uiId": "demo",
+                        "selector": ["kind": "repoPath", "path": "demo"],
+                    ]],
+                    "enabledTargets": ["codex"],
+                ]],
+            ]],
+        ]]
+        let model = MainViewModel(bridgeClient: BridgeClient(), queryFacade: query, commandFacade: commands)
+        let container = ImportScreenContainer(state: state, mainViewModel: model)
+        container.setImportPageMode(.localScan)
+        await model.loadLocalImportGroups(path: nil, force: true)
+
+        let card = try XCTUnwrap(container.snapshot(locale: Locale(identifier: "en"))?.content.first)
+        await container.handleImportAction(for: card)
+
+        XCTAssertTrue(commands.importCalls.isEmpty)
+        XCTAssertTrue(commands.adoptCalls.isEmpty)
+        XCTAssertEqual(commands.absorbCalls, [
+            RecordedAbsorbCall(
+                candidateId: "candidate:demo-1",
+                expectedContentHash: "hash-demo",
+                targetIds: ["codex"],
+                commitStrategy: "attach-existing",
+                autoTag: "local-imported",
+                matchedSourceId: "pack",
+                matchKind: "exact",
+                sourcePath: "/Users/me/.codex/skills/demo"
+            )
+        ])
+    }
+
+    func testAgentScanObserveDispatchesAdoptExternalSourceAndIsExcludedFromBatchManageAll() async throws {
+        let state = DesktopAppState()
+        state.view.currentRoute = .importPage
+        let query = RecordingLocalImportQueryFacade()
+        let commands = RecordingImportCommandFacade()
+        query.localScanPayloads = [
+            [
+                "localScanGroups": [
+                    [
+                        "id": "local:alpha",
+                        "title": "Alpha",
+                        "status": "local-only",
+                        "commitStrategy": "individual-sources-with-tag",
+                        "autoTag": "local-imported",
+                        "sourcePaths": [[
+                            "path": "/Users/me/.codex/skills/alpha",
+                            "kind": "target-agent",
+                            "contentHash": "hash-alpha",
+                            "alreadyManaged": false,
+                            "target": "codex",
+                        ]],
+                        "skills": [[
+                            "id": "alpha",
+                            "title": "Alpha",
+                            "status": "local-only",
+                            "selectionRequired": false,
+                            "variants": [[
+                                "id": "alpha:hash-alpha",
+                                "candidateId": "candidate:alpha",
+                                "path": "/Users/me/.codex/skills/alpha",
+                                "contentHash": "hash-alpha",
+                                "target": "codex",
+                                "selectedByDefault": true,
+                                "importable": true,
+                            ]],
+                        ]],
+                        "importChoices": [],
+                    ],
+                    [
+                        "id": "local:beta",
+                        "title": "Beta",
+                        "status": "local-only",
+                        "sourcePaths": [[
+                            "path": "/Users/me/.cursor/skills/beta",
+                            "kind": "target-agent",
+                            "contentHash": "hash-beta",
+                            "alreadyManaged": false,
+                            "target": "cursor",
+                        ]],
+                        "skills": [[
+                            "id": "beta",
+                            "title": "Beta",
+                            "status": "local-only",
+                            "selectionRequired": false,
+                            "variants": [[
+                                "id": "beta:hash-beta",
+                                "candidateId": "candidate:beta",
+                                "path": "/Users/me/.cursor/skills/beta",
+                                "contentHash": "hash-beta",
+                                "target": "cursor",
+                                "selectedByDefault": true,
+                                "importable": true,
+                            ]],
+                        ]],
+                        "importChoices": [],
+                    ],
+                ],
+            ],
+            ["localScanGroups": []],
+        ]
+        let model = MainViewModel(bridgeClient: BridgeClient(), queryFacade: query, commandFacade: commands)
+        let container = ImportScreenContainer(state: state, mainViewModel: model)
+        container.setImportPageMode(.localScan)
+        await model.loadLocalImportGroups(path: nil, force: true)
+
+        let cards = try XCTUnwrap(container.snapshot(locale: Locale(identifier: "en"))?.content)
+        XCTAssertEqual(cards.map(\.id), ["local:alpha", "local:beta"])
+
+        // Switch beta to Observe Only.
+        container.setLocalScanTakeoverMode(.observe, for: "local:beta")
+
+        // Manage All must exclude observe cards and only absorb alpha.
+        let batchCards = container.batchManageableLocalScanCards(from: cards)
+        XCTAssertEqual(batchCards.map(\.id), ["local:alpha"])
+
+        await container.manageAllLocalScanCards(cards)
+        XCTAssertEqual(commands.absorbCalls.map(\.candidateId), ["candidate:alpha"])
+        XCTAssertTrue(commands.adoptCalls.isEmpty)
+        XCTAssertTrue(commands.importCalls.isEmpty)
+
+        // Submitting beta directly in observe mode must call adoptExternalSource, NEVER importImportGroup or absorbLocalScanSkill.
+        let betaCard = try XCTUnwrap(cards.first(where: { $0.id == "local:beta" }))
+        await container.handleImportAction(for: betaCard)
+        XCTAssertEqual(commands.adoptCalls, [
+            RecordedAdoptCall(paths: ["/Users/me/.cursor/skills/beta"], displayName: "Beta")
+        ])
+        XCTAssertEqual(commands.absorbCalls.map(\.candidateId), ["candidate:alpha"])
+        XCTAssertTrue(commands.importCalls.isEmpty)
+    }
+
+    func testVersionConflictCardBlocksUntilVariantSelectedThenCommitsChosenVariant() async throws {
+        let state = DesktopAppState()
+        state.view.currentRoute = .importPage
+        let query = RecordingLocalImportQueryFacade()
+        let commands = RecordingImportCommandFacade()
+        query.localScanPayloads = [[
+            "localScanGroups": [[
+                "id": "local:demo",
+                "title": "Demo",
+                "status": "version-conflict",
+                "commitStrategy": "group-source",
+                "sourcePaths": [
+                    [
+                        "path": "/Users/me/.codex/skills/demo",
+                        "kind": "target-agent",
+                        "contentHash": "hash-codex",
+                        "alreadyManaged": false,
+                        "target": "codex",
+                    ],
+                    [
+                        "path": "/Users/me/.cursor/skills/demo",
+                        "kind": "target-agent",
+                        "contentHash": "hash-cursor",
+                        "alreadyManaged": false,
+                        "target": "cursor",
+                    ],
+                ],
+                "skills": [[
+                    "id": "demo",
+                    "title": "Demo",
+                    "status": "version-conflict",
+                    "selectionRequired": true,
+                    "variants": [
+                        [
+                            "id": "demo:hash-codex",
+                            "candidateId": "candidate:codex-demo",
+                            "path": "/Users/me/.codex/skills/demo",
+                            "contentHash": "hash-codex",
+                            "target": "codex",
+                            "selectedByDefault": false,
+                            "importable": true,
+                        ],
+                        [
+                            "id": "demo:hash-cursor",
+                            "candidateId": "candidate:cursor-demo",
+                            "path": "/Users/me/.cursor/skills/demo",
+                            "contentHash": "hash-cursor",
+                            "target": "cursor",
+                            "selectedByDefault": false,
+                            "importable": true,
+                        ],
+                    ],
+                ]],
+                "importChoices": [
+                    [
+                        "scanId": "candidate:codex-demo",
+                        "sourceChoiceId": "demo:hash-codex",
+                        "sourcePath": "/Users/me/.codex/skills/demo",
+                        "contentHash": "hash-codex",
+                        "selectedSkills": [["uiId": "demo", "selector": ["kind": "repoPath", "path": "demo"]]],
+                        "enabledTargets": ["codex"],
+                    ],
+                    [
+                        "scanId": "candidate:cursor-demo",
+                        "sourceChoiceId": "demo:hash-cursor",
+                        "sourcePath": "/Users/me/.cursor/skills/demo",
+                        "contentHash": "hash-cursor",
+                        "selectedSkills": [["uiId": "demo", "selector": ["kind": "repoPath", "path": "demo"]]],
+                        "enabledTargets": ["cursor"],
+                    ],
+                ],
+            ]],
+        ]]
+        let model = MainViewModel(bridgeClient: BridgeClient(), queryFacade: query, commandFacade: commands)
+        let container = ImportScreenContainer(state: state, mainViewModel: model)
+        container.setImportPageMode(.localScan)
+        await model.loadLocalImportGroups(path: nil, force: true)
+
+        let card = try XCTUnwrap(container.snapshot(locale: Locale(identifier: "en"))?.content.first)
+        XCTAssertTrue(card.requiresLocalVariantSelection)
+        XCTAssertNil(container.selectedLocalChoice(for: card))
+
+        // Before selecting a variant: blocked with variant-required toast.
+        await container.handleImportAction(for: card)
+        XCTAssertEqual(model.toast?.message, "Choose which local version to import first.")
+        XCTAssertTrue(commands.absorbCalls.isEmpty)
+        XCTAssertTrue(commands.importCalls.isEmpty)
+
+        // After explicitly selecting variant 2: commits variant 2 via absorbLocalScanSkill.
+        container.setLocalChoice("demo:hash-cursor", for: card)
+        XCTAssertEqual(container.selectedLocalChoice(for: card)?.id, "demo:hash-cursor")
+
+        await container.handleImportAction(for: card)
+        XCTAssertEqual(commands.absorbCalls, [
+            RecordedAbsorbCall(
+                candidateId: "candidate:cursor-demo",
+                expectedContentHash: "hash-cursor",
+                targetIds: ["codex", "cursor"],
+                commitStrategy: "single-group",
+                autoTag: nil,
+                matchedSourceId: nil,
+                matchKind: nil,
+                sourcePath: "/Users/me/.cursor/skills/demo"
+            )
+        ])
+    }
+
+    func testLocalScanAggregatesVariantSecurityScansAndBlocksFailedCommit() async throws {
+        let state = DesktopAppState()
+        state.view.currentRoute = .importPage
+        let query = RecordingLocalImportQueryFacade()
+        let commands = RecordingImportCommandFacade()
+        query.localScanPayloads = [[
+            "localScanGroups": [
+                [
+                    "id": "local:failed-group",
+                    "title": "Failed Group",
+                    "status": "local-only",
+                    "sourcePaths": [
+                        [
+                            "path": "/Users/me/.codex/skills/warn-skill",
+                            "kind": "target-agent",
+                            "contentHash": "hash-warn",
+                            "alreadyManaged": false,
+                            "target": "codex",
+                        ],
+                        [
+                            "path": "/Users/me/.codex/skills/failed-skill",
+                            "kind": "target-agent",
+                            "contentHash": "hash-failed",
+                            "alreadyManaged": false,
+                            "target": "codex",
+                        ],
+                    ],
+                    "skills": [
+                        [
+                            "id": "warn-skill",
+                            "title": "Warn Skill",
+                            "status": "local-only",
+                            "selectionRequired": false,
+                            "variants": [[
+                                "id": "warn-skill:hash-warn",
+                                "candidateId": "candidate:warn",
+                                "path": "/Users/me/.codex/skills/warn-skill",
+                                "contentHash": "hash-warn",
+                                "selectedByDefault": true,
+                                "importable": true,
+                                "securityScan": [
+                                    "status": "warnings",
+                                    "coverage": "full",
+                                    "warningCount": 2,
+                                    "noteCount": 1,
+                                    "rootContentHash": "hash-warn",
+                                    "scannerRevision": "1",
+                                ],
+                            ]],
+                        ],
+                        [
+                            "id": "failed-skill",
+                            "title": "Failed Skill",
+                            "status": "local-only",
+                            "selectionRequired": false,
+                            "variants": [[
+                                "id": "failed-skill:hash-failed",
+                                "candidateId": "candidate:failed",
+                                "path": "/Users/me/.codex/skills/failed-skill",
+                                "contentHash": "hash-failed",
+                                "selectedByDefault": true,
+                                "importable": true,
+                                "securityScan": [
+                                    "status": "failed",
+                                    "coverage": "partial",
+                                    "warningCount": 1,
+                                    "noteCount": 0,
+                                    "rootContentHash": "hash-failed",
+                                    "scannerRevision": "1",
+                                ],
+                            ]],
+                        ],
+                    ],
+                    "importChoices": [],
+                ],
+                [
+                    "id": "local:warn-group",
+                    "title": "Warn Group",
+                    "status": "local-only",
+                    "sourcePaths": [[
+                        "path": "/Users/me/.codex/skills/only-warn",
+                        "kind": "target-agent",
+                        "contentHash": "hash-only-warn",
+                        "alreadyManaged": false,
+                        "target": "codex",
+                    ]],
+                    "skills": [[
+                        "id": "only-warn",
+                        "title": "Only Warn",
+                        "status": "local-only",
+                        "selectionRequired": false,
+                        "variants": [[
+                            "id": "only-warn:hash-only-warn",
+                            "candidateId": "candidate:only-warn",
+                            "path": "/Users/me/.codex/skills/only-warn",
+                            "contentHash": "hash-only-warn",
+                            "selectedByDefault": true,
+                            "importable": true,
+                            "securityScan": [
+                                "status": "warnings",
+                                "coverage": "full",
+                                "warningCount": 1,
+                                "noteCount": 0,
+                                "rootContentHash": "hash-only-warn",
+                                "scannerRevision": "1",
+                            ],
+                        ]],
+                    ]],
+                    "importChoices": [],
+                ],
+            ],
+        ]]
+        let model = MainViewModel(bridgeClient: BridgeClient(), queryFacade: query, commandFacade: commands)
+        let container = ImportScreenContainer(state: state, mainViewModel: model)
+        container.setImportPageMode(.localScan)
+        await model.loadLocalImportGroups(path: nil, force: true)
+
+        let cards = try XCTUnwrap(container.snapshot(locale: Locale(identifier: "en"))?.content)
+        let failedCard = try XCTUnwrap(cards.first(where: { $0.id == "local:failed-group" }))
+        let warnCard = try XCTUnwrap(cards.first(where: { $0.id == "local:warn-group" }))
+
+        // Aggregated per-variant security scan takes worst status ("failed") and sums warningCount.
+        XCTAssertEqual(failedCard.securityScan?.status, "failed")
+        XCTAssertEqual(failedCard.securityScan?.coverage, "partial")
+        XCTAssertEqual(failedCard.securityScan?.warningCount, 3)
+        XCTAssertEqual(warnCard.securityScan?.status, "warnings")
+        XCTAssertEqual(warnCard.securityScan?.warningCount, 1)
+
+        // Both failed and warning cards are excluded from silent batch "Manage All".
+        XCTAssertTrue(container.batchManageableLocalScanCards(from: cards).isEmpty)
+
+        // Failed card blocks commit on both handleImportAction and direct importGroup.
+        XCTAssertTrue(ImportScreen.importActionIsDisabled(for: failedCard))
+        await container.handleImportAction(for: failedCard)
+        XCTAssertEqual(model.toast?.style, .error)
+        XCTAssertNil(container.screenState.securityReviewCardId)
+        XCTAssertTrue(commands.absorbCalls.isEmpty)
+
+        await container.importGroup(failedCard, acknowledgeSecurityWarnings: true)
+        XCTAssertTrue(commands.absorbCalls.isEmpty)
+        XCTAssertTrue(commands.importCalls.isEmpty)
+
+        // Warning-only card requires explicit review dialog rather than silent commit.
+        await container.handleImportAction(for: warnCard)
+        XCTAssertEqual(container.screenState.securityReviewCardId, warnCard.id)
+        XCTAssertTrue(commands.absorbCalls.isEmpty)
+
+        // Confirming review proceeds to absorbLocalScanSkill.
+        await container.continueSecurityReview()
+        XCTAssertEqual(commands.absorbCalls.map(\.candidateId), ["candidate:only-warn"])
+    }
+
     private func makeItem(
         id: String,
         title: String,
@@ -2919,14 +3358,78 @@ private struct RecordedCommitCall: Equatable {
     let enabledTargets: [String]
 }
 
+private struct RecordedAbsorbCall: Equatable {
+    let candidateId: String
+    let expectedContentHash: String
+    let targetIds: [String]
+    let commitStrategy: String?
+    let autoTag: String?
+    let matchedSourceId: String?
+    let matchKind: String?
+    let sourcePath: String?
+}
+
+private struct RecordedAdoptCall: Equatable {
+    let paths: [String]
+    let displayName: String?
+}
+
 private final class RecordingImportCommandFacade: DesktopCommandTransporting, @unchecked Sendable {
     private(set) var importCalls: [RecordedImportCall] = []
     private(set) var commitCalls: [RecordedCommitCall] = []
+    private(set) var absorbCalls: [RecordedAbsorbCall] = []
+    private(set) var adoptCalls: [RecordedAdoptCall] = []
     var importWarnings: [BridgeIssue] = []
     var commitWarnings: [BridgeIssue] = []
     var commitPayloads: [[String: Any]] = [["status": "ready", "sourceId": "local-skills"]]
     var importError: Error?
     var commitError: Error?
+
+    func adoptExternalSource(paths: [String], displayName: String?) async throws -> BridgeResponse {
+        adoptCalls.append(RecordedAdoptCall(paths: paths, displayName: displayName))
+        return BridgeResponse(
+            protocolVersion: "1",
+            requestId: nil,
+            command: .adoptExternalSource,
+            ok: true,
+            data: AnyCodable(["sourceId": "external-adopted"]),
+            warnings: [],
+            errors: []
+        )
+    }
+
+    func absorbLocalScanSkill(
+        candidateId: String,
+        expectedContentHash: String,
+        targetIds: [String],
+        commitStrategy: String?,
+        autoTag: String?,
+        matchedSourceId: String?,
+        matchKind: String?,
+        sourcePath: String?
+    ) async throws -> BridgeResponse {
+        absorbCalls.append(
+            RecordedAbsorbCall(
+                candidateId: candidateId,
+                expectedContentHash: expectedContentHash,
+                targetIds: targetIds,
+                commitStrategy: commitStrategy,
+                autoTag: autoTag,
+                matchedSourceId: matchedSourceId,
+                matchKind: matchKind,
+                sourcePath: sourcePath
+            )
+        )
+        return BridgeResponse(
+            protocolVersion: "1",
+            requestId: nil,
+            command: .absorbLocalScanSkill,
+            ok: true,
+            data: AnyCodable(["absorbedSources": []]),
+            warnings: [],
+            errors: []
+        )
+    }
 
     func importSource(locator: String, selectedSkills: [ImportSkillSelection], enabledTargets: [String]) async throws -> BridgeResponse {
         try await importSource(

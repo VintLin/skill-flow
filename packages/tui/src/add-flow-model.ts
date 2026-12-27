@@ -10,6 +10,7 @@ import { countActions, formatActionSummary, formatTargetName } from "@skill-flow
 import { formatGroupRef } from "@skill-flow/integration/utils/naming";
 
 export type AddFlowRequest = {
+  localMode?: "live" | "copy";
   locator: string;
   path?: string;
   requestedSkills?: string[];

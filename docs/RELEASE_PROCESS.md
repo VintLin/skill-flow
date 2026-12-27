@@ -111,62 +111,77 @@ git push origin HEAD
 gh run list --commit "$(git rev-parse HEAD)" --workflow ci.yml --limit 1
 ```
 
-## 6. 生成桌面发布产物
+## 6. 签名、公证与生成桌面产物
+
+正式发布使用 Developer ID Application。三种安装包分别保留 `com.skillflow.desktop.arm64`、`com.skillflow.desktop.x86_64`、`com.skillflow.desktop.universal`。更新器优先按安装包 ID 选择同架构 ZIP 和 DMG，Universal 安装在 Apple Silicon 上仍使用 Universal。
+
+### 6.1 本地配置
+
+在钥匙串访问中安装 Developer ID Application 证书及对应私钥。将以下占位符替换为自己的签名身份和团队 ID。首次运行 `store-credentials` 时按提示输入 Apple 账号的 App 专用密码。凭据只存钥匙串，禁止写入仓库或发布日志。
+
+```bash
+security find-identity -v -p codesigning
+export SKILLFLOW_SIGNING_IDENTITY='Developer ID Application: <组织名称> (<Team ID>)'
+export SKILLFLOW_TEAM_ID='<Team ID>'
+export SKILLFLOW_NOTARY_PROFILE='skillflow-release'
+xcrun notarytool store-credentials "$SKILLFLOW_NOTARY_PROFILE" \
+  --apple-id '<Apple ID>' --team-id "$SKILLFLOW_TEAM_ID"
+```
+
+后续只需设置上述环境变量。使用自定义钥匙串时，给 `store-credentials` 追加 `--keychain <路径>` 并设置 `SKILLFLOW_NOTARY_KEYCHAIN` 为相同路径。构建机需要能执行两种架构的 Node，Apple Silicon 上需具备 Rosetta。
+
+### 6.2 生成与回验
 
 ```bash
 scripts/release/release-github.sh all
-```
-
-该命令会构建桌面 app、生成三种架构的 `.dmg` 和 `.zip`、生成 `sha256.txt`，并校验架构。
-
-在没有 Apple Developer 证书的发布边界下，打包脚本仍必须：
-
-- 沿用各发布架构既有且跨版本稳定的 Bundle ID，避免重置现有安装身份与偏好设置。
-- 清除源码资源携带的 quarantine、下载来源和 ACL 扩展属性。
-- 使用稳定 designated requirement 完成 bundle 级 ad-hoc 签名并密封 `Info.plist` 与 Resources。
-- 通过 `codesign --verify --deep --strict`；不得退化为只有 linker signature 的裸可执行文件。
-
-首次安装仍可能需要 Finder → Open 确认未知开发者；同架构应用的后续替换不应再要求执行 `sudo xattr`。这套流程不宣称 Developer ID 或 Apple notarization。
-
-产物检查：
-
-```bash
-ls -lh dist/desktop-mac/arm64/
-ls -lh dist/desktop-mac/x86_64/
-ls -lh dist/desktop-mac/universal/
+dir=dist/desktop-mac/universal
+scripts/release/validate-mac-artifacts.sh "$dir/Skill Flow.app" arm64,x86_64 \
+  --require-signed --zip "$dir/Skill-Flow-universal.zip" --dmg "$dir/Skill-Flow-universal.dmg"
 cat dist/desktop-mac/sha256.txt
-codesign --verify --deep --strict --verbose=2 "dist/desktop-mac/universal/Skill Flow.app"
-codesign -dr - "dist/desktop-mac/universal/Skill Flow.app"
 ```
 
-如果只需要复查架构：
+- 三个构建入口 `package-desktop-mac.sh`、`build-desktop-mac.sh`、`release-github.sh` 均接受 `--sign-identity <身份>` 和 `--notary-profile <配置名>`，优先于环境变量。后两个脚本将选项放在架构和可选输出目录之后。
+- 脚本清理扩展属性，先重签内嵌 Mach-O，再签外层 App，启用 Hardened Runtime 与时间戳。Node 只允许 JIT 和未签名可执行内存。App 不启用沙盒，两者均禁止调试权限。签名后逐架构验证并运行 Node、npm、npx 和 desktop-bridge 探针。
+- App 通过临时 ZIP 提交公证。仅在 Apple 返回 `Accepted` 后装订票据并验证 Gatekeeper。最终 ZIP 与 DMG 都取自已装订的 App。DMG 单独签名、公证和装订。解压 ZIP、只读挂载 DMG 后核对内含 App 与原构建一致，最后生成校验和。
+- 验证脚本默认 `--mode auto`，也支持 `--mode adhoc` 和 `--mode signed`。`--require-signed` 强制使用签名模式。显式设置 `SKILLFLOW_TEAM_ID` 可锁定预期团队。
+
+### 6.3 无证书开发与诊断
 
 ```bash
-scripts/release/validate-mac-artifacts.sh "dist/desktop-mac/arm64/Skill Flow.app" arm64
-scripts/release/validate-mac-artifacts.sh "dist/desktop-mac/x86_64/Skill Flow.app" x86_64
-scripts/release/validate-mac-artifacts.sh "dist/desktop-mac/universal/Skill Flow.app" arm64,x86_64
+scripts/release/release-github.sh all --adhoc
+bash scripts/release/test-mac-packaging.sh
 ```
+
+无身份时默认 ad hoc。`--dev` 默认忽略环境中的签名身份，`--adhoc` 明确禁用 Developer ID 和公证。ad hoc 保留稳定的 designated requirement，适用于开发与 PR 验证，首次安装仍可能需要手动确认。提供身份但未配置公证或传入 `--skip-notarize` 时仅签名，可用 `--mode signed --skip-notary-check` 本地排查。上述产物无法通过正式发布门禁。
 
 ## 7. 发布 GitHub Release
 
-如果第 6 步刚成功：
+### 7.1 GitHub Actions
+
+在 `macos-release` 环境配置下列 Secrets，并限制可部署的受信任引用和审批人。签名前确认 tag 指向已通过 CI 的发布提交。
+
+| Secret | 内容 |
+| --- | --- |
+| `MAC_CERTIFICATE_BASE64` | Developer ID Application 身份导出的加密 .p12 的 Base64 |
+| `MAC_CERTIFICATE_PASSWORD` | .p12 导出密码 |
+| `SKILLFLOW_SIGNING_IDENTITY` | 签名身份全名或证书指纹 |
+| `APPLE_TEAM_ID` | 预期签名团队 ID |
+| `APPLE_ID` | 公证账号 |
+| `APPLE_APP_SPECIFIC_PASSWORD` | 公证账号的 App 专用密码 |
+
+推送 `v*` tag 会触发 `.github/workflows/release-desktop-mac.yml`。手动运行时填写已存在的 tag，工作流会检出该 tag 并核对版本和发布记录。macOS 15 runner 临时导入身份并配置公证，构建完成或失败都会清理钥匙串。发布前再次检查全部产物。PR 的 `ci.yml` 不使用这些凭据。自动发布成功后无需再执行本地发布。
+
+### 7.2 本地发布
+
+已完成第 6 步时复用产物，否则省略 `--skip-build` 并设置好签名与公证环境变量。
 
 ```bash
 scripts/release/publish-github-release.sh --skip-build
 ```
 
-如果还没有生成产物，也可以直接运行：
+无论是否跳过构建，脚本都会在调用 GitHub 前检查三种生产 Bundle ID、版本、团队、签名、公证、ZIP、DMG 和总校验清单。保留各架构的原始 App 供回验。只有明确传入 `--allow-adhoc` 才允许发布 ad hoc 测试包，此选项会实际上传，正式发布禁用。
 
-```bash
-scripts/release/publish-github-release.sh
-```
-
-脚本行为：
-
-- 使用 `apps/cli/package.json` 计算 tag。
-- 使用 `releases/RELEASE_v<version>.md` 作为 release notes。
-- 如果 GitHub Release 已存在，会更新 notes 并覆盖上传资产。
-- 如果 GitHub Release 不存在，会以当前 `HEAD` 创建 release。
+脚本使用 CLI 版本和对应发布记录。如 Release 已存在会更新说明并覆盖资产，否则以当前 `HEAD` 创建 Release。
 
 发布后验证：
 

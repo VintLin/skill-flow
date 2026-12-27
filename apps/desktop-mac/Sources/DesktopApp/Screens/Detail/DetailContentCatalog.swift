@@ -87,6 +87,8 @@ struct DetailContentCatalog: Sendable {
         let skills: [SkillContext]
         let gitHubRepo: GitHubRepo?
         let editableSkillDocuments: Bool
+        let isLiveLocalSource: Bool
+        let prefersNormalizedSkillName: Bool
 
         init(
             sourceId: String,
@@ -94,7 +96,9 @@ struct DetailContentCatalog: Sendable {
             fileTreeTitle: String,
             skills: [SkillContext],
             gitHubRepo: GitHubRepo?,
-            editableSkillDocuments: Bool = false
+            editableSkillDocuments: Bool = false,
+            isLiveLocalSource: Bool = false,
+            prefersNormalizedSkillName: Bool = false
         ) {
             self.sourceId = sourceId
             self.groupPath = groupPath
@@ -102,6 +106,8 @@ struct DetailContentCatalog: Sendable {
             self.skills = skills
             self.gitHubRepo = gitHubRepo
             self.editableSkillDocuments = editableSkillDocuments
+            self.isLiveLocalSource = isLiveLocalSource
+            self.prefersNormalizedSkillName = prefersNormalizedSkillName
         }
     }
 
@@ -175,7 +181,8 @@ struct DetailContentCatalog: Sendable {
                 for: path,
                 groupPath: context.groupPath,
                 gitHubRepo: context.gitHubRepo,
-                isEditable: context.editableSkillDocuments
+                isEditable: context.editableSkillDocuments,
+                isLiveLocalSource: context.isLiveLocalSource
             )
         } ?? [
             DocumentTab(
@@ -188,10 +195,21 @@ struct DetailContentCatalog: Sendable {
                 externalURL: nil
             )
         ]
-        let title = folderPath.flatMap { URL(fileURLWithPath: $0).lastPathComponent.nonEmpty }
-            ?? skill.title?.nonEmpty
-            ?? skill.name.nonEmpty
-            ?? skill.linkName
+        let folderName = folderPath.flatMap { URL(fileURLWithPath: $0).lastPathComponent.nonEmpty }
+        let title: String
+        if context.prefersNormalizedSkillName || context.isLiveLocalSource {
+            title = skill.title?.nonEmpty
+                ?? skill.projectedName?.nonEmpty
+                ?? DetailLogic.sanitizedDetailTitle(skill.name)
+                ?? skill.linkName.nonEmpty
+                ?? folderName
+                ?? skill.linkName
+        } else {
+            title = folderName
+                ?? skill.title?.nonEmpty
+                ?? skill.name.nonEmpty
+                ?? skill.linkName
+        }
         let relativeFolderPath = context.groupPath.flatMap { basePath in
             folderPath.flatMap { Self.relativePath(from: basePath, to: $0) }
         } ?? skill.relativePath
@@ -213,7 +231,8 @@ struct DetailContentCatalog: Sendable {
         for skillFilePath: String,
         groupPath: String?,
         gitHubRepo: GitHubRepo?,
-        isEditable: Bool = false
+        isEditable: Bool = false,
+        isLiveLocalSource: Bool = false
     ) -> [DocumentTab] {
         var tabs: [DocumentTab] = [
             placeholderDocumentTab(
@@ -222,7 +241,8 @@ struct DetailContentCatalog: Sendable {
                 path: skillFilePath,
                 groupPath: groupPath,
                 gitHubRepo: gitHubRepo,
-                isEditable: isEditable
+                isEditable: isEditable,
+                isLiveLocalSource: isLiveLocalSource
             )
         ]
 
@@ -271,9 +291,16 @@ struct DetailContentCatalog: Sendable {
         path: String,
         groupPath: String?,
         gitHubRepo: GitHubRepo?,
-        isEditable: Bool = false
+        isEditable: Bool = false,
+        isLiveLocalSource: Bool = false
     ) -> DocumentTab {
-        DocumentTab(
+        let canEdit = isEditable && !isLiveLocalSource && title == "SKILL.md"
+        let reason: String? = {
+            if canEdit { return nil }
+            if isLiveLocalSource { return nil }
+            return "Only managed local SKILL.md files can be edited."
+        }()
+        return DocumentTab(
             id: id,
             title: title,
             path: path,
@@ -282,8 +309,8 @@ struct DetailContentCatalog: Sendable {
             renderCacheKey: files.renderCacheKey(for: path),
             externalURL: gitHubDocumentURL(path: path, groupPath: groupPath, gitHubRepo: gitHubRepo),
             isLoaded: false,
-            isEditable: isEditable && title == "SKILL.md",
-            readOnlyReason: isEditable ? nil : "Only managed local SKILL.md files can be edited."
+            isEditable: canEdit,
+            readOnlyReason: reason
         )
     }
 
