@@ -105,7 +105,7 @@ struct EditableGroupTagSection: View {
                 tagRow(items: tagItems, showsDeleteControls: isDeleteMode)
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(maxWidth: .infinity, minHeight: pillHeight, maxHeight: pillHeight, alignment: .leading)
     }
 
     private var shouldShowAddButton: Bool {
@@ -263,25 +263,28 @@ struct EditableGroupTagSection: View {
                 }
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(maxWidth: .infinity, minHeight: pillHeight, maxHeight: pillHeight, alignment: .leading)
+        .contentShape(Rectangle())
         .clipped()
     }
 
     private func editableSelectableTag(_ item: GroupTagDisplayItem) -> some View {
-        tagTextLabel(item)
-            .onTapGesture {
-                onSelect?(item)
+        Button {
+            onSelect?(item)
+        } label: {
+            tagTextLabel(item)
+        }
+        .buttonStyle(.plain)
+        .help("#\(item.title)")
+        .onHover { isHovering in
+            guard canAddMore, !isDeleteMode else { return }
+            if isHovering {
+                cancelHoverCollapse()
+                hoveredEditableTagID = item.id
+            } else {
+                scheduleHoverCollapse()
             }
-            .accessibilityAddTraits(.isButton)
-            .onHover { isHovering in
-                guard canAddMore, !isDeleteMode else { return }
-                if isHovering {
-                    cancelHoverCollapse()
-                    hoveredEditableTagID = item.id
-                } else {
-                    scheduleHoverCollapse()
-                }
-            }
+        }
     }
 
     private func scheduleHoverCollapse() {
@@ -305,6 +308,8 @@ struct EditableGroupTagSection: View {
         Text("#\(item.title)")
             .font(.system(size: fontSize, weight: .regular))
             .foregroundStyle(AppTheme.brand(for: item.accent, in: theme))
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
             .padding(.horizontal, GroupCardTagMetrics.horizontalPadding)
             .padding(.vertical, GroupCardTagMetrics.verticalPadding)
             .contentShape(Rectangle())

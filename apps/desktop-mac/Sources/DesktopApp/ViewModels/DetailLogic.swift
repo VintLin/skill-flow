@@ -125,7 +125,10 @@ final class DetailLogic {
             scheduleDetailContentWarmupIfNeeded(input: input)
         }
 
-        let summaryLeafsById = Dictionary(uniqueKeysWithValues: summary.leafs.map { ($0.id, $0) })
+        let summaryLeafsById = Dictionary(
+            summary.leafs.map { ($0.id, $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
         var leafPayloadsById: [String: [String: Any]] = [:]
         leafPayloadsById.reserveCapacity(leafPayloads.count)
         for lp in leafPayloads {
@@ -482,18 +485,28 @@ final class DetailLogic {
         let sourcePayload = payload["source"] as? [String: Any] ?? [:]
         let leafPayloads = payload["leafs"] as? [[String: Any]] ?? []
         let sourceSnapshot = BridgePayloadDecoder.sourceSnapshot(from: payload["sourceSnapshot"] as? [String: Any])
-        let preferredLeafIds = uniqueSorted(leafPayloads.compactMap { $0["id"] as? String }).isEmpty
-            ? summary.leafs.map(\.id)
-            : uniqueSorted(leafPayloads.compactMap { $0["id"] as? String })
+        let inspectedLeafIds = uniqueSorted(leafPayloads.compactMap { $0["id"] as? String })
+        let preferredLeafIds = inspectedLeafIds.isEmpty ? summary.leafs.map(\.id) : inspectedLeafIds
         let groupPath = input.fallbackGroupPath
         let gitHubRepoContext = input.gitHubRepoContext
         let projectedNamesByLeafId = input.projectedNamesByLeafId
+        let summaryLeafsById = Dictionary(
+            summary.leafs.map { ($0.id, $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        var leafPayloadsById: [String: [String: Any]] = [:]
+        leafPayloadsById.reserveCapacity(leafPayloads.count)
+        for lp in leafPayloads {
+            if let id = lp["id"] as? String, leafPayloadsById[id] == nil {
+                leafPayloadsById[id] = lp
+            }
+        }
         let leaves = preferredLeafIds.compactMap { leafId -> PreparedDetailLeafInput? in
-            guard let leaf = summary.leafs.first(where: { $0.id == leafId }) else {
+            guard let leaf = summaryLeafsById[leafId] else {
                 return nil
             }
 
-            let leafPayload = leafPayloads.first(where: { ($0["id"] as? String) == leafId }) ?? [:]
+            let leafPayload = leafPayloadsById[leafId] ?? [:]
             return PreparedDetailLeafInput(
                 id: leaf.id,
                 linkName: leafPayload["linkName"] as? String ?? leaf.linkName,

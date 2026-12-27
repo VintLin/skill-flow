@@ -24,14 +24,6 @@ private enum GroupCardActionMenuPlacement {
     }
 }
 
-private struct GroupCardActionButtonFrameKey: PreferenceKey {
-    static let defaultValue: CGRect = .zero
-
-    static func reduce(value: inout CGRect, nextValue: () -> CGRect) {
-        value = nextValue()
-    }
-}
-
 enum GroupCardActionFrameTracking {
     static func shouldMeasure(isHovered: Bool, isMenuOpen: Bool) -> Bool {
         isHovered || isMenuOpen
@@ -509,7 +501,6 @@ struct SharedGroupCard: View {
     @State private var isDeletingTags = false
     @State private var isTagStripHovered = false
     @State private var actionMenuPlacement: GroupCardActionMenuPlacement = .below
-    @State private var actionButtonFrame: CGRect = .zero
     @State private var openOverflowSection: BodySection?
 
     private static let decimalNumberFormatter: NumberFormatter = {
@@ -739,6 +730,16 @@ struct SharedGroupCard: View {
                 openOverflowSection = nil
             }
         }
+        .onChange(of: canDeleteGroupTags) { _, canDelete in
+            if !canDelete, isDeletingTags {
+                isDeletingTags = false
+            }
+        }
+        .onChange(of: groupTagItems.isEmpty) { _, isEmpty in
+            if isEmpty, isDeletingTags {
+                isDeletingTags = false
+            }
+        }
         .opacity(busyContentOpacity)
         .modifier(ConditionalBlurModifier(isBlurred: isBusy && !displayMode.isLocalDiscovery, radius: 0.8))
         .padding(scale.cardInset)
@@ -844,12 +845,13 @@ struct SharedGroupCard: View {
             HStack(alignment: .top, spacing: 8) {
                 VStack(alignment: .leading, spacing: scale.headerSpacing) {
                     if let onOpen {
-                        headerPrimaryButtonLabel
-                            .onTapGesture {
-                                guard !isBusy else { return }
-                                onOpen()
-                            }
-                            .accessibilityAddTraits(.isButton)
+                        Button {
+                            onOpen()
+                        } label: {
+                            headerPrimaryButtonLabel
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(isBusy)
                     } else {
                         headerPrimaryContent
                     }
@@ -877,7 +879,7 @@ struct SharedGroupCard: View {
     private var groupNoteHeaderRow: some View {
         if let note = groupNoteText {
             let condensed = Self.condensedNoteText(note)
-            HStack(spacing: 5) {
+            let labelView = HStack(spacing: 5) {
                 Image(systemName: "note.text")
                     .font(.system(size: 10, weight: .medium))
                     .foregroundStyle(AppTheme.textMuted(for: theme).opacity(0.75))
@@ -894,11 +896,19 @@ struct SharedGroupCard: View {
                 alignment: .leading
             )
             .contentShape(Rectangle())
-            .onTapGesture {
-                guard onOpen != nil, !isBusy else { return }
-                onOpen?()
-            }
             .help(note)
+
+            if let onOpen {
+                Button {
+                    onOpen()
+                } label: {
+                    labelView
+                }
+                .buttonStyle(.plain)
+                .disabled(isBusy)
+            } else {
+                labelView
+            }
         } else {
             Color.clear
                 .frame(
@@ -1173,24 +1183,30 @@ struct SharedGroupCard: View {
                     statPlaceholder(width: 38)
                 }
                 if let githubURL = card.stats.githubURL {
-                    statIcon(.github)
-                        .contentShape(Rectangle())
-                        .onTapGesture {
-                            if let url = URL(string: githubURL) {
-                                NSWorkspace.shared.open(url)
-                            }
+                    Button {
+                        if let url = URL(string: githubURL) {
+                            NSWorkspace.shared.open(url)
                         }
-                        .accessibilityAddTraits(.isButton)
+                    } label: {
+                        statIcon(.github)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help(githubURL)
+                    .accessibilityLabel("GitHub")
                 } else if showsLoadingStatPlaceholders {
                     statPlaceholder(width: 16)
                 }
                 if let groupPath = card.groupPath ?? card.stats.localPath {
-                    statIcon(.localFile)
-                        .contentShape(Rectangle())
-                        .onTapGesture {
-                            openPath(groupPath)
-                        }
-                        .accessibilityAddTraits(.isButton)
+                    Button {
+                        openPath(groupPath)
+                    } label: {
+                        statIcon(.localFile)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help(groupPath)
+                    .accessibilityLabel(groupPath)
                 } else if showsLoadingStatPlaceholders {
                     statPlaceholder(width: 16)
                 }
@@ -1203,21 +1219,23 @@ struct SharedGroupCard: View {
     }
 
     private var pinButton: some View {
-        actionIcon(shouldShowPinnedIcon ? .pin : .more, size: 12)
-            .foregroundStyle(shouldShowPinnedIcon ? AppTheme.brand(for: accent, in: theme) : AppTheme.textMuted(for: theme))
-            .frame(width: 22, height: 22)
-            .contentShape(Rectangle())
-            .onTapGesture {
-                guard !isBusy && !isConfigurationReadOnly else { return }
-                actionMenuPlacement = resolvedActionMenuPlacementFromMouse()
-                isActionMenuOpen.toggle()
+        Button {
+            actionMenuPlacement = resolvedActionMenuPlacementFromMouse()
+            isActionMenuOpen.toggle()
+        } label: {
+            actionIcon(shouldShowPinnedIcon ? .pin : .more, size: 12)
+                .foregroundStyle(shouldShowPinnedIcon ? AppTheme.brand(for: accent, in: theme) : AppTheme.textMuted(for: theme))
+                .frame(width: 22, height: 22)
+                .contentShape(Rectangle())
+        }
+        .desktopGridCompactButton(isEnabled: !isBusy && !isConfigurationReadOnly)
+        .disabled(isBusy || isConfigurationReadOnly)
+        .accessibilityLabel(card.isPinned ? t("group_card.action.unpin") : t("group_card.action.pin"))
+        .onHover { isHovering in
+            if card.isPinned && isActionButtonHovered != isHovering {
+                isActionButtonHovered = isHovering
             }
-            .accessibilityAddTraits(.isButton)
-            .onHover { isHovering in
-                if card.isPinned && isActionButtonHovered != isHovering {
-                    isActionButtonHovered = isHovering
-                }
-            }
+        }
             .popover(
                 isPresented: $isActionMenuOpen,
                 attachmentAnchor: actionMenuPlacement.attachmentAnchor,
@@ -1536,31 +1554,45 @@ struct SharedGroupCard: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .onHover { hovering in
+            guard summaryKind == .editableTags else { return }
+            if hovering {
+                if canCreateGroupTag && !isTagStripHovered {
+                    isTagStripHovered = true
+                }
+            } else if isTagStripHovered && !isEditingTags && !isDeletingTags {
+                isTagStripHovered = false
+            }
+        }
     }
 
     private var compactSelectableTagRow: some View {
         HStack(spacing: GroupCardTagMetrics.rowSpacing) {
             ForEach(groupTagItems) { item in
-                Text("#\(item.title)")
-                    .font(.system(size: GroupCardTagMetrics.fontSize, weight: .regular))
-                    .foregroundStyle(AppTheme.brand(for: item.accent, in: theme))
-                    .lineLimit(1)
-                    .padding(.horizontal, GroupCardTagMetrics.horizontalPadding)
-                    .padding(.vertical, GroupCardTagMetrics.verticalPadding)
-                    .contentShape(Rectangle())
-                    .onTapGesture {
-                        onSelectGroupTag?(item)
-                    }
-                    .accessibilityAddTraits(.isButton)
+                Button {
+                    onSelectGroupTag?(item)
+                } label: {
+                    Text("#\(item.title)")
+                        .font(.system(size: GroupCardTagMetrics.fontSize, weight: .regular))
+                        .foregroundStyle(AppTheme.brand(for: item.accent, in: theme))
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .padding(.horizontal, GroupCardTagMetrics.horizontalPadding)
+                        .padding(.vertical, GroupCardTagMetrics.verticalPadding)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("#\(item.title)")
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(
+            maxWidth: .infinity,
+            minHeight: GroupCardTagMetrics.pillHeight,
+            maxHeight: GroupCardTagMetrics.pillHeight,
+            alignment: .leading
+        )
+        .contentShape(Rectangle())
         .clipped()
-        .onHover { hovering in
-            if hovering && canCreateGroupTag {
-                isTagStripHovered = true
-            }
-        }
     }
 
     private var readOnlyTagRow: some View {
@@ -1799,7 +1831,8 @@ struct SharedGroupCard: View {
 
         return GroupCardOverflowRow(
             showsSectionTitles: displayMode.showsSectionTitles,
-            isOverflowing: rowFit.isOverflowing,
+            estimatedOverflow: rowFit.isOverflowing,
+            hasHiddenItems: visibleTargets.count < card.targets.count,
             rowSpacing: scale.rowSpacing,
             height: scale.targetScrollerHeight,
             fadeWidth: scale.fadeWidth,
@@ -1854,7 +1887,8 @@ struct SharedGroupCard: View {
 
         return GroupCardOverflowRow(
             showsSectionTitles: displayMode.showsSectionTitles,
-            isOverflowing: rowFit.isOverflowing,
+            estimatedOverflow: rowFit.isOverflowing,
+            hasHiddenItems: visibleSkills.count < card.skills.count,
             rowSpacing: scale.rowSpacing,
             height: scale.chipHeight,
             fadeWidth: scale.fadeWidth,
@@ -1898,6 +1932,9 @@ struct SharedGroupCard: View {
 
     @ViewBuilder
     private func inlineTargetChip(_ target: GroupCardTarget, isReadOnly: Bool) -> some View {
+        let helpText = target.selectionState == .partial
+            ? t("virtual_group.agent.partial_tooltip", target.label)
+            : target.label
         let view = targetToggle(
             targetId: target.id,
             fallbackText: target.shortLabel,
@@ -1905,36 +1942,42 @@ struct SharedGroupCard: View {
             selectionState: target.selectionState
         )
         if isReadOnly {
-            view.accessibilityLabel(target.label)
-        } else {
             view
-                .contentShape(RoundedRectangle(cornerRadius: scale.cornerRadius - 2))
-                .onTapGesture {
-                    guard !isBusy else { return }
-                    let nextEnabled = target.selectionState != .all
-                    let expectedCurrentEnabled = target.selectionState == .all
-                    onToggleTarget(target.id, nextEnabled, expectedCurrentEnabled)
-                }
                 .accessibilityLabel(target.label)
-                .accessibilityAddTraits(.isButton)
+                .help(helpText)
+        } else {
+            Button {
+                let nextEnabled = target.selectionState != .all
+                let expectedCurrentEnabled = target.selectionState == .all
+                onToggleTarget(target.id, nextEnabled, expectedCurrentEnabled)
+            } label: {
+                view
+            }
+            .desktopGridCompactButton(isEnabled: !isBusy)
+            .disabled(isBusy)
+            .accessibilityLabel(target.label)
+            .accessibilityValue(switchLabel(target.selectionState == .all ? .full : (target.selectionState == .partial ? .partial : .empty)))
+            .help(helpText)
         }
     }
 
     private func inlineSkillChip(_ skill: GroupCardSkill) -> some View {
-        skillToggle(
-            skill.label,
-            sourceTitle: skill.sourceTitle,
-            highlightQuery: skill.highlightQuery,
-            privateNote: skill.privateNote,
-            isOn: skill.isEnabled
-        )
-        .contentShape(RoundedRectangle(cornerRadius: scale.cornerRadius - 2))
-        .onTapGesture {
-            guard !isBusy else { return }
+        Button {
             onToggleSkill(skill.id, !skill.isEnabled)
+        } label: {
+            skillToggle(
+                skill.label,
+                sourceTitle: skill.sourceTitle,
+                highlightQuery: skill.highlightQuery,
+                privateNote: skill.privateNote,
+                isOn: skill.isEnabled
+            )
         }
+        .desktopGridCompactButton(isEnabled: !isBusy)
+        .disabled(isBusy)
         .accessibilityLabel(skill.label)
-        .accessibilityAddTraits(.isButton)
+        .accessibilityValue(switchLabel(skill.isEnabled ? .full : .empty))
+        .modifier(OptionalHelpModifier(text: skill.privateNote))
     }
 
     private func compactRowOverflowAndVisibleCount(
@@ -1953,7 +1996,7 @@ struct SharedGroupCard: View {
             + CGFloat(count) * scale.targetSize
             + CGFloat(max(0, count - 1)) * scale.rowSpacing
         let isOverflowing = totalWidth > availableWidth + 0.5
-        let remainingForVisible = max(0, availableWidth + scale.targetSize - leadingWidth)
+        let remainingForVisible = max(0, availableWidth + 140 - leadingWidth)
         let visibleCount = max(1, Int(ceil(remainingForVisible / itemPitch)) + 1)
         return (isOverflowing, min(count, visibleCount))
     }
@@ -1970,7 +2013,8 @@ struct SharedGroupCard: View {
         let availableWidth = max(120, estimatedCardWidth - (scale.cardInset * 2))
         let leadingWidth: CGFloat = isReadOnly ? 0 : (scale.triStateWidth + scale.rowSpacing)
         let horizontalPadding = max(6, scale.cardInset - 2) * 2
-        let sliceLimit = availableWidth + 56
+        let noteIndicatorWidth = GroupCardTextWidthCache.noteIconWidth + 5
+        let sliceLimit = availableWidth + 140
         var currentWidth = leadingWidth
         var isOverflowing = false
         var visibleCount = 0
@@ -1978,8 +2022,8 @@ struct SharedGroupCard: View {
         for (index, skill) in skills.enumerated() {
             let labelWidth = GroupCardTextWidthCache.width(for: skill.label, fontSize: scale.chipFontSize)
             var chipWidth = labelWidth + horizontalPadding
-            if let note = skill.privateNote, !note.isEmpty {
-                chipWidth += 15
+            if let note = skill.privateNote?.trimmingCharacters(in: .whitespacesAndNewlines), !note.isEmpty {
+                chipWidth += noteIndicatorWidth
             }
             if let sourceTitle = skill.sourceTitle, !sourceTitle.isEmpty {
                 let badgeWidth = min(96, GroupCardTextWidthCache.width(for: sourceTitle, fontSize: max(9, scale.chipFontSize - 2)) + 8)
@@ -2012,27 +2056,29 @@ struct SharedGroupCard: View {
     ) -> some View {
         HStack(spacing: 8) {
             if isOverflowing {
-                sectionHeaderLabel(title: title, isOverflowing: true)
-                    .onTapGesture {
-                        openOverflowSection = section
-                    }
-                    .accessibilityAddTraits(.isButton)
-                    .popover(
-                        isPresented: overflowPopoverBinding(for: section),
-                        attachmentAnchor: .rect(.bounds),
-                        arrowEdge: .top
-                    ) {
-                        overflowPopover(
-                            title: title,
-                            selection: selection,
-                            items: itemsProvider(),
-                            compact: compact,
-                            loading: loading,
-                            isReadOnly: isReadOnly,
-                            onToggleAll: onToggleAll,
-                            action: action
-                        )
-                    }
+                Button {
+                    openOverflowSection = section
+                } label: {
+                    sectionHeaderLabel(title: title, isOverflowing: true)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(title)
+                .popover(
+                    isPresented: overflowPopoverBinding(for: section),
+                    attachmentAnchor: .rect(.bounds),
+                    arrowEdge: .top
+                ) {
+                    overflowPopover(
+                        title: title,
+                        selection: selection,
+                        items: itemsProvider(),
+                        compact: compact,
+                        loading: loading,
+                        isReadOnly: isReadOnly,
+                        onToggleAll: onToggleAll,
+                        action: action
+                    )
+                }
             } else {
                 sectionHeaderLabel(title: title, isOverflowing: false)
             }
@@ -2070,32 +2116,6 @@ struct SharedGroupCard: View {
                 }
             }
         )
-    }
-
-    @ViewBuilder
-    private func sectionItemRow(
-        selection: SelectionState,
-        items: [RowItem],
-        compact: Bool,
-        loading: Bool,
-        isReadOnly: Bool = false,
-        onToggleAll: @escaping () -> Void,
-        action: @escaping (String, Bool, Bool) -> Void
-    ) -> some View {
-        HStack(spacing: scale.rowSpacing) {
-            if !isReadOnly {
-                triStateSwitch(selection, loading: false, action: onToggleAll)
-            }
-            if loading {
-                ForEach(0..<3, id: \.self) { _ in
-                    loadingPill
-                }
-            } else {
-                ForEach(items, id: \.id) { item in
-                    sectionItemView(item: item, compact: compact, isReadOnly: isReadOnly, action: action)
-                }
-            }
-        }
     }
 
     @ViewBuilder
@@ -2419,26 +2439,27 @@ struct SharedGroupCard: View {
     }
 
     private func triStateSwitch(_ selection: SelectionState, loading: Bool, action: @escaping () -> Void) -> some View {
-        ZStack {
-            RoundedRectangle(cornerRadius: scale.cornerRadius - 2)
-                .fill(switchFill(selection))
-            if loading {
-                ProgressView()
-                    .controlSize(.small)
-                    .tint(switchText(selection))
-            } else {
-                Text(switchLabel(selection))
-                    .font(.system(size: scale.triStateFontSize, weight: .bold))
-                    .foregroundStyle(switchText(selection))
-            }
-        }
-        .frame(width: scale.triStateWidth, height: scale.triStateHeight)
-        .contentShape(RoundedRectangle(cornerRadius: scale.cornerRadius - 2))
-        .onTapGesture {
-            guard !isOperationBusy && !isConfigurationReadOnly else { return }
+        Button {
             action()
+        } label: {
+            ZStack {
+                RoundedRectangle(cornerRadius: scale.cornerRadius - 2)
+                    .fill(switchFill(selection))
+                if loading {
+                    ProgressView()
+                        .controlSize(.small)
+                        .tint(switchText(selection))
+                } else {
+                    Text(switchLabel(selection))
+                        .font(.system(size: scale.triStateFontSize, weight: .bold))
+                        .foregroundStyle(switchText(selection))
+                }
+            }
+            .frame(width: scale.triStateWidth, height: scale.triStateHeight)
         }
-        .accessibilityAddTraits(.isButton)
+        .desktopGridCompactButton(isEnabled: !isOperationBusy && !isConfigurationReadOnly)
+        .disabled(isOperationBusy || isConfigurationReadOnly)
+        .accessibilityLabel(switchLabel(selection))
     }
 
     private var loadingPill: some View {
@@ -2479,19 +2500,6 @@ struct SharedGroupCard: View {
 
     private func countText(_ value: Int) -> String {
         Self.decimalNumberFormatter.string(from: NSNumber(value: value)) ?? String(value)
-    }
-
-    private func cardScroller<Content: View>(
-        height: CGFloat,
-        @ViewBuilder content: @escaping () -> Content
-    ) -> some View {
-        SharedHorizontalFadeScroll(
-            height: height,
-            fadeWidth: scale.fadeWidth,
-            fill: AppTheme.groupCardFill(for: theme),
-            contentPadding: scale.cardInset,
-            content: content
-        )
     }
 
     private var dashedDivider: some View {
@@ -2574,29 +2582,6 @@ struct SharedGroupCard: View {
         let estimatedMenuHeight: CGFloat = 180
         let spaceBelow = mouseLocation.y - screen.visibleFrame.minY
         let spaceAbove = screen.visibleFrame.maxY - mouseLocation.y
-        if spaceBelow >= estimatedMenuHeight {
-            return .below
-        }
-        if spaceAbove >= estimatedMenuHeight {
-            return .above
-        }
-        return spaceBelow >= spaceAbove ? .below : .above
-    }
-
-    private func resolvedActionMenuPlacement() -> GroupCardActionMenuPlacement {
-        guard !actionButtonFrame.equalTo(.zero) else {
-            return .below
-        }
-
-        let probePoint = CGPoint(x: actionButtonFrame.midX, y: actionButtonFrame.midY)
-        guard let screen = NSScreen.screens.first(where: { $0.frame.contains(probePoint) }) else {
-            return .below
-        }
-
-        let estimatedMenuHeight: CGFloat = 180
-        let spaceBelow = actionButtonFrame.minY - screen.visibleFrame.minY
-        let spaceAbove = screen.visibleFrame.maxY - actionButtonFrame.maxY
-
         if spaceBelow >= estimatedMenuHeight {
             return .below
         }
@@ -3131,6 +3116,7 @@ private struct DashedDividerLine: Shape {
     }
 }
 
+@MainActor
 private enum GroupCardStatIcon {
     case skills
     case downloads
@@ -3163,6 +3149,13 @@ private enum GroupCardTextWidthCache {
 
     private static var cache: [Key: CGFloat] = [:]
     private static var fontsByTenths: [Int: NSFont] = [:]
+    static let noteIconWidth: CGFloat = {
+        let config = NSImage.SymbolConfiguration(pointSize: 9.5, weight: .medium)
+        let width = NSImage(systemSymbolName: "note.text", accessibilityDescription: nil)?
+            .withSymbolConfiguration(config)?
+            .size.width ?? 12.5
+        return ceil(max(12.0, width))
+    }()
 
     static func width(for text: String, fontSize: CGFloat) -> CGFloat {
         let tenths = Int((fontSize * 10).rounded())
@@ -3213,6 +3206,12 @@ private struct ConditionalSkillsCollapseAnimation: ViewModifier {
     }
 }
 
+@MainActor
+private final class StripOverflowMetrics {
+    var containerWidth: CGFloat = 0
+    var contentWidth: CGFloat = 0
+}
+
 struct SharedHorizontalFadeScroll<Content: View>: View {
     let height: CGFloat
     let fadeWidth: CGFloat
@@ -3222,14 +3221,28 @@ struct SharedHorizontalFadeScroll<Content: View>: View {
     var onOverflowChanged: ((Bool) -> Void)? = nil
     @ViewBuilder let content: () -> Content
 
+    @State private var metrics = StripOverflowMetrics()
+
     var body: some View {
         Color.clear
             .frame(maxWidth: .infinity)
             .frame(height: height)
+            .onGeometryChange(for: CGFloat.self) { proxy in
+                proxy.size.width
+            } action: { newWidth in
+                metrics.containerWidth = newWidth
+                reportOverflowIfMeasured()
+            }
             .overlay(alignment: .leading) {
                 content()
                     .padding(.horizontal, contentPadding)
                     .fixedSize(horizontal: true, vertical: false)
+                    .onGeometryChange(for: CGFloat.self) { proxy in
+                        proxy.size.width
+                    } action: { newWidth in
+                        metrics.contentWidth = newWidth
+                        reportOverflowIfMeasured()
+                    }
             }
             .overlay(alignment: .trailing) {
                 if showsTrailingFade {
@@ -3246,13 +3259,22 @@ struct SharedHorizontalFadeScroll<Content: View>: View {
                     .allowsHitTesting(false)
                 }
             }
+            .contentShape(Rectangle())
             .clipped()
+    }
+
+    private func reportOverflowIfMeasured() {
+        guard let onOverflowChanged, metrics.containerWidth > 0, metrics.contentWidth > 0 else {
+            return
+        }
+        onOverflowChanged(metrics.contentWidth > metrics.containerWidth + 0.5)
     }
 }
 
 private struct GroupCardOverflowRow<Header: View, RowContent: View>: View {
     let showsSectionTitles: Bool
-    let isOverflowing: Bool
+    let estimatedOverflow: Bool
+    let hasHiddenItems: Bool
     let rowSpacing: CGFloat
     let height: CGFloat
     let fadeWidth: CGFloat
@@ -3262,10 +3284,16 @@ private struct GroupCardOverflowRow<Header: View, RowContent: View>: View {
     @ViewBuilder let header: (Bool) -> Header
     @ViewBuilder let content: () -> RowContent
 
+    @State private var measuredOverflow: Bool?
+
+    private var effectiveOverflow: Bool {
+        hasHiddenItems || (measuredOverflow ?? estimatedOverflow)
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: rowSpacing) {
-            if showsSectionTitles || isOverflowing {
-                header(isOverflowing)
+            if showsSectionTitles || effectiveOverflow {
+                header(effectiveOverflow)
             }
 
             SharedHorizontalFadeScroll(
@@ -3273,7 +3301,13 @@ private struct GroupCardOverflowRow<Header: View, RowContent: View>: View {
                 fadeWidth: fadeWidth,
                 fill: fill,
                 contentPadding: contentPadding,
-                showsTrailingFade: isOverflowing,
+                showsTrailingFade: effectiveOverflow,
+                onOverflowChanged: { isOverflowing in
+                    let current = measuredOverflow ?? estimatedOverflow
+                    if current != isOverflowing {
+                        measuredOverflow = isOverflowing
+                    }
+                },
                 content: content
             )
             .opacity(isBusy ? 0.68 : 1.0)

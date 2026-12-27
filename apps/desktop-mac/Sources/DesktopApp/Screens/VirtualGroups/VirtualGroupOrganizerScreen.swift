@@ -197,6 +197,32 @@ struct VirtualGroupOrganizerDraft: Equatable, Sendable {
         return !trimmedName.isEmpty
     }
 
+    /// Returns `true` only when the confirmed catalog has zero ownership rules
+    /// (no whole-source rules, no explicit leaf owners including missing paths,
+    /// and no currently owned leaves) referencing `groupId`.
+    static func isConfirmedRulelessEmptyGroup(_ groupId: String, in catalog: VirtualGroupCatalogPayload) -> Bool {
+        for source in catalog.sources {
+            if source.rule?.defaultGroupId == groupId {
+                return false
+            }
+            if let leafOwners = source.rule?.leafOwners,
+               leafOwners.values.contains(where: { $0 == groupId }) {
+                return false
+            }
+            if source.leafs.contains(where: { $0.ownerGroupId == groupId }) {
+                return false
+            }
+        }
+        return true
+    }
+
+    func buildRenameOnlyInput() -> VirtualGroupUpsertInput? {
+        guard let groupId, !groupId.isEmpty else { return nil }
+        let trimmedName = displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedName.isEmpty else { return nil }
+        return VirtualGroupUpsertInput(groupId: groupId, displayName: trimmedName)
+    }
+
     func buildUpsertInput(in catalog: VirtualGroupCatalogPayload) -> VirtualGroupUpsertInput {
         let trimmedName = displayName.trimmingCharacters(in: .whitespacesAndNewlines)
         let sortedWholeSourceIds = wholeSourceIds.sorted()
@@ -471,13 +497,13 @@ struct VirtualGroupOrganizerScreen: View {
                                     if count > 0 {
                                         Button(t("virtual_group.organizer.open_detail")) {
                                             Task {
-                                                await flushPendingAutoSave()
+                                                guard await flushPendingAutoSave() else { return }
                                                 onOpenDetail(group.id)
                                             }
                                         }
                                     }
                                     Divider()
-                                    if count == 0 {
+                                    if canDirectlyDeleteEmptyGroup(group.id) {
                                         Button(t("virtual_group.organizer.delete_empty"), role: .destructive) {
                                             Task { await deleteOrDissolveGroup(group, silentToast: true) }
                                         }
@@ -700,7 +726,7 @@ struct VirtualGroupOrganizerScreen: View {
                     if !selectedMembers.isEmpty {
                         Button {
                             Task {
-                                await flushPendingAutoSave()
+                                guard await flushPendingAutoSave() else { return }
                                 onOpenDetail(groupId)
                             }
                         } label: {
@@ -717,43 +743,47 @@ struct VirtualGroupOrganizerScreen: View {
                                 }
                         }
                         .buttonStyle(.plain)
+                    }
 
-                        Button {
-                            groupPendingDissolve = activeGroupRecord
-                            isDissolveConfirmPresented = true
-                        } label: {
-                            Text(t("virtual_group.action.dissolve"))
-                                .font(.system(size: 11.5, weight: .semibold))
-                                .foregroundStyle(AppTheme.statusError(for: theme))
-                                .padding(.horizontal, 10)
-                                .frame(height: 30)
-                                .background(AppTheme.statusError(for: theme).opacity(theme == .dark ? 0.14 : 0.09))
-                                .clipShape(RoundedRectangle(cornerRadius: 7))
-                                .overlay {
-                                    RoundedRectangle(cornerRadius: 7)
-                                        .stroke(AppTheme.statusError(for: theme).opacity(0.28), lineWidth: 0.5)
-                                }
+                    if let activeGroupRecord {
+                        if canDirectlyDeleteEmptyGroup(groupId) {
+                            Button {
+                                Task { await deleteOrDissolveGroup(activeGroupRecord, silentToast: true) }
+                            } label: {
+                                Text(t("virtual_group.organizer.delete_empty"))
+                                    .font(.system(size: 11.5, weight: .semibold))
+                                    .foregroundStyle(AppTheme.statusError(for: theme))
+                                    .padding(.horizontal, 10)
+                                    .frame(height: 30)
+                                    .background(AppTheme.statusError(for: theme).opacity(theme == .dark ? 0.14 : 0.09))
+                                    .clipShape(RoundedRectangle(cornerRadius: 7))
+                                    .overlay {
+                                        RoundedRectangle(cornerRadius: 7)
+                                            .stroke(AppTheme.statusError(for: theme).opacity(0.28), lineWidth: 0.5)
+                                    }
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(isCreatingGroup)
+                        } else {
+                            Button {
+                                groupPendingDissolve = activeGroupRecord
+                                isDissolveConfirmPresented = true
+                            } label: {
+                                Text(t("virtual_group.action.dissolve"))
+                                    .font(.system(size: 11.5, weight: .semibold))
+                                    .foregroundStyle(AppTheme.statusError(for: theme))
+                                    .padding(.horizontal, 10)
+                                    .frame(height: 30)
+                                    .background(AppTheme.statusError(for: theme).opacity(theme == .dark ? 0.14 : 0.09))
+                                    .clipShape(RoundedRectangle(cornerRadius: 7))
+                                    .overlay {
+                                        RoundedRectangle(cornerRadius: 7)
+                                            .stroke(AppTheme.statusError(for: theme).opacity(0.28), lineWidth: 0.5)
+                                    }
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(isCreatingGroup)
                         }
-                        .buttonStyle(.plain)
-                        .disabled(isCreatingGroup)
-                    } else if let activeGroupRecord {
-                        Button {
-                            Task { await deleteOrDissolveGroup(activeGroupRecord, silentToast: true) }
-                        } label: {
-                            Text(t("virtual_group.organizer.delete_empty"))
-                                .font(.system(size: 11.5, weight: .semibold))
-                                .foregroundStyle(AppTheme.statusError(for: theme))
-                                .padding(.horizontal, 10)
-                                .frame(height: 30)
-                                .background(AppTheme.statusError(for: theme).opacity(theme == .dark ? 0.14 : 0.09))
-                                .clipShape(RoundedRectangle(cornerRadius: 7))
-                                .overlay {
-                                    RoundedRectangle(cornerRadius: 7)
-                                        .stroke(AppTheme.statusError(for: theme).opacity(0.28), lineWidth: 0.5)
-                                }
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(isCreatingGroup)
                     }
                 }
             }
@@ -1500,12 +1530,21 @@ struct VirtualGroupOrganizerScreen: View {
         }
     }
 
+    private func canDirectlyDeleteEmptyGroup(_ groupId: String) -> Bool {
+        guard autoSaveWorkerTask == nil,
+              pendingAutoSaveInput == nil,
+              lastFailedAutoSaveInput == nil else {
+            return false
+        }
+        return VirtualGroupOrganizerDraft.isConfirmedRulelessEmptyGroup(groupId, in: catalog)
+    }
+
     private func createNewGroup() async {
         guard !isCreatingGroup else { return }
         isCreatingGroup = true
         defer { isCreatingGroup = false }
 
-        await flushPendingAutoSave()
+        guard await flushPendingAutoSave() else { return }
         let existingNames = viewModel.virtualGroupCatalog.virtualGroups.map(\.displayName)
         let defaultName = VirtualGroupOrganizerDraft.nextUntitledGroupName(
             existingNames: existingNames,
@@ -1523,7 +1562,7 @@ struct VirtualGroupOrganizerScreen: View {
         if case .virtualGroup(let activeId) = selection, activeId == group.id {
             return
         }
-        await flushPendingAutoSave()
+        guard await flushPendingAutoSave() else { return }
         let refreshed = viewModel.virtualGroupCatalog.virtualGroups.first(where: { $0.id == group.id }) ?? group
         selectVirtualGroup(refreshed)
     }
@@ -1552,7 +1591,15 @@ struct VirtualGroupOrganizerScreen: View {
             lastFailedAutoSaveInput = nil
             await autoSaveWorkerTask?.value
         } else {
-            await flushPendingAutoSave()
+            guard await flushPendingAutoSave() else { return }
+        }
+        if silentToast {
+            _ = await viewModel.loadVirtualGroupCatalog()
+            guard VirtualGroupOrganizerDraft.isConfirmedRulelessEmptyGroup(group.id, in: viewModel.virtualGroupCatalog) else {
+                groupPendingDissolve = group
+                isDissolveConfirmPresented = true
+                return
+            }
         }
         let dissolved = await viewModel.dissolveVirtualGroup(groupId: group.id, silentToast: silentToast)
         if dissolved {
@@ -1613,7 +1660,27 @@ struct VirtualGroupOrganizerScreen: View {
             return
         }
         guard trimmed != lastCommittedDisplayName else { return }
-        enqueueAutoSave()
+        enqueueNameOnlyAutoSave(displayName: trimmed, groupId: activeId)
+    }
+
+    private func enqueueNameOnlyAutoSave(displayName: String, groupId: String) {
+        if let pending = pendingAutoSaveInput,
+           pending.groupId == groupId,
+           pending.wholeSourceIds != nil || pending.leafRefs != nil {
+            pendingAutoSaveInput = VirtualGroupUpsertInput(
+                groupId: pending.groupId,
+                displayName: displayName,
+                wholeSourceIds: pending.wholeSourceIds,
+                leafRefs: pending.leafRefs,
+                explicitOriginLeafRefs: pending.explicitOriginLeafRefs,
+                includeExceptions: pending.includeExceptions
+            )
+        } else {
+            pendingAutoSaveInput = VirtualGroupUpsertInput(groupId: groupId, displayName: displayName)
+        }
+        lastFailedAutoSaveInput = nil
+        autoSaveState = .saving
+        startAutoSaveWorkerIfNeeded()
     }
 
     private func enqueueAutoSave(movedFromGroupName: String? = nil) {
@@ -1662,9 +1729,14 @@ struct VirtualGroupOrganizerScreen: View {
                     }
                     autoSaveState = .saved(movedFromGroupName: movedNotice)
                 } else {
-                    lastFailedAutoSaveInput = input
-                    autoSaveState = .failed
+                    // Preserve the newest queued edit (or full draft) so retry never loses edits made while saving.
+                    if let newerPending = pendingAutoSaveInput {
+                        lastFailedAutoSaveInput = newerPending
+                    } else {
+                        lastFailedAutoSaveInput = input
+                    }
                     pendingAutoSaveInput = nil
+                    autoSaveState = .failed
                     break
                 }
             }
@@ -1672,11 +1744,13 @@ struct VirtualGroupOrganizerScreen: View {
         }
     }
 
-    private func flushPendingAutoSave() async {
+    @discardableResult
+    private func flushPendingAutoSave() async -> Bool {
         commitNameEditIfNeeded()
         if let task = autoSaveWorkerTask {
             await task.value
         }
+        return autoSaveState != .failed && lastFailedAutoSaveInput == nil
     }
 
     private func retryLastFailedAutoSave() {

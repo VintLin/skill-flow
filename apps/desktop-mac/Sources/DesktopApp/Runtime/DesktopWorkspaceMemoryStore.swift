@@ -3,10 +3,23 @@ import Foundation
 
 private final class DesktopWorkspaceFileCache: @unchecked Sendable {
     struct FileSignature: Equatable {
+        let dev: Int32
+        let inode: UInt64
+        let fileSize: Int64
         let mtimeSec: Int
         let mtimeNsec: Int
-        let fileSize: Int64
-        let inode: UInt64
+        let ctimeSec: Int
+        let ctimeNsec: Int
+
+        init(stat st: stat) {
+            self.dev = st.st_dev
+            self.inode = st.st_ino
+            self.fileSize = st.st_size
+            self.mtimeSec = st.st_mtimespec.tv_sec
+            self.mtimeNsec = st.st_mtimespec.tv_nsec
+            self.ctimeSec = st.st_ctimespec.tv_sec
+            self.ctimeNsec = st.st_ctimespec.tv_nsec
+        }
     }
 
     struct Entry {
@@ -16,6 +29,7 @@ private final class DesktopWorkspaceFileCache: @unchecked Sendable {
     }
 
     static let shared = DesktopWorkspaceFileCache()
+    private static let maxCachedPaths = 64
 
     private let lock = NSLock()
     private var entriesByPath: [String: Entry] = [:]
@@ -24,12 +38,34 @@ private final class DesktopWorkspaceFileCache: @unchecked Sendable {
     static func fileSignature(atPath path: String) -> FileSignature? {
         var st = stat()
         guard stat(path, &st) == 0 else { return nil }
-        return FileSignature(
-            mtimeSec: st.st_mtimespec.tv_sec,
-            mtimeNsec: st.st_mtimespec.tv_nsec,
-            fileSize: st.st_size,
-            inode: st.st_ino
-        )
+        return FileSignature(stat: st)
+    }
+
+    /// Reads the file via an open descriptor and binds the returned `FileSignature`
+    /// to that exact inode via `fstat` before and after reading. If the file mutates
+    /// in place during the read, retries once and returns `signature == nil` if still changing.
+    static func readFileWithBoundSignature(atPath path: String) -> (data: Data, signature: FileSignature?)? {
+        for attempt in 0..<2 {
+            let fd = Darwin.open(path, O_RDONLY | O_CLOEXEC)
+            guard fd >= 0 else { return nil }
+            let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+            var beforeStat = stat()
+            guard fstat(fd, &beforeStat) == 0 else { return nil }
+            guard let data = try? handle.readToEnd() ?? Data() else { return nil }
+            var afterStat = stat()
+            guard fstat(fd, &afterStat) == 0 else {
+                return (data, nil)
+            }
+            let beforeSig = FileSignature(stat: beforeStat)
+            let afterSig = FileSignature(stat: afterStat)
+            if beforeSig == afterSig {
+                return (data, beforeSig)
+            }
+            if attempt == 1 {
+                return (data, nil)
+            }
+        }
+        return nil
     }
 
     func cachedEntry(forPath path: String, signature: FileSignature) -> Entry? {
@@ -43,6 +79,10 @@ private final class DesktopWorkspaceFileCache: @unchecked Sendable {
 
     func store(_ entry: Entry, forPath path: String) {
         lock.lock()
+        if entriesByPath.count >= Self.maxCachedPaths, entriesByPath[path] == nil {
+            entriesByPath.removeAll(keepingCapacity: true)
+            verifiedMigrationPaths.removeAll(keepingCapacity: true)
+        }
         entriesByPath[path] = entry
         verifiedMigrationPaths.insert(path)
         lock.unlock()
@@ -488,30 +528,33 @@ struct DesktopWorkspaceMemoryStore {
         Self.workspaceMemoryKeys.contains { userDefaults.data(forKey: $0) != nil }
     }
 
-    private func readDesktopFile() -> DesktopWorkspaceFile? {
+    private func readDesktopFile(bypassCache: Bool = false, isLockHeld: Bool = false) -> DesktopWorkspaceFile? {
         guard let stateRootURL else { return nil }
         guard !fileMigrationState.blocked else { return nil }
         let fileURL = desktopFileURL(for: stateRootURL)
         let path = fileURL.standardizedFileURL.path
-        if let signature = DesktopWorkspaceFileCache.fileSignature(atPath: path),
+        if !bypassCache,
+           let signature = DesktopWorkspaceFileCache.fileSignature(atPath: path),
            let cached = DesktopWorkspaceFileCache.shared.cachedEntry(forPath: path, signature: signature) {
             unknownTopLevelSnapshot.values = cached.unknownTopLevelValues
             return cached.file
         }
-        guard let data = try? Data(contentsOf: fileURL) else {
+        guard let readResult = DesktopWorkspaceFileCache.readFileWithBoundSignature(atPath: path) else {
             DesktopWorkspaceFileCache.shared.invalidate(forPath: path)
             if FileManager.default.fileExists(atPath: path) { backupInvalidDesktopFile(fileURL, stateRootURL: stateRootURL) }
             return nil
         }
+        let data = readResult.data
+        let boundSignature = readResult.signature
         if let file = try? decoder.decode(DesktopWorkspaceFile.self, from: data),
            file.schemaVersion == DesktopWorkspaceFile.currentSchemaVersion,
            file.migrationGeneration.hasPrefix("mg_"),
            file.groupTags.schemaVersion <= GroupTagCollection.currentSchemaVersion {
             captureUnknownTopLevelFields(from: data)
-            if let signature = DesktopWorkspaceFileCache.fileSignature(atPath: path) {
+            if let boundSignature {
                 DesktopWorkspaceFileCache.shared.store(
                     DesktopWorkspaceFileCache.Entry(
-                        signature: signature,
+                        signature: boundSignature,
                         file: file,
                         unknownTopLevelValues: unknownTopLevelSnapshot.values
                     ),
@@ -528,16 +571,29 @@ struct DesktopWorkspaceMemoryStore {
                let migrated = try? decoder.decode(DesktopWorkspaceFile.self, from: migratedData),
                migrated.migrationGeneration.hasPrefix("mg_") {
                 captureUnknownTopLevelFields(from: migratedData)
-                try? migratedData.write(to: fileURL, options: .atomic)
-                if let signature = DesktopWorkspaceFileCache.fileSignature(atPath: path) {
-                    DesktopWorkspaceFileCache.shared.store(
-                        DesktopWorkspaceFileCache.Entry(
-                            signature: signature,
-                            file: migrated,
-                            unknownTopLevelValues: unknownTopLevelSnapshot.values
-                        ),
-                        forPath: path
-                    )
+                let persistMigrated: () throws -> Void = {
+                    try migratedData.write(to: fileURL, options: .atomic)
+                    if let writtenSignature = DesktopWorkspaceFileCache.fileSignature(atPath: path) {
+                        DesktopWorkspaceFileCache.shared.store(
+                            DesktopWorkspaceFileCache.Entry(
+                                signature: writtenSignature,
+                                file: migrated,
+                                unknownTopLevelValues: self.unknownTopLevelSnapshot.values
+                            ),
+                            forPath: path
+                        )
+                    } else {
+                        DesktopWorkspaceFileCache.shared.invalidate(forPath: path)
+                    }
+                }
+                do {
+                    if isLockHeld {
+                        try persistMigrated()
+                    } else {
+                        try withDesktopFileLock(stateRootURL: stateRootURL, persistMigrated)
+                    }
+                } catch {
+                    DesktopWorkspaceFileCache.shared.invalidate(forPath: path)
                 }
                 return migrated
             }
@@ -581,7 +637,7 @@ struct DesktopWorkspaceMemoryStore {
         let path = fileURL.standardizedFileURL.path
         do {
             return try withDesktopFileLock(stateRootURL: stateRootURL) {
-                guard let current = readDesktopFile() else { return nil }
+                guard let current = readDesktopFile(bypassCache: true, isLockHeld: true) else { return nil }
                 let updated = update(current)
                 try encodeDesktopFilePreservingUnknownFields(updated).write(to: fileURL, options: .atomic)
                 if let signature = DesktopWorkspaceFileCache.fileSignature(atPath: path) {

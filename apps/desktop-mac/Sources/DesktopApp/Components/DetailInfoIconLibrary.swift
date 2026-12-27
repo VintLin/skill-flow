@@ -1,13 +1,14 @@
 import AppKit
 import Foundation
 
+@MainActor
 enum DetailInfoIconLibrary {
     enum Icon: String {
         case version = "detail-info-version.svg"
         case wordCount = "detail-info-word-count.svg"
     }
 
-    nonisolated(unsafe) private static let cache = NSCache<NSString, NSImage>()
+    private static let cache = NSCache<NSString, NSImage>()
     private static let directories = makeResourceDirectories()
 
     static func image(for icon: Icon) -> NSImage? {

@@ -39,6 +39,7 @@ final class ImportScreenState {
     var selectedFolderPath: String?
     var folderLocalMode: LocalImportMode = .live
     var localScanTakeoverModeByItemId: [String: LocalScanTakeoverMode] = [:]
+    var ignoredLocalPaths: Set<String> = []
 }
 
 @MainActor
@@ -64,9 +65,10 @@ final class ImportScreenContainer {
     private let mainViewModel: MainViewModel
     private let recommendations: [ImportRecommendationEntry]
     private let previewLimiter = ImportPreviewLimiter(maxConcurrent: 2)
-    private let workspaceMemoryStore = DesktopWorkspaceMemoryStore.makeShared()
     private var cachedSnapshotKey: SnapshotCacheKey?
     private var cachedSnapshot: Snapshot?
+    private var cachedCardsById: [String: ImportViewModel.Card] = [:]
+    private var ignoredPathsRefreshTask: Task<Void, Never>?
 
     let screenState = ImportScreenState()
 
@@ -78,6 +80,32 @@ final class ImportScreenContainer {
         self.state = state
         self.mainViewModel = mainViewModel
         self.recommendations = recommendationsProvider()
+        refreshIgnoredLocalPaths()
+    }
+
+    /// Resolves the latest rescanned `ImportViewModel.Card` by stable ID at action time so
+    /// closures captured across `.equatable()` view skips never submit stale hashes/payloads.
+    func latestCard(id: String, fallback: ImportViewModel.Card) -> ImportViewModel.Card {
+        cachedCardsById[id] ?? fallback
+    }
+
+    func refreshIgnoredLocalPaths() {
+        ignoredPathsRefreshTask?.cancel()
+        ignoredPathsRefreshTask = Task { @MainActor [weak self] in
+            let loadedPaths = await Task.detached(priority: .utility) { @Sendable in
+                let dispositions = DesktopWorkspaceMemoryStore.makeShared().externalCandidateDispositions
+                var paths = Set<String>()
+                paths.reserveCapacity(dispositions.count)
+                for disposition in dispositions.values where disposition.disposition == "ignored" {
+                    paths.insert(disposition.realPath)
+                }
+                return paths
+            }.value
+            guard !Task.isCancelled, let self else { return }
+            if self.screenState.ignoredLocalPaths != loadedPaths {
+                self.screenState.ignoredLocalPaths = loadedPaths
+            }
+        }
     }
 
     var isActive: Bool {
@@ -189,18 +217,22 @@ final class ImportScreenContainer {
             return
         }
         let paths = Array(localPaths(forCardId: card.id, fallbackLocator: card.locator)).sorted()
-        let now = ISO8601DateFormatter().string(from: Date())
-        let store = DesktopWorkspaceMemoryStore.makeShared()
-        for path in paths {
-            _ = store.saveExternalCandidateDisposition(
-                ExternalCandidateDisposition(
-                    candidateId: "\(card.id):\(path)",
-                    realPath: path,
-                    contentHash: "",
-                    disposition: "ignored",
-                    updatedAt: now
+        screenState.ignoredLocalPaths.formUnion(paths)
+        let cardId = card.id
+        Task.detached(priority: .utility) { @Sendable in
+            let now = ISO8601DateFormatter().string(from: Date())
+            let store = DesktopWorkspaceMemoryStore.makeShared()
+            for path in paths {
+                _ = store.saveExternalCandidateDisposition(
+                    ExternalCandidateDisposition(
+                        candidateId: "\(cardId):\(path)",
+                        realPath: path,
+                        contentHash: "",
+                        disposition: "ignored",
+                        updatedAt: now
+                    )
                 )
-            )
+            }
         }
         mainViewModel.localImportGroups.removeAll { $0.id == card.id }
     }
@@ -219,6 +251,7 @@ final class ImportScreenContainer {
     }
 
     func rescanLocalDiscovery() async {
+        refreshIgnoredLocalPaths()
         await mainViewModel.rescanLocalDiscovery()
     }
 
@@ -260,14 +293,7 @@ final class ImportScreenContainer {
     }
 
     private func ignoredLocalCandidatePaths() -> Set<String> {
-        let dispositions = workspaceMemoryStore.externalCandidateDispositions
-        guard !dispositions.isEmpty else { return [] }
-        var paths = Set<String>()
-        paths.reserveCapacity(dispositions.count)
-        for disposition in dispositions.values where disposition.disposition == "ignored" {
-            paths.insert(disposition.realPath)
-        }
-        return paths
+        screenState.ignoredLocalPaths
     }
 
     private func isIgnoredLocalGroup(_ item: ImportGroupItem, ignoredPaths: Set<String>) -> Bool {
@@ -324,6 +350,7 @@ final class ImportScreenContainer {
         )
         cachedSnapshotKey = cacheKey
         cachedSnapshot = built
+        cachedCardsById = Dictionary(built.content.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
         return built
     }
 

@@ -106,7 +106,7 @@ export function projectWorkspaceGroups(manifest: ManifestFile, lock: LockFile, c
     group.id === includeHiddenId
     || group.leafs.length > 0
     || group.missingLeafRefs.length > 0
-    || group.sources.some(source => source.availability === "missing"),
+    || group.sources.some(source => source.availability === "missing" || source.availability === "blocked"),
   );
   return [...manifest.sources.flatMap(source => originals.get(source.id) ?? []), ...visibleGroups];
 }

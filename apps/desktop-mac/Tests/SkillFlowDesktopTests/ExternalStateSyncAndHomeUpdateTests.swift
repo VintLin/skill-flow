@@ -45,8 +45,8 @@ final class ExternalStateSyncAndHomeUpdateTests: XCTestCase {
         let manifestURL = tempDir.appendingPathComponent("manifest.json")
         try Data("{\"v\":1}".utf8).write(to: manifestURL)
 
-        let (wasMainThread, fingerprint) = await Task.detached {
-            Self.readFingerprintOffMainActor(at: tempDir)
+        let (wasMainThread, fingerprint) = await Task.detached { @Sendable in
+            ExternalStateSyncAndHomeUpdateTests.readFingerprintOffMainActor(at: tempDir)
         }.value
 
         XCTAssertFalse(wasMainThread)

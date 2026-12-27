@@ -348,15 +348,27 @@ final class PerformanceOptimizationTests: XCTestCase {
         XCTAssertEqual(firstCards, secondCards)
         XCTAssertEqual(model.groupCardsCacheRevision, firstRevision, "Repeated reads without mutations must hit cache.")
 
+        // Pin / unpin invalidation
+        model.updatePinnedSourceIds(["beta"])
+        let afterPin = model.groupCards
+        let pinRevision = model.groupCardsCacheRevision
+        XCTAssertGreaterThan(pinRevision, firstRevision)
+        XCTAssertTrue(afterPin.first(where: { $0.id == "beta" })?.isPinned == true)
+        model.updatePinnedSourceIds([])
+        let afterUnpin = model.groupCards
+        let unpinRevision = model.groupCardsCacheRevision
+        XCTAssertGreaterThan(unpinRevision, pinRevision)
+        XCTAssertTrue(afterUnpin.first(where: { $0.id == "beta" })?.isPinned == false)
+
         await model.setTargetEnabled("claude-code", enabled: true, sourceId: "alpha", expectedCurrentEnabled: false)
         let afterToggle = model.groupCards
-        XCTAssertGreaterThan(model.groupCardsCacheRevision, firstRevision)
+        XCTAssertGreaterThan(model.groupCardsCacheRevision, unpinRevision)
         XCTAssertTrue(
             afterToggle.first(where: { $0.id == "alpha" })?.targets.first(where: { $0.id == "claude-code" })?.isEnabled == true
         )
     }
 
-    func testWorkspaceMemoryStoreCacheSeesExternalDiskUpdates() throws {
+    func testWorkspaceMemoryStoreCacheSeesIndependentExternalAtomicReplacementAndPreservesUnderWriteLock() throws {
         let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("sf-perf-cache-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: tmpDir) }
@@ -365,13 +377,268 @@ final class PerformanceOptimizationTests: XCTestCase {
         let defaults = UserDefaults(suiteName: suiteName)!
         defer { defaults.removePersistentDomain(forName: suiteName) }
 
-        let storeA = DesktopWorkspaceMemoryStore(stateRootURL: tmpDir, suiteUserDefaults: defaults, legacyDomainNames: [])
-        storeA.ensureMigratedFromLegacyDomains()
-        XCTAssertNil(storeA.privateNote(for: "source:alpha"))
+        let store = DesktopWorkspaceMemoryStore(stateRootURL: tmpDir, suiteUserDefaults: defaults, legacyDomainNames: [])
+        store.ensureMigratedFromLegacyDomains()
+        XCTAssertTrue(store.savePrivateNote("Initial note", for: "source:alpha"))
+        XCTAssertEqual(store.privateNote(for: "source:alpha")?.text, "Initial note")
 
-        let storeB = DesktopWorkspaceMemoryStore(stateRootURL: tmpDir, suiteUserDefaults: defaults, legacyDomainNames: [])
-        XCTAssertTrue(storeB.savePrivateNote("Cached note", for: "source:alpha"))
-        XCTAssertEqual(storeA.privateNote(for: "source:alpha")?.text, "Cached note")
+        // Simulate an independent external process (e.g. CLI) atomically replacing desktop.json
+        let desktopURL = tmpDir.appendingPathComponent("desktop.json")
+        var rawJSON = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: desktopURL)) as? [String: Any])
+        var notes = rawJSON["privateNotesByKey"] as? [String: Any] ?? [:]
+        notes["source:alpha"] = ["text": "Edited by external CLI", "updatedAt": "2026-12-28T00:00:00Z"]
+        notes["source:beta"] = ["text": "External beta note", "updatedAt": "2026-12-28T00:00:00Z"]
+        rawJSON["privateNotesByKey"] = notes
+        rawJSON["externalFutureField"] = ["keep": true]
+        let replacedData = try JSONSerialization.data(withJSONObject: rawJSON, options: [.sortedKeys])
+        try replacedData.write(to: desktopURL, options: .atomic)
+
+        // Independent read must see the atomic replacement immediately
+        XCTAssertEqual(store.privateNote(for: "source:alpha")?.text, "Edited by external CLI")
+        XCTAssertEqual(store.privateNote(for: "source:beta")?.text, "External beta note")
+
+        // Subsequent locked update must bypass cache and preserve external changes & unknown fields
+        XCTAssertTrue(store.savePrivateNote("Desktop gamma note", for: "source:gamma"))
+        XCTAssertEqual(store.privateNote(for: "source:alpha")?.text, "Edited by external CLI")
+        XCTAssertEqual(store.privateNote(for: "source:beta")?.text, "External beta note")
+        XCTAssertEqual(store.privateNote(for: "source:gamma")?.text, "Desktop gamma note")
+        let persistedJSON = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: desktopURL)) as? [String: Any])
+        XCTAssertNotNil(persistedJSON["externalFutureField"])
+    }
+
+    func testGroupTagControllerHomeSnapshotInvalidatesWhenVirtualGroupMembershipChanges() {
+        let state = DesktopAppState()
+        let suiteName = "perf.tag-membership.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let tagStore = DesktopGroupTagStore(userDefaults: defaults)
+        var membersByGroup: [String: [String]] = ["vg-1": ["src-a"]]
+        var repoBySource: [String: String] = ["src-a": "org/a", "src-b": "org/b"]
+
+        let controller = GroupTagController(
+            state: state,
+            store: tagStore,
+            recommendationsProvider: { [] },
+            sourceCanonicalRepo: { repoBySource[$0] },
+            sourceLocator: { _ in nil },
+            collectionMemberSourceIds: { membersByGroup[$0] ?? [] },
+            randomAccent: { .blue }
+        )
+        let locale = Locale(identifier: "en")
+        XCTAssertEqual(controller.addCustomTag("AlphaTag", accent: .blue, toSourceId: "src-a", locale: locale), .added)
+        XCTAssertEqual(controller.addCustomTag("BetaTag", accent: .purple, toSourceId: "src-b", locale: locale), .added)
+
+        let snapA = controller.homeSnapshot(sourceIds: ["vg-1"], locale: locale)
+        XCTAssertEqual(snapA.tagsBySourceID["vg-1"]?.map(\.title), ["AlphaTag"])
+
+        // Change virtual group membership from src-a to src-b WITHOUT changing sourceIds or stored tags
+        membersByGroup["vg-1"] = ["src-b"]
+        let snapB = controller.homeSnapshot(sourceIds: ["vg-1"], locale: locale)
+        XCTAssertEqual(snapB.tagsBySourceID["vg-1"]?.map(\.title), ["BetaTag"])
+
+        // Also test source identity / repo relocation
+        repoBySource["src-b"] = "org/a"
+        let snapRelocated = controller.homeSnapshot(sourceIds: ["vg-1"], locale: locale)
+        XCTAssertEqual(snapRelocated.tagsBySourceID["vg-1"]?.map(\.title), ["AlphaTag"])
+    }
+
+    func testImportRepositoryIdentityPreservesExplicitHttpsDefaultPort() {
+        XCTAssertEqual(
+            ImportRepositoryIdentity.normalizedGitHubRepo("https://github.com:443/Org/Repo.git"),
+            "org/repo"
+        )
+        XCTAssertEqual(
+            ImportRepositoryIdentity.normalizedGitHubRepo("https://github.com/Org/Repo.git"),
+            "org/repo"
+        )
+        XCTAssertEqual(
+            ImportRepositoryIdentity.normalizedGitHubRepo("git@github.com:Org/Repo.git"),
+            "org/repo"
+        )
+    }
+
+    func testGroupConfigurationAcceptsShrunkMemberSetWithoutConflictWhenIdleOrSaved() async throws {
+        final class NoOpApplyCommand: DesktopSourceApplying {
+            func apply(
+                sourceId: String,
+                scope: ProjectScopeSelection,
+                selectedLeafIds: [String],
+                enabledTargets: [String],
+                expectedUpdatedAt: String?
+            ) async throws -> BridgeResponse {
+                BridgeResponse.perfSuccess(
+                    command: .apply,
+                    payload: [
+                        "summary": [
+                            "selectedLeafIds": selectedLeafIds,
+                            "enabledTargets": enabledTargets,
+                        ]
+                    ]
+                )
+            }
+        }
+
+        let module = GroupConfiguration(commandFacade: NoOpApplyCommand())
+        let initialSnapshot = GroupConfiguration.SourceSnapshot(
+            sourceId: "group-a",
+            ownership: "managed",
+            leafs: [
+                .init(id: "s1:x", linkName: "x"),
+                .init(id: "s1:y", linkName: "y"),
+            ],
+            selectedLeafIds: ["s1:x", "s1:y"],
+            enabledTargets: ["codex"],
+            targetLeafIdsByTarget: ["codex": ["s1:x", "s1:y"]]
+        )
+        module.applySnapshots([initialSnapshot], availableTargets: ["codex"])
+        XCTAssertEqual(module.state(for: "group-a", scope: .global)?.phase, .idle)
+
+        // Move s1:y out of group-a into another virtual group -> group-a snapshot now has only s1:x
+        let shrunkSnapshot = GroupConfiguration.SourceSnapshot(
+            sourceId: "group-a",
+            ownership: "managed",
+            leafs: [.init(id: "s1:x", linkName: "x")],
+            selectedLeafIds: ["s1:x"],
+            enabledTargets: ["codex"],
+            targetLeafIdsByTarget: ["codex": ["s1:x"]]
+        )
+        module.applySnapshots([shrunkSnapshot], availableTargets: ["codex"])
+        XCTAssertEqual(module.state(for: "group-a", scope: .global)?.phase, .idle)
+        XCTAssertEqual(module.configuration(for: "group-a", scope: .global)?.selectedLeafIds, ["s1:x"])
+    }
+
+    func testVirtualGroupRenameOnlyAndConfirmedEmptyChecks() {
+        let draft = VirtualGroupOrganizerDraft(
+            groupId: "vg-1",
+            displayName: "  Renamed Group  ",
+            wholeSourceIds: ["src-a"]
+        )
+        let renameOnly = draft.buildRenameOnlyInput()
+        XCTAssertEqual(renameOnly?.groupId, "vg-1")
+        XCTAssertEqual(renameOnly?.displayName, "Renamed Group")
+        XCTAssertNil(renameOnly?.wholeSourceIds)
+        XCTAssertNil(renameOnly?.leafRefs)
+
+        // Whole-source rule with 0 visible leaves is NOT ruleless empty
+        let catalogWithWholeRule = VirtualGroupCatalogPayload(
+            virtualGroups: [
+                VirtualGroupRecordPayload(id: "vg-1", displayName: "Work", createdAt: "", updatedAt: "")
+            ],
+            sources: [
+                VirtualGroupCatalogSource(
+                    sourceId: "src-live",
+                    displayName: "Live",
+                    kind: "local",
+                    locator: "/tmp/live",
+                    localMode: "live",
+                    availability: "missing",
+                    checkoutPath: nil,
+                    isHiddenInHome: true,
+                    totalLeafCount: 0,
+                    assignedLeafCount: 0,
+                    eligible: true,
+                    leafs: [],
+                    rule: VirtualGroupOwnershipRulePayload(defaultGroupId: "vg-1", leafOwners: [:])
+                )
+            ],
+            legacyCollections: []
+        )
+        XCTAssertFalse(VirtualGroupOrganizerDraft.isConfirmedRulelessEmptyGroup("vg-1", in: catalogWithWholeRule))
+
+        // Missing explicit leaf owner is NOT ruleless empty
+        let catalogWithMissingExplicit = VirtualGroupCatalogPayload(
+            virtualGroups: [
+                VirtualGroupRecordPayload(id: "vg-1", displayName: "Work", createdAt: "", updatedAt: "")
+            ],
+            sources: [
+                VirtualGroupCatalogSource(
+                    sourceId: "src-git",
+                    displayName: "Git",
+                    kind: "git",
+                    locator: "https://github.com/org/repo",
+                    localMode: nil,
+                    availability: "available",
+                    checkoutPath: nil,
+                    isHiddenInHome: false,
+                    totalLeafCount: 0,
+                    assignedLeafCount: 0,
+                    eligible: true,
+                    leafs: [],
+                    rule: VirtualGroupOwnershipRulePayload(defaultGroupId: nil, leafOwners: ["skills/a": "vg-1"])
+                )
+            ],
+            legacyCollections: []
+        )
+        XCTAssertFalse(VirtualGroupOrganizerDraft.isConfirmedRulelessEmptyGroup("vg-1", in: catalogWithMissingExplicit))
+
+        // Truly ruleless empty group IS confirmed empty
+        let emptyCatalog = VirtualGroupCatalogPayload(
+            virtualGroups: [
+                VirtualGroupRecordPayload(id: "vg-1", displayName: "Work", createdAt: "", updatedAt: "")
+            ],
+            sources: [],
+            legacyCollections: []
+        )
+        XCTAssertTrue(VirtualGroupOrganizerDraft.isConfirmedRulelessEmptyGroup("vg-1", in: emptyCatalog))
+    }
+
+    func testDetailLogicHandlesDuplicateLeafIdsWithoutCrashing() {
+        let logic = DetailLogic()
+        let leafA = SourceManagement.LeafSummary(
+            id: "dup:skill",
+            sourceId: "dup",
+            linkName: "skill",
+            name: "First Skill",
+            description: "First",
+            sourceTitle: nil,
+            metadataWarnings: []
+        )
+        let leafB = SourceManagement.LeafSummary(
+            id: "dup:skill",
+            sourceId: "dup",
+            linkName: "skill",
+            name: "Duplicate Skill",
+            description: "Second",
+            sourceTitle: nil,
+            metadataWarnings: []
+        )
+        let summary = SourceManagement.WorkflowSummary(
+            sourceId: "dup",
+            sourceKind: "local",
+            ownership: "managed",
+            sourceDisplayName: "Dup",
+            sourceOriginalDisplayName: "Dup",
+            sourceLocator: "/tmp/dup",
+            sourceCanonicalRepo: nil,
+            selectionMode: .selected,
+            leafs: [leafA, leafB],
+            selectedLeafIds: ["dup:skill"],
+            enabledTargets: ["codex"],
+            targetLeafIdsByTarget: ["codex": ["dup:skill"]],
+            health: "HEALTHY",
+            warningCount: 0,
+            errorCount: 0,
+            updatedAt: "2026-12-28T00:00:00Z"
+        )
+        let input = DetailLogic.DetailInput(
+            summary: summary,
+            draft: GroupConfiguration.Configuration(selectedLeafIds: ["dup:skill"], enabledTargets: ["codex"]),
+            inspectedPayload: [:],
+            groupStats: GroupCardStats(downloadCount: nil, starCount: nil, githubURL: nil, localPath: nil),
+            visibleTargetIds: ["codex"],
+            customAgents: [],
+            projectPath: nil,
+            saveState: SaveState(phase: .idle, detail: nil),
+            skillSelection: .full,
+            targetSelection: .full,
+            projectedNamesByLeafId: [:],
+            fallbackGroupPath: nil,
+            gitHubRepoContext: nil,
+            updatedRelative: "just now"
+        )
+        let data = logic.detailViewData(for: input, schedulesWarmup: false)
+        XCTAssertEqual(data.skills.count, 2)
+        XCTAssertEqual(data.skills.first?.title, "First Skill")
     }
 
     private func makeCard(

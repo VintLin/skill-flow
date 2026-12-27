@@ -354,7 +354,7 @@ enum AgentIconLibrary {
     }
 
     private static func quantizedRGBA(_ color: NSColor) -> UInt32 {
-        let rgb: NSColor = color.colorSpace.colorSpaceModel == .rgb
+        let rgb: NSColor = color.colorSpace == .deviceRGB
             ? color
             : (color.usingColorSpace(.deviceRGB) ?? color)
         let r = UInt32(UInt8(clamping: Int(round(rgb.redComponent * 255))))

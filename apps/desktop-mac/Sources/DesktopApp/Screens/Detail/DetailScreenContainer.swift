@@ -62,8 +62,6 @@ final class DetailScreenContainer {
     var onOpenGroupDetail: ((String) -> Void)?
     var onUpgradeLegacyCollection: ((String) -> Void)?
     private var cachedDetailViewModel: DetailViewModel?
-    private var cachedPrivateNotesRevision: UInt64?
-    private var cachedPrivateNotes: [String: PrivateNote] = [:]
     private var cachedDocumentsByRenderCacheKey: [String: DocumentTab] = [:]
     private var documentTasksByRenderCacheKey: [String: Task<DocumentTab?, Never>] = [:]
     private var securityScanTokensByLeafId: [String: UInt64] = [:]
@@ -252,14 +250,14 @@ final class DetailScreenContainer {
         screenState.isUnsavedLeaveConfirmPresented = false
     }
 
+    func notifyExternalPrivateNotesChanged() {
+        screenState.privateNoteRevision &+= 1
+    }
+
     func privateNote(sourceId: String, leafId: String? = nil) -> String {
-        let revision = screenState.privateNoteRevision
-        if cachedPrivateNotesRevision != revision {
-            cachedPrivateNotes = workspaceMemoryStore.privateNotes
-            cachedPrivateNotesRevision = revision
-        }
+        _ = screenState.privateNoteRevision
         let key = leafId.map { "skill:\(sourceId)\u{0}\($0)" } ?? "source:\(sourceId)"
-        return cachedPrivateNotes[key]?.text ?? ""
+        return workspaceMemoryStore.privateNote(for: key)?.text ?? ""
     }
 
     @discardableResult
@@ -465,6 +463,7 @@ final class DetailScreenContainer {
 
     func enterDetail(sourceId: String) async {
         guard self.sourceId == sourceId else { return }
+        notifyExternalPrivateNotesChanged()
         reconcileDetailSelection(sourceId: sourceId)
         guard shouldInspectDetailProvider(sourceId) else { return }
         await selectSourceAction(sourceId)

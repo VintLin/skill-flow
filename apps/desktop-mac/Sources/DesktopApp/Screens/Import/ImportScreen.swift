@@ -346,6 +346,7 @@ struct ImportScreen: View {
             duplicateLeafs: card.duplicateLeafs
         )
 
+        let cardId = card.id
         return SharedGroupCard(
             card: cardModel,
             theme: theme,
@@ -360,23 +361,28 @@ struct ImportScreen: View {
             onTogglePinned: {},
             onDelete: {},
             onToggleSkill: { skillId, enabled in
-                container.setSkill(skillId, enabled: enabled, for: card)
+                let latest = container.latestCard(id: cardId, fallback: card)
+                container.setSkill(skillId, enabled: enabled, for: latest)
             },
             onToggleAllSkills: {
-                container.toggleAllSkills(for: card)
+                let latest = container.latestCard(id: cardId, fallback: card)
+                container.toggleAllSkills(for: latest)
             },
             onToggleTarget: { targetId, enabled, _ in
-                container.handleTargetToggle(targetId, enabled: enabled, for: card)
+                let latest = container.latestCard(id: cardId, fallback: card)
+                container.handleTargetToggle(targetId, enabled: enabled, for: latest)
             },
             onToggleAllTargets: {
-                container.toggleAllTargets(for: card)
+                let latest = container.latestCard(id: cardId, fallback: card)
+                container.toggleAllTargets(for: latest)
             },
             actionButtonTitle: actionTitle,
             actionButtonHelpText: actionTitle,
             actionButtonIcon: card.isInstalledLocally ? .checkmark : .import,
             isActionButtonDisabled: Self.importActionIsDisabled(for: card),
             onActionButton: {
-                Task { await container.handleImportAction(for: card) }
+                let latest = container.latestCard(id: cardId, fallback: card)
+                Task { await container.handleImportAction(for: latest) }
             },
             embeddedSegmentFooter: footer,
             onSelectEmbeddedSegment: { rawValue in
@@ -385,13 +391,17 @@ struct ImportScreen: View {
                 }
             },
             onRetryConfiguration: {
-                container.retryConfiguration(for: card)
+                let latest = container.latestCard(id: cardId, fallback: card)
+                container.retryConfiguration(for: latest)
             },
             headerMetaHelpText: card.locator,
             statusBadgeDetail: statusBadgeDetail(for: card),
             onInspectStatusBadge: (container.effectiveSecurityScan(for: card)?.warningCount ?? 0) > 0
                 || container.effectiveSecurityScan(for: card)?.requiresReview == true
-                ? { container.openSecurityReview(for: card) }
+                ? {
+                    let latest = container.latestCard(id: cardId, fallback: card)
+                    container.openSecurityReview(for: latest)
+                }
                 : nil
         )
         .equatable()
@@ -738,16 +748,20 @@ struct ImportScreen: View {
             onTogglePinned: {},
             onDelete: {},
             onToggleSkill: { skillId, enabled in
-                container.setSkill(skillId, enabled: enabled, for: card)
+                let latest = container.latestCard(id: card.id, fallback: card)
+                container.setSkill(skillId, enabled: enabled, for: latest)
             },
             onToggleAllSkills: {
-                container.toggleAllSkills(for: card)
+                let latest = container.latestCard(id: card.id, fallback: card)
+                container.toggleAllSkills(for: latest)
             },
             onToggleTarget: { targetId, enabled, _ in
-                container.handleTargetToggle(targetId, enabled: enabled, for: card)
+                let latest = container.latestCard(id: card.id, fallback: card)
+                container.handleTargetToggle(targetId, enabled: enabled, for: latest)
             },
             onToggleAllTargets: {
-                container.toggleAllTargets(for: card)
+                let latest = container.latestCard(id: card.id, fallback: card)
+                container.toggleAllTargets(for: latest)
             },
             actionButtonTitle: actionTitle,
             actionButtonHelpText: card.isInstalledLocally
@@ -756,18 +770,24 @@ struct ImportScreen: View {
             actionButtonIcon: card.isInstalledLocally ? .checkmark : .import,
             isActionButtonDisabled: isActionDisabled,
             onActionButton: {
+                let latest = container.latestCard(id: card.id, fallback: card)
+                let latestMode = container.localScanTakeoverMode(for: latest.id)
+                let latestObserveOnly = !latest.isInstalledLocally && latestMode == .observe
                 Task {
-                    if isObserveOnly {
-                        await container.observeLocalScanCard(card)
+                    if latestObserveOnly {
+                        await container.observeLocalScanCard(latest)
                     } else {
-                        await container.handleImportAction(for: card)
+                        await container.handleImportAction(for: latest)
                     }
                 }
             },
             secondaryHeaderActionTitle: card.isInstalledLocally ? nil : t("home.external_takeover.ignore"),
             onSecondaryHeaderAction: card.isInstalledLocally
                 ? nil
-                : { container.ignoreLocalScanCard(card) },
+                : {
+                    let latest = container.latestCard(id: card.id, fallback: card)
+                    container.ignoreLocalScanCard(latest)
+                },
             isAgentsRowDisabled: isObserveOnly,
             embeddedSegmentFooter: embeddedFooter,
             onSelectEmbeddedSegment: { rawValue in
@@ -776,15 +796,20 @@ struct ImportScreen: View {
                 }
             },
             onRetryConfiguration: {
-                container.retryConfiguration(for: card)
+                let latest = container.latestCard(id: card.id, fallback: card)
+                container.retryConfiguration(for: latest)
             },
             headerMetaHelpText: pathHelpText,
             statusBadgeDetail: statusBadgeDetail(for: card),
             onSelectLocalChoice: { choiceId in
-                container.setLocalChoice(choiceId, for: card)
+                let latest = container.latestCard(id: card.id, fallback: card)
+                container.setLocalChoice(choiceId, for: latest)
             },
             onInspectStatusBadge: (effectiveScan?.warningCount ?? 0) > 0 || effectiveScan?.requiresReview == true
-                ? { container.openSecurityReview(for: card) }
+                ? {
+                    let latest = container.latestCard(id: card.id, fallback: card)
+                    container.openSecurityReview(for: latest)
+                }
                 : nil
         )
         .equatable()
@@ -857,16 +882,20 @@ struct ImportScreen: View {
                 onTogglePinned: {},
                 onDelete: {},
                 onToggleSkill: { skillId, enabled in
-                    container.setSkill(skillId, enabled: enabled, for: card)
+                    let latest = container.latestCard(id: card.id, fallback: card)
+                    container.setSkill(skillId, enabled: enabled, for: latest)
                 },
                 onToggleAllSkills: {
-                    container.toggleAllSkills(for: card)
+                    let latest = container.latestCard(id: card.id, fallback: card)
+                    container.toggleAllSkills(for: latest)
                 },
                 onToggleTarget: { targetId, enabled, _ in
-                    container.handleTargetToggle(targetId, enabled: enabled, for: card)
+                    let latest = container.latestCard(id: card.id, fallback: card)
+                    container.handleTargetToggle(targetId, enabled: enabled, for: latest)
                 },
                 onToggleAllTargets: {
-                    container.toggleAllTargets(for: card)
+                    let latest = container.latestCard(id: card.id, fallback: card)
+                    container.toggleAllTargets(for: latest)
                 },
                 actionButtonTitle: Self.importActionTitle(for: card, localized: { key in t(key) }),
                 actionButtonHelpText: Self.importActionHelpText(
@@ -880,12 +909,14 @@ struct ImportScreen: View {
                     isAnotherImportRunning: false
                 ),
                 onActionButton: {
+                    let latest = container.latestCard(id: card.id, fallback: card)
                     Task {
-                        await container.handleImportAction(for: card)
+                        await container.handleImportAction(for: latest)
                     }
                 },
                 onRetryConfiguration: {
-                    container.retryConfiguration(for: card)
+                    let latest = container.latestCard(id: card.id, fallback: card)
+                    container.retryConfiguration(for: latest)
                 },
                 groupTagItems: [],
                 groupTagSuggestions: [],
@@ -898,7 +929,10 @@ struct ImportScreen: View {
                 recommendationDescription: card.recommendationDescription,
                 statusBadgeDetail: statusBadgeDetail(for: card),
                 onInspectStatusBadge: (card.securityScan?.warningCount ?? 0) > 0
-                    ? { container.openSecurityReview(for: card) }
+                    ? {
+                        let latest = container.latestCard(id: card.id, fallback: card)
+                        container.openSecurityReview(for: latest)
+                    }
                     : nil
             )
             .equatable()

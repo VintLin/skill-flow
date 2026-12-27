@@ -194,6 +194,10 @@ final class DesktopAppContainer {
                 state?.view.currentRoute = .virtualGroupOrganizer(selectedGroupId: collectionId)
             }
         )
+        let detailContainerRef = self.detailContainer
+        mainViewModel.onPrivateNotesReloaded = { [weak detailContainerRef] in
+            detailContainerRef?.notifyExternalPrivateNotesChanged()
+        }
         self.homeContainer = HomeScreenContainer(
             state: resolvedRuntime.state,
             mainViewModel: mainViewModel,

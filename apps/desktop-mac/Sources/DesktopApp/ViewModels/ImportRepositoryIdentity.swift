@@ -31,7 +31,7 @@ enum ImportRepositoryIdentity {
 
         let lowered = trimmed.lowercased()
 
-        if lowered.hasPrefix("https://github.com/"),
+        if lowered.hasPrefix("https://"),
            let components = URLComponents(string: lowered),
            components.scheme == "https",
            components.host == "github.com",

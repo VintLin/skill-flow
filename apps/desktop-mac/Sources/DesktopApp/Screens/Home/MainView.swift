@@ -1116,7 +1116,15 @@ struct MainView: View {
     }
 
     private func addToVirtualGroupDialog(sourceCard: GroupCardModel) -> some View {
-        let groups = viewModel.virtualGroupSummaries
+        let catalog = viewModel.virtualGroupCatalog
+        let groups = catalog.virtualGroups
+        let memberCountByGroupId: [String: Int] = catalog.sources.reduce(into: [:]) { counts, source in
+            for leaf in source.leafs {
+                if let ownerId = leaf.ownerGroupId {
+                    counts[ownerId, default: 0] += 1
+                }
+            }
+        }
         return VStack(alignment: .leading, spacing: 14) {
             VStack(alignment: .leading, spacing: 4) {
                 Text(t("virtual_group.add_dialog.title"))
@@ -1135,23 +1143,23 @@ struct MainView: View {
             } else {
                 ScrollView(.vertical, showsIndicators: true) {
                     VStack(alignment: .leading, spacing: 6) {
-                        ForEach(groups, id: \.sourceId) { group in
+                        ForEach(groups, id: \.id) { group in
                             Button {
                                 addSourceToGroupTarget = nil
                                 Task {
                                     _ = await viewModel.assignSourceToVirtualGroup(
-                                        groupId: group.sourceId,
+                                        groupId: group.id,
                                         sourceId: sourceCard.id
                                     )
                                 }
                             } label: {
                                 HStack(spacing: 8) {
-                                    Text(group.sourceDisplayName)
+                                    Text(group.displayName)
                                         .font(.system(size: 12.5, weight: .medium))
                                         .foregroundStyle(AppTheme.textPrimary(for: theme))
                                         .lineLimit(1)
                                     Spacer(minLength: 6)
-                                    Text("\(group.leafs.count)")
+                                    Text("\(memberCountByGroupId[group.id, default: 0])")
                                         .font(.system(size: 11, design: .monospaced))
                                         .foregroundStyle(AppTheme.textMuted(for: theme))
                                     Image(systemName: "plus.circle")
@@ -1211,6 +1219,9 @@ struct MainView: View {
         .overlay {
             RoundedRectangle(cornerRadius: 12)
                 .stroke(AppTheme.cardBorder(for: theme), lineWidth: 0.5)
+        }
+        .task(id: sourceCard.id) {
+            _ = await viewModel.loadVirtualGroupCatalog()
         }
     }
 

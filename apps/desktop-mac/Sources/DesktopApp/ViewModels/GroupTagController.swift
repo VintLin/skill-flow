@@ -135,15 +135,6 @@ final class GroupTagController {
         "workflow",
     ]
 
-    private struct HomeSnapshotCacheKey: Equatable {
-        let sourceIds: [String]
-        let sourceKeys: [String]
-        let memberSourceIds: [[String]]
-        let localeIdentifier: String
-        let selectedFilterKey: String?
-        let tagCollection: GroupTagCollection
-    }
-
     private struct MigrationCacheKey: Equatable {
         let sourceIds: [String]
         let sourceKeys: [String]
@@ -152,6 +143,9 @@ final class GroupTagController {
 
     private struct FastHomeSnapshotCacheKey: Equatable {
         let sourceIds: [String]
+        let sourceKeys: [String]
+        let memberSourceIds: [[String]]
+        let memberSourceKeys: [[String]]
         let localeIdentifier: String
         let selectedFilterKey: String?
         let tagCollectionRevision: UInt64
@@ -165,7 +159,6 @@ final class GroupTagController {
     private let collectionMemberSourceIds: (String) -> [String]
     private let randomAccent: () -> DesktopAccentColor
     private var lastMigrationCacheKey: MigrationCacheKey?
-    private var cachedHomeSnapshotKey: HomeSnapshotCacheKey?
     private var cachedFastHomeSnapshotKey: FastHomeSnapshotCacheKey?
     private var cachedHomeSnapshot: HomeSnapshot?
     private var tagCollectionRevision: UInt64 = 0
@@ -264,35 +257,20 @@ final class GroupTagController {
             lastObservedTagCollection = currentTagCollection
             tagCollectionRevision &+= 1
         }
+        let sourceKeys = sourceIds.map { groupKey(forSourceId: $0) }
+        let memberLists = sourceIds.map { normalizedSourceIds(collectionMemberSourceIds($0)) }
+        let memberKeyLists = memberLists.map { members in members.map { groupKey(forSourceId: $0) } }
         let fastKey = FastHomeSnapshotCacheKey(
             sourceIds: sourceIds,
+            sourceKeys: sourceKeys,
+            memberSourceIds: memberLists,
+            memberSourceKeys: memberKeyLists,
             localeIdentifier: locale.identifier,
             selectedFilterKey: state.groupTags.selectedHomeFilterKey,
             tagCollectionRevision: tagCollectionRevision
         )
         if cachedFastHomeSnapshotKey == fastKey, let cachedHomeSnapshot {
             return cachedHomeSnapshot
-        }
-
-        let sourceKeys = sourceIds.map { groupKey(forSourceId: $0) }
-        let memberLists = sourceIds.map { normalizedSourceIds(collectionMemberSourceIds($0)) }
-        let allDirectKeysPresent = zip(sourceKeys, memberLists).allSatisfy { key, members in
-            !members.isEmpty || currentTagCollection.tagsByGroupKey[key] != nil
-        }
-
-        if allDirectKeysPresent {
-            let cacheKey = HomeSnapshotCacheKey(
-                sourceIds: sourceIds,
-                sourceKeys: sourceKeys,
-                memberSourceIds: memberLists,
-                localeIdentifier: locale.identifier,
-                selectedFilterKey: state.groupTags.selectedHomeFilterKey,
-                tagCollection: currentTagCollection
-            )
-            if cachedHomeSnapshotKey == cacheKey, let cachedHomeSnapshot {
-                cachedFastHomeSnapshotKey = fastKey
-                return cachedHomeSnapshot
-            }
         }
 
         let allMigrationSourceIds = sourceIds + memberLists.flatMap { $0 }
@@ -368,16 +346,11 @@ final class GroupTagController {
             lastObservedTagCollection = finalTagCollection
             tagCollectionRevision &+= 1
         }
-        cachedHomeSnapshotKey = HomeSnapshotCacheKey(
+        cachedFastHomeSnapshotKey = FastHomeSnapshotCacheKey(
             sourceIds: sourceIds,
             sourceKeys: sourceKeys,
             memberSourceIds: memberLists,
-            localeIdentifier: locale.identifier,
-            selectedFilterKey: state.groupTags.selectedHomeFilterKey,
-            tagCollection: finalTagCollection
-        )
-        cachedFastHomeSnapshotKey = FastHomeSnapshotCacheKey(
-            sourceIds: sourceIds,
+            memberSourceKeys: memberKeyLists,
             localeIdentifier: locale.identifier,
             selectedFilterKey: state.groupTags.selectedHomeFilterKey,
             tagCollectionRevision: tagCollectionRevision

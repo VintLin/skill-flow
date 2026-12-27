@@ -906,8 +906,11 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
         return sortedSourceRows(rows)
     }
 
+    @ObservationIgnored var onPrivateNotesReloaded: (() -> Void)?
+
     func reloadPrivateNotes() {
         privateNotesByKey = workspaceMemoryStore.privateNotes
+        onPrivateNotesReloaded?()
     }
 
     func privateNote(forSourceId sourceId: String) -> String? {

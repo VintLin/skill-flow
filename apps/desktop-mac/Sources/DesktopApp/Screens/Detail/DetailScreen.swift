@@ -2383,23 +2383,42 @@ enum DetailInfoLayout {
     }
 
     private final class WordCountCache: @unchecked Sendable {
+        struct Key: Hashable {
+            let utf8Count: Int
+            let hashA: UInt64
+            let hashB: UInt64
+        }
+
         static let shared = WordCountCache()
         private let lock = NSLock()
-        private var counts: [String: Int] = [:]
+        private var counts: [Key: Int] = [:]
 
-        func get(_ content: String) -> Int? {
+        static func makeKey(for content: String) -> Key {
+            var h1: UInt64 = 0xcbf29ce484222325
+            var h2: UInt64 = 0x84222325cbf29ce4
+            var count = 0
+            for byte in content.utf8 {
+                let b = UInt64(byte)
+                h1 = (h1 ^ b) &* 0x100000001b3
+                h2 = ((h2 << 5) &+ h2) ^ b
+                count += 1
+            }
+            return Key(utf8Count: count, hashA: h1, hashB: h2)
+        }
+
+        func get(_ key: Key) -> Int? {
             lock.lock()
-            let value = counts[content]
+            let value = counts[key]
             lock.unlock()
             return value
         }
 
-        func set(_ count: Int, for content: String) {
+        func set(_ count: Int, for key: Key) {
             lock.lock()
-            if counts.count >= 512 {
+            if counts.count >= 256 {
                 counts.removeAll(keepingCapacity: true)
             }
-            counts[content] = count
+            counts[key] = count
             lock.unlock()
         }
     }
@@ -2408,7 +2427,8 @@ enum DetailInfoLayout {
         guard let content, !content.isEmpty else {
             return nil
         }
-        if let cached = WordCountCache.shared.get(content) {
+        let cacheKey = WordCountCache.makeKey(for: content)
+        if let cached = WordCountCache.shared.get(cacheKey) {
             return cached == 0 ? nil : cached
         }
         var count = 0
@@ -2423,7 +2443,7 @@ enum DetailInfoLayout {
                 inWord = true
             }
         }
-        WordCountCache.shared.set(count, for: content)
+        WordCountCache.shared.set(count, for: cacheKey)
         return count == 0 ? nil : count
     }
 
@@ -2507,6 +2527,7 @@ enum DetailTreeLayout {
     }
 }
 
+@MainActor
 enum DetailInfoIcon {
     case version
     case wordCount
@@ -2521,6 +2542,7 @@ enum DetailInfoIcon {
     }
 }
 
+@MainActor
 private enum DetailHeaderStatIcon {
     case skills
     case downloads

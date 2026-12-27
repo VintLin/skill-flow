@@ -196,15 +196,19 @@ final class GroupConfiguration {
             for key in entries.keys where key.sourceId == snapshot.sourceId {
                 guard let entry = entries[key] else { continue }
                 entry.snapshot = snapshot
-                if hasStaleSkillSelection(entry) {
-                    entry.phase = .conflicted
-                    entry.detail = "The requested Skill or Agent is no longer available."
+                let hasUncommittedEdits = entry.task != nil
+                    || entry.phase == .pending
+                    || entry.phase == .failed
+                    || entry.phase == .conflicted
+                    || entry.desired != entry.saved
+                if hasUncommittedEdits {
+                    if hasStaleSkillSelection(entry) {
+                        entry.phase = .conflicted
+                        entry.detail = "The requested Skill or Agent is no longer available."
+                    }
                     continue
                 }
-                guard entry.task == nil, entry.phase != .pending, entry.phase != .failed, entry.phase != .conflicted else {
-                    continue
-                }
-                if entry.phase == .saved {
+                if entry.phase == .saved && !hasStaleSkillSelection(entry) {
                     continue
                 }
                 let configuration = key.scope == .global

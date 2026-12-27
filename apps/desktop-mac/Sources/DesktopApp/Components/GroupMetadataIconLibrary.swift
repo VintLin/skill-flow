@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 
+@MainActor
 enum GroupMetadataIconLibrary {
     enum Icon: String {
         case skills = "group-metadata-skills.svg"
@@ -10,7 +11,7 @@ enum GroupMetadataIconLibrary {
         case localFile = "group-metadata-local-file.svg"
     }
 
-    nonisolated(unsafe) private static let cache = NSCache<NSString, NSImage>()
+    private static let cache = NSCache<NSString, NSImage>()
     private static let directories = makeResourceDirectories()
 
     private static func rasterizedTemplateImage(from source: NSImage, pointSize: CGFloat) -> NSImage {
