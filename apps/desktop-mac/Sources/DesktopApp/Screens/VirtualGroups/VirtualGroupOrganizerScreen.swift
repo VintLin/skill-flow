@@ -247,6 +247,30 @@ struct VirtualGroupOrganizerDraft: Equatable, Sendable {
         return VirtualGroupUpsertInput(groupId: groupId, displayName: displayName)
     }
 
+    /// Combines a failed in-flight upsert with any newer queued edit so retry never loses
+    /// either the failed membership changes or a rename queued while the save was in flight.
+    static func combineForRetry(
+        failed: VirtualGroupUpsertInput,
+        newerPending: VirtualGroupUpsertInput?
+    ) -> VirtualGroupUpsertInput {
+        guard let newerPending else { return failed }
+        if newerPending.wholeSourceIds != nil || newerPending.leafRefs != nil {
+            return newerPending
+        }
+        if failed.groupId == newerPending.groupId,
+           failed.wholeSourceIds != nil || failed.leafRefs != nil {
+            return VirtualGroupUpsertInput(
+                groupId: failed.groupId,
+                displayName: newerPending.displayName ?? failed.displayName,
+                wholeSourceIds: failed.wholeSourceIds,
+                leafRefs: failed.leafRefs,
+                explicitOriginLeafRefs: failed.explicitOriginLeafRefs,
+                includeExceptions: failed.includeExceptions
+            )
+        }
+        return newerPending
+    }
+
     func buildUpsertInput(in catalog: VirtualGroupCatalogPayload) -> VirtualGroupUpsertInput {
         let trimmedName = displayName.trimmingCharacters(in: .whitespacesAndNewlines)
         let sortedWholeSourceIds = wholeSourceIds.sorted()
@@ -1747,12 +1771,11 @@ struct VirtualGroupOrganizerScreen: View {
                     }
                     autoSaveState = .saved(movedFromGroupName: movedNotice)
                 } else {
-                    // Preserve the newest queued edit (or full draft) so retry never loses edits made while saving.
-                    if let newerPending = pendingAutoSaveInput {
-                        lastFailedAutoSaveInput = newerPending
-                    } else {
-                        lastFailedAutoSaveInput = input
-                    }
+                    // Preserve both failed membership changes and any rename/edit queued while saving.
+                    lastFailedAutoSaveInput = VirtualGroupOrganizerDraft.combineForRetry(
+                        failed: input,
+                        newerPending: pendingAutoSaveInput
+                    )
                     pendingAutoSaveInput = nil
                     autoSaveState = .failed
                     break

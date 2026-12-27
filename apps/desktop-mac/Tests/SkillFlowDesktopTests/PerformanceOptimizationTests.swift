@@ -671,6 +671,17 @@ final class PerformanceOptimizationTests: XCTestCase {
         XCTAssertEqual(pureRename.displayName, "Pure Name")
         XCTAssertNil(pureRename.wholeSourceIds)
         XCTAssertNil(pureRename.leafRefs)
+
+        // Rename queued DURING an in-flight membership save that subsequently fails merges onto the failed membership payload
+        let queuedRename = VirtualGroupUpsertInput(groupId: "vg-1", displayName: "Renamed In Flight")
+        let combined = VirtualGroupOrganizerDraft.combineForRetry(
+            failed: failedMembership,
+            newerPending: queuedRename
+        )
+        XCTAssertEqual(combined.groupId, "vg-1")
+        XCTAssertEqual(combined.displayName, "Renamed In Flight")
+        XCTAssertEqual(combined.wholeSourceIds, ["src-a"])
+        XCTAssertEqual(combined.leafRefs?.count, 1)
     }
 
     func testLegacySchemaV1MigrationRereadsUnderLockWithoutOverwritingConcurrentV2() throws {
