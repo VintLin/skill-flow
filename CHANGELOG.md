@@ -4,6 +4,26 @@ All notable changes to `skill-flow` will be documented in this file.
 
 ## Unreleased
 
+## v1.9.0 - 2026-12-28
+
+### Added
+
+- **Zero-Copy Exclusive Virtual Skill Groups & Organizer**: Added virtual skill groups with exclusive membership projection (whole-source rules, individual leaf assignments, and explicit origin exclusions), a dedicated Organizer workbench with folder-like instant empty group creation and live auto-save, legacy frozen-collection upgrade workflows, and Home "Add to Virtual Group..." integration.
+- **Live Local Workspace Import & Discovery**: Added live-linked (`LIVE`) local workspace import alongside managed copies, flattened the Import header into three focused modes (`Search`, `Local Scan`, `Local Folder`) with a persistent header refresh button, and preserved original directories safely on uninstall.
+- **Portable Sync v2 & iCloud Drive Sync**: Added cross-device portable sync v2 supporting virtual group ownership rules, empty group metadata, tombstones, and iCloud Drive synchronization in Settings.
+- **Developer ID Signing & Apple Notarization Pipeline**: Added Developer ID Application signing, Hardened Runtime, Apple notarization, ticket stapling, Gatekeeper verification, and 3-architecture (`arm64`, `x86_64`, `universal`) release validation scripts.
+
+### Changed
+
+- **macOS Desktop Performance Overhaul**: Eliminated Home group card grid scroll hitching by removing nested per-card `NSScrollView`s and redundant layout passes (reducing grid `NSView` count by ~35×), added revision-gated caching across Home, Import, Detail, and `DesktopWorkspaceMemoryStore` (with `fstat`-bound signatures and lock-bypassed authoritative writes), pre-rasterized SVG icon caches, flattened Detail file-tree rendering with `LazyVStack`, and moved Import ignored-path I/O off `MainActor`.
+- **Unified UI Controls & Settings Polish**: Simplified the Settings App Update row, scoped lightweight grid button styles to high-density cards while preserving native keyboard/accessibility semantics and hover feedback across non-grid controls, and aligned exact SwiftUI overflow detection on Group Card strips.
+
+### Fixed
+
+- Fixed virtual group auto-save error recovery so in-flight or queued renames and membership edits are preserved across failures and never lost during group/collection switches, pure renames never overwrite concurrent remote membership additions, confirmation-free deletion verifies confirmed ruleless empty state from a fresh catalog reload, and explicit origin (`null`) exclusions for temporarily missing skills survive unrelated whole-source edits.
+- Fixed `GroupConfiguration.applySnapshots` falsely marking clean idle/saved groups as `.conflicted` when a member is moved out to another virtual group, and kept `blocked` sources visible alongside `missing` sources for recovery.
+- Fixed Detail private notes staying fresh across external CLI/process edits, `DetailLogic` safely handling duplicate leaf IDs without crashing, `ImportRepositoryIdentity` preserving explicit HTTPS `:443` GitHub URLs, deleting the final tag exiting delete mode cleanly, and Swift 6 strict-concurrency test compilation on macOS CI.
+
 ## v1.8.3 - 2026-12-24
 
 ### Fixed
