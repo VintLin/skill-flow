@@ -20,6 +20,8 @@ import {
   type PortableSyncSourceOwnershipV2,
   type PortableSyncLeafOwnerV2,
   type VirtualGroupTombstone,
+  type PortableSyncAiConfigV1,
+  type PortableSyncAiProviderV1,
   type PortableSyncBindingFieldsUpdatedAt,
   type PortableSyncBindingV1,
   type PortableSyncPreferencesV1,
@@ -27,6 +29,7 @@ import {
   type PortableSyncSourceV1,
   type PortableSyncTombstoneV1,
 } from "@skill-flow/domain";
+import type { AiConfigFile } from "@skill-flow/domain/ai";
 import type {
   DeploymentTargetId,
   LockFile,
@@ -55,6 +58,7 @@ export type ExportPortableStateInput = {
   lockFile: LockFile;
   preferences: PreferencesFile;
   desktopWorkspace?: DesktopWorkspaceFile;
+  aiConfig?: AiConfigFile;
   syncState: LocalSyncStateFile;
   exportedAt?: string;
   homeDir?: string;
@@ -176,6 +180,7 @@ export type ReconcileDesktopWorkspacePatch = {
   orderedTagKeys: string[];
   tagOrderingMode: "legacy" | "defaultCount" | "custom";
   homeLayout?: "cards" | "listMatrix";
+  homeGroupingMode?: "source" | "author";
 };
 
 export type PlanLocalReconcileInput = {
@@ -184,6 +189,7 @@ export type PlanLocalReconcileInput = {
   currentLock: LockFile;
   currentPreferences?: PreferencesFile;
   currentDesktopWorkspace?: DesktopWorkspaceFile;
+  currentAiConfig?: AiConfigFile;
   syncState: LocalSyncStateFile;
   homeDir?: string;
   /** Optional predicate or set of existing local paths for live-source availability planning. */
@@ -205,6 +211,7 @@ export type LocalReconcilePlan = {
   groupOwnershipBySourceId: NonNullable<ManifestFile["groupOwnershipBySourceId"]>;
   preferencesPatch: ReconcilePreferencesPatch;
   desktopWorkspacePatch: ReconcileDesktopWorkspacePatch;
+  aiConfigPatch?: PortableSyncAiConfigV1;
   missingLiveSources: ReconcileMissingLiveSource[];
   nextSyncState: LocalSyncStateFile;
   pendingBaseSnapshot: PortableStateEnvelopeV2;
@@ -452,6 +459,7 @@ export function exportPortableState(
   const preferences = buildPortablePreferences({
     preferences: input.preferences,
     desktopWorkspace: input.desktopWorkspace,
+    aiConfig: input.aiConfig,
     syncIdBySourceId: { ...syncIdBySourceId, ...Object.fromEntries(Object.keys(groups.virtualGroups).map(id => [id, id])) },
     activeSyncIds: new Set([...Object.keys(sources), ...Object.keys(groups.virtualGroups)]),
     basePreferences: baseSnapshot?.preferences,
@@ -1050,7 +1058,14 @@ export function planLocalReconcile(
     ...(merged.preferences.homeLayout !== undefined
       ? { homeLayout: merged.preferences.homeLayout }
       : {}),
+    ...(merged.preferences.homeGroupingMode !== undefined
+      ? { homeGroupingMode: merged.preferences.homeGroupingMode }
+      : {}),
   };
+
+  const aiConfigPatch = merged.preferences.aiConfig
+    ? clonePortableAiConfig(merged.preferences.aiConfig)
+    : undefined;
 
   const baseNextSyncState: LocalSyncStateFile = {
     ...syncState,
@@ -1067,6 +1082,7 @@ export function planLocalReconcile(
     input.currentDesktopWorkspace,
     desktopWorkspacePatch,
   );
+  const aiConfigChanged = hasAiConfigPatchDiff(input.currentAiConfig, aiConfigPatch);
 
   const hasChanges =
     sourcesToAdd.length > 0
@@ -1076,7 +1092,8 @@ export function planLocalReconcile(
     || !canonicalEquals(currentManifest.virtualGroups ?? {}, virtualGroups)
     || !canonicalEquals(currentManifest.groupOwnershipBySourceId ?? {}, groupOwnershipBySourceId)
     || preferencesChanged
-    || workspaceChanged;
+    || workspaceChanged
+    || aiConfigChanged;
 
   return {
     sourcesToAdd,
@@ -1087,6 +1104,7 @@ export function planLocalReconcile(
     groupOwnershipBySourceId,
     preferencesPatch,
     desktopWorkspacePatch,
+    ...(aiConfigPatch !== undefined ? { aiConfigPatch } : {}),
     missingLiveSources,
     nextSyncState,
     pendingBaseSnapshot: merged,
@@ -1453,6 +1471,7 @@ function convertDirectLeafIdsToRelativePaths(
 function buildPortablePreferences(params: {
   preferences: PreferencesFile;
   desktopWorkspace: DesktopWorkspaceFile | undefined;
+  aiConfig?: AiConfigFile | undefined;
   syncIdBySourceId: Record<string, string>;
   activeSyncIds: Set<string>;
   basePreferences: PortableSyncPreferencesV1 | undefined;
@@ -1461,6 +1480,7 @@ function buildPortablePreferences(params: {
   const {
     preferences,
     desktopWorkspace,
+    aiConfig,
     syncIdBySourceId,
     activeSyncIds,
     basePreferences,
@@ -1504,6 +1524,8 @@ function buildPortablePreferences(params: {
   const orderedTagKeys = [...(desktopWorkspace?.groupTags.orderedTagKeys ?? [])];
   const tagOrderingMode = desktopWorkspace?.groupTags.orderingMode ?? "defaultCount";
   const homeLayout = desktopWorkspace?.viewPreferences?.homeLayout;
+  const homeGroupingMode = desktopWorkspace?.viewPreferences?.homeGroupingMode;
+  const portableAiConfig = projectPortableAiConfig(aiConfig, basePreferences?.aiConfig);
   const skillRouter = preferences.skillRouter ? cloneSkillRouter(preferences.skillRouter) : undefined;
   const skillUpdateAutomation = preferences.skillUpdateAutomation
     ? clonePortableUpdateAutomation(preferences.skillUpdateAutomation)
@@ -1553,6 +1575,12 @@ function buildPortablePreferences(params: {
   if (homeLayout !== undefined || basePreferences?.homeLayout !== undefined) {
     setTimestamp("homeLayout", homeLayout, basePreferences?.homeLayout);
   }
+  if (homeGroupingMode !== undefined || basePreferences?.homeGroupingMode !== undefined) {
+    setTimestamp("homeGroupingMode", homeGroupingMode, basePreferences?.homeGroupingMode);
+  }
+  if (portableAiConfig !== undefined || basePreferences?.aiConfig !== undefined) {
+    setTimestamp("aiConfig", portableAiConfig, basePreferences?.aiConfig);
+  }
   if (skillRouter !== undefined || basePreferences?.skillRouter !== undefined) {
     setTimestamp("skillRouter", skillRouter, basePreferences?.skillRouter);
   }
@@ -1585,6 +1613,8 @@ function buildPortablePreferences(params: {
     orderedTagKeys,
     tagOrderingMode,
     ...(homeLayout !== undefined ? { homeLayout } : {}),
+    ...(homeGroupingMode !== undefined ? { homeGroupingMode } : {}),
+    ...(portableAiConfig !== undefined ? { aiConfig: portableAiConfig } : {}),
     ...(skillRouter !== undefined ? { skillRouter } : {}),
     ...(skillUpdateAutomation !== undefined ? { skillUpdateAutomation } : {}),
     ...(targetStrategyOverrides !== undefined ? { targetStrategyOverrides } : {}),
@@ -2227,6 +2257,23 @@ function mergePreferences(
       ? mergePrefField("homeLayout", base?.homeLayout, local.homeLayout, remote.homeLayout)
       : undefined;
 
+  const homeGroupingMode =
+    local.homeGroupingMode !== undefined
+    || remote.homeGroupingMode !== undefined
+    || base?.homeGroupingMode !== undefined
+      ? mergePrefField(
+          "homeGroupingMode",
+          base?.homeGroupingMode,
+          local.homeGroupingMode,
+          remote.homeGroupingMode,
+        )
+      : undefined;
+
+  const aiConfig =
+    local.aiConfig !== undefined || remote.aiConfig !== undefined || base?.aiConfig !== undefined
+      ? mergePrefField("aiConfig", base?.aiConfig, local.aiConfig, remote.aiConfig)
+      : undefined;
+
   const skillRouter =
     local.skillRouter !== undefined || remote.skillRouter !== undefined || base?.skillRouter !== undefined
       ? mergePrefField("skillRouter", base?.skillRouter, local.skillRouter, remote.skillRouter)
@@ -2323,6 +2370,8 @@ function mergePreferences(
     orderedTagKeys,
     tagOrderingMode,
     ...(homeLayout !== undefined ? { homeLayout } : {}),
+    ...(homeGroupingMode !== undefined ? { homeGroupingMode } : {}),
+    ...(aiConfig !== undefined ? { aiConfig: clonePortableAiConfig(aiConfig) } : {}),
     ...(skillRouter !== undefined ? { skillRouter: cloneSkillRouter(skillRouter) } : {}),
     ...(skillUpdateAutomation !== undefined
       ? { skillUpdateAutomation: clonePortableUpdateAutomation(skillUpdateAutomation) }
@@ -2726,6 +2775,7 @@ function hasDesktopWorkspacePatchDiff(
       || patch.orderedTagKeys.length > 0
       || patch.tagOrderingMode !== "defaultCount"
       || patch.homeLayout !== undefined
+      || patch.homeGroupingMode !== undefined
     );
   }
   return !(
@@ -2734,7 +2784,130 @@ function hasDesktopWorkspacePatchDiff(
     && canonicalEquals(current.groupTags.orderedTagKeys, patch.orderedTagKeys)
     && current.groupTags.orderingMode === patch.tagOrderingMode
     && (patch.homeLayout === undefined || current.viewPreferences?.homeLayout === patch.homeLayout)
+    && (patch.homeGroupingMode === undefined || current.viewPreferences?.homeGroupingMode === patch.homeGroupingMode)
   );
+}
+
+function projectPortableAiConfig(
+  aiConfig: AiConfigFile | undefined,
+  baseAiConfig: PortableSyncAiConfigV1 | undefined,
+): PortableSyncAiConfigV1 | undefined {
+  if (!aiConfig) return undefined;
+  const hasMeaningfulState =
+    aiConfig.providers.length > 0
+    || Boolean(aiConfig.settings.targetLanguage)
+    || aiConfig.settings.autoDraftNotesOnImport
+    || aiConfig.settings.enableTagSuggestions
+    || Object.values(aiConfig.settings.featureBindings).some((value) => Boolean(value));
+  if (!hasMeaningfulState && !baseAiConfig) {
+    return undefined;
+  }
+
+  const providers: PortableSyncAiProviderV1[] = [...aiConfig.providers]
+    .sort((left, right) => left.id.localeCompare(right.id))
+    .map((provider) => {
+      const catalog = aiConfig.catalogs[provider.id];
+      const enabledModels = uniquePreserveOrder(catalog?.enabledModels ?? []);
+      const customModels = uniquePreserveOrder(catalog?.customModels ?? []);
+      return {
+        id: provider.id,
+        name: provider.name,
+        kind: provider.kind,
+        ...(provider.presetId ? { presetId: provider.presetId } : {}),
+        ...(provider.regionId ? { regionId: provider.regionId } : {}),
+        ...(provider.icon ? { icon: provider.icon } : {}),
+        endpoint: provider.endpoint,
+        enabled: provider.enabled,
+        ...(provider.noKey ? { noKey: true } : {}),
+        ...(provider.noList ? { noList: true } : {}),
+        enabledModels,
+        ...(customModels.length > 0 ? { customModels } : {}),
+        updatedAt: provider.updatedAt,
+      };
+    });
+
+  const featureBindings = {
+    ...(aiConfig.settings.featureBindings.defaultModelId
+      ? { defaultModelId: aiConfig.settings.featureBindings.defaultModelId }
+      : {}),
+    ...(aiConfig.settings.featureBindings.summaryModelId
+      ? { summaryModelId: aiConfig.settings.featureBindings.summaryModelId }
+      : {}),
+    ...(aiConfig.settings.featureBindings.translationModelId
+      ? { translationModelId: aiConfig.settings.featureBindings.translationModelId }
+      : {}),
+    ...(aiConfig.settings.featureBindings.tagsModelId
+      ? { tagsModelId: aiConfig.settings.featureBindings.tagsModelId }
+      : {}),
+  };
+
+  return {
+    providers,
+    featureBindings,
+    ...(aiConfig.settings.targetLanguage ? { targetLanguage: aiConfig.settings.targetLanguage } : {}),
+    autoDraftNotesOnImport: aiConfig.settings.autoDraftNotesOnImport,
+    enableTagSuggestions: aiConfig.settings.enableTagSuggestions,
+    updatedAt: aiConfig.updatedAt,
+  };
+}
+
+function clonePortableAiConfig(config: PortableSyncAiConfigV1): PortableSyncAiConfigV1 {
+  return {
+    providers: [...config.providers]
+      .sort((left, right) => left.id.localeCompare(right.id))
+      .map((provider) => ({
+        id: provider.id,
+        name: provider.name,
+        kind: provider.kind,
+        ...(provider.presetId !== undefined ? { presetId: provider.presetId } : {}),
+        ...(provider.regionId !== undefined ? { regionId: provider.regionId } : {}),
+        ...(provider.icon !== undefined ? { icon: provider.icon } : {}),
+        endpoint: provider.endpoint,
+        enabled: provider.enabled,
+        ...(provider.noKey !== undefined ? { noKey: provider.noKey } : {}),
+        ...(provider.noList !== undefined ? { noList: provider.noList } : {}),
+        enabledModels: uniquePreserveOrder(provider.enabledModels),
+        ...(provider.customModels && provider.customModels.length > 0
+          ? { customModels: uniquePreserveOrder(provider.customModels) }
+          : {}),
+        updatedAt: provider.updatedAt,
+      })),
+    featureBindings: {
+      ...(config.featureBindings.defaultModelId !== undefined
+        ? { defaultModelId: config.featureBindings.defaultModelId }
+        : {}),
+      ...(config.featureBindings.summaryModelId !== undefined
+        ? { summaryModelId: config.featureBindings.summaryModelId }
+        : {}),
+      ...(config.featureBindings.translationModelId !== undefined
+        ? { translationModelId: config.featureBindings.translationModelId }
+        : {}),
+      ...(config.featureBindings.tagsModelId !== undefined
+        ? { tagsModelId: config.featureBindings.tagsModelId }
+        : {}),
+    },
+    ...(config.targetLanguage !== undefined ? { targetLanguage: config.targetLanguage } : {}),
+    autoDraftNotesOnImport: config.autoDraftNotesOnImport,
+    enableTagSuggestions: config.enableTagSuggestions,
+    updatedAt: config.updatedAt,
+  };
+}
+
+function hasAiConfigPatchDiff(
+  current: AiConfigFile | undefined,
+  patch: PortableSyncAiConfigV1 | undefined,
+): boolean {
+  if (!patch) return false;
+  const projectedCurrent = projectPortableAiConfig(current, patch);
+  if (!projectedCurrent) return true;
+  const stripTimestamps = (value: PortableSyncAiConfigV1) => ({
+    providers: value.providers.map(({ updatedAt: _u, ...rest }) => rest),
+    featureBindings: value.featureBindings,
+    ...(value.targetLanguage !== undefined ? { targetLanguage: value.targetLanguage } : {}),
+    autoDraftNotesOnImport: value.autoDraftNotesOnImport,
+    enableTagSuggestions: value.enableTagSuggestions,
+  });
+  return !canonicalEquals(stripTimestamps(projectedCurrent), stripTimestamps(patch));
 }
 
 // ---------------------------------------------------------------------------

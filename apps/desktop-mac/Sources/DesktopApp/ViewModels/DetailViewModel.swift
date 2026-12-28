@@ -193,6 +193,14 @@ final class DetailViewModel {
         sourceKind.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "virtual-group"
     }
 
+    var isAuthorGroup: Bool {
+        sourceKind.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "author-group"
+    }
+
+    var isAggregatedGroup: Bool {
+        isVirtualGroup || isAuthorGroup
+    }
+
     var isLegacyFrozenCollection: Bool {
         legacyFrozenCollection || sourceKind.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "collection"
     }

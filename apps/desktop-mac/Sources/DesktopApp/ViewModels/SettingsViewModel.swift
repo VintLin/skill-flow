@@ -52,6 +52,8 @@ final class SettingsViewModel {
     private let cacheMaintenance: DesktopCacheMaintenance
     private let loginItemController: any DesktopLoginItemControlling
     private let syncCoordinator: ICloudSyncCoordinator?
+    let aiModels: AIModelsViewModel?
+    var shouldPresentAIModelsSheet = false
     private var fallbackICloudSyncEnabled: Bool = false
     private var fallbackICloudSyncStatus: ICloudSyncStatus = .disabled
     private var fallbackICloudSyncLastSyncedAt: Date?
@@ -186,7 +188,8 @@ final class SettingsViewModel {
         cacheMaintenance: DesktopCacheMaintenance = DesktopCacheMaintenance(),
         loginItemController: any DesktopLoginItemControlling = SystemLoginItemController(),
         updater: DesktopAppUpdater? = nil,
-        syncCoordinator: ICloudSyncCoordinator? = nil
+        syncCoordinator: ICloudSyncCoordinator? = nil,
+        aiModelsViewModel: AIModelsViewModel? = nil
     ) {
         self.state = state
         self.store = store
@@ -194,6 +197,7 @@ final class SettingsViewModel {
         self.cacheMaintenance = cacheMaintenance
         self.loginItemController = loginItemController
         self.syncCoordinator = syncCoordinator
+        self.aiModels = aiModelsViewModel
         self.state.settings = store.load()
         if loginItemController.isSupported {
             self.state.settings.autoLaunch = loginItemController.isEnabled

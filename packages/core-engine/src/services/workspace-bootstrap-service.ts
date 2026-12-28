@@ -80,6 +80,13 @@ export type PluginRootProvenance = {
   pluginRoot: string;
 };
 
+export type HostAppProvenance = {
+  groupKey: string;
+  label: string;
+  appName: string;
+  appRoot: string;
+};
+
 export type GitRepoRootProvenance = {
   repoRoot: string;
   remoteUrl?: string;
@@ -407,15 +414,14 @@ function collectManagedContentHashes(lockFile: LockFile): Set<string> {
 }
 
 function isRelocatedExternalBackup(
-  root: string,
+  _root: string,
   entryName: string,
-  managedTargetPaths: ReadonlySet<string>,
+  _managedTargetPaths: ReadonlySet<string>,
 ): boolean {
-  const match = /^(.+)-external(?:-\d+)?$/.exec(entryName);
-  if (!match?.[1]) {
-    return false;
-  }
-  return managedTargetPaths.has(path.resolve(path.join(root, match[1])));
+  // SkillFlow's DeploymentPlanner relocates displaced unmanaged directories to
+  // `<name>-external` / `<name>-external-<n>` inside agent skill roots. Never
+  // resurface those backup folders as active unmanaged skill candidates.
+  return /^.+?-external(?:-\d+)?$/.test(entryName);
 }
 
 function classifyRootKind(
@@ -543,6 +549,28 @@ export async function readClawHubOriginMetadata(
       upstreamLocator,
       label: slug,
     };
+  }
+  return undefined;
+}
+
+export function detectHostAppProvenance(
+  candidatePaths: Iterable<string>,
+): HostAppProvenance | undefined {
+  for (const rawPath of candidatePaths) {
+    const normalized = rawPath.replaceAll("\\", "/");
+    // Non-greedy match requiring `/Contents/` so outer `.app` bundle wins over nested helpers
+    // and plain folders ending in `.app` (e.g. `~/dev/web.app/skills/x`) do not false-positive.
+    const appMatch = /^(.*?\/([^/]+)\.app)\/Contents\//.exec(normalized);
+    if (appMatch?.[1] && appMatch[2]) {
+      const appName = appMatch[2].trim();
+      if (!appName) continue;
+      return {
+        groupKey: `host-app:${appName.toLowerCase()}`,
+        label: `${appName}.app`,
+        appName,
+        appRoot: appMatch[1],
+      };
+    }
   }
   return undefined;
 }

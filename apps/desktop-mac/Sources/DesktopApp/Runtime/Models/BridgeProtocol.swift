@@ -58,6 +58,29 @@ enum BridgeCommand: String, Codable, Sendable, CaseIterable {
     case exportPortableSyncBundle = "export-portable-sync-bundle"
     case reconcilePortableSyncBundle = "reconcile-portable-sync-bundle"
     case confirmPortableSyncCommit = "confirm-portable-sync-commit"
+    case aiGetSnapshot = "ai-get-snapshot"
+    case aiUpsertProvider = "ai-upsert-provider"
+    case aiDeleteProvider = "ai-delete-provider"
+    case aiSetProviderRegion = "ai-set-provider-region"
+    case aiToggleProvider = "ai-toggle-provider"
+    case aiSetApiKey = "ai-set-api-key"
+    case aiClearApiKey = "ai-clear-api-key"
+    case aiRevealApiKey = "ai-reveal-api-key"
+    case aiFetchProviderModels = "ai-fetch-provider-models"
+    case aiToggleProviderModel = "ai-toggle-provider-model"
+    case aiAddCustomModels = "ai-add-custom-models"
+    case aiSelectAllModels = "ai-select-all-models"
+    case aiClearAllModels = "ai-clear-all-models"
+    case aiUpdateSettings = "ai-update-settings"
+    case aiTestProviderConnection = "ai-test-provider-connection"
+    case aiTestProviderModel = "ai-test-provider-model"
+    case aiDraftSkillNote = "ai-draft-skill-note"
+    case aiDraftGroupNote = "ai-draft-group-note"
+    case aiFillMissingGroupNotes = "ai-fill-missing-group-notes"
+    case aiTranslateDocument = "ai-translate-document"
+    case aiSuggestGroupTags = "ai-suggest-group-tags"
+    case detectLocalGitAssociations = "detect-local-git-associations"
+    case convertLocalSourcesToGit = "convert-local-sources-to-git"
 }
 
 enum BridgeHelperTerminationRole: Sendable, Equatable {
@@ -91,7 +114,19 @@ extension BridgeCommand {
              .relocateLocalSource,
              .reconcilePortableSyncBundle,
              .setPortableSyncEnabled,
-             .bulkSourceOperation:
+             .bulkSourceOperation,
+             .aiUpsertProvider,
+             .aiDeleteProvider,
+             .aiSetProviderRegion,
+             .aiToggleProvider,
+             .aiSetApiKey,
+             .aiClearApiKey,
+             .aiToggleProviderModel,
+             .aiAddCustomModels,
+             .aiSelectAllModels,
+             .aiClearAllModels,
+             .aiUpdateSettings,
+             .convertLocalSourcesToGit:
             return .durableMutation
         case .saveSkillDocument:
             return .durableMutation
@@ -102,7 +137,18 @@ extension BridgeCommand {
              .scanLocalImportGroups,
              .inspectSkillSecurity,
              .previewImportSource,
-             .checkUpdates:
+             .checkUpdates,
+             .aiGetSnapshot,
+             .aiRevealApiKey,
+             .aiFetchProviderModels,
+             .aiTestProviderConnection,
+             .aiTestProviderModel,
+             .aiDraftSkillNote,
+             .aiDraftGroupNote,
+             .aiFillMissingGroupNotes,
+             .aiTranslateDocument,
+             .aiSuggestGroupTags,
+             .detectLocalGitAssociations:
             return .disposableQuery
         case .scanExternalCandidates:
             return .disposableQuery
@@ -129,7 +175,16 @@ extension BridgeCommand {
              .checkUpdates,
              .update,
              .relocateLocalSource,
-             .reconcilePortableSyncBundle:
+             .reconcilePortableSyncBundle,
+             .aiFetchProviderModels,
+             .aiTestProviderConnection,
+             .aiTestProviderModel,
+             .aiDraftSkillNote,
+             .aiDraftGroupNote,
+             .aiFillMissingGroupNotes,
+             .aiTranslateDocument,
+             .aiSuggestGroupTags,
+             .convertLocalSourcesToGit:
             return true
         case .portableSyncStatus,
              .confirmPortableSyncCommit,
@@ -173,8 +228,22 @@ extension BridgeCommand {
              .saveSkillDocument,
              .saveSettings,
              .agentEffectiveView,
+             .detectLocalGitAssociations,
              .copyAgentConfiguration,
-             .bulkSourceOperation:
+             .bulkSourceOperation,
+             .aiGetSnapshot,
+             .aiUpsertProvider,
+             .aiDeleteProvider,
+             .aiSetProviderRegion,
+             .aiToggleProvider,
+             .aiSetApiKey,
+             .aiClearApiKey,
+             .aiRevealApiKey,
+             .aiToggleProviderModel,
+             .aiAddCustomModels,
+             .aiSelectAllModels,
+             .aiClearAllModels,
+             .aiUpdateSettings:
             return false
         }
     }

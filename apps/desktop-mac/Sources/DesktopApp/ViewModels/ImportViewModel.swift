@@ -164,6 +164,10 @@ struct ImportViewModel: Equatable {
             self.localCommitStrategy = localCommitStrategy
             self.localAutoTag = localAutoTag
         }
+
+        var isOverlapWithManagedGroup: Bool {
+            localProvenance?.tier == "L1" || localProvenance?.tier == "L1-installed"
+        }
     }
 
     let content: [Card]

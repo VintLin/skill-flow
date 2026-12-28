@@ -16,6 +16,7 @@ final class AuthorityStateWatcher {
         let lock: Entry
         let preferences: Entry
         var desktop: Entry = Entry(exists: false, size: 0, modifiedAt: 0)
+        var ai: Entry = Entry(exists: false, size: 0, modifiedAt: 0)
     }
 
     private let stateRootURL: URL
@@ -142,7 +143,8 @@ final class AuthorityStateWatcher {
             manifest: fileEntry(at: stateRootURL.appendingPathComponent("manifest.json")),
             lock: fileEntry(at: stateRootURL.appendingPathComponent("lock.json")),
             preferences: fileEntry(at: stateRootURL.appendingPathComponent("preferences.json")),
-            desktop: fileEntry(at: stateRootURL.appendingPathComponent("desktop.json"))
+            desktop: fileEntry(at: stateRootURL.appendingPathComponent("desktop.json")),
+            ai: fileEntry(at: stateRootURL.appendingPathComponent("ai.json"))
         )
     }
 

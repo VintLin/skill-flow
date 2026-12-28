@@ -645,6 +645,220 @@ const bridgeCommandHandlers = {
       ...(scope ? { scope } : {}),
     }));
   },
+  "ai-get-snapshot": (app, request) => runBridgeResult(request, () => app.getAiSnapshot()),
+  "ai-upsert-provider": async (app, request) => {
+    const payload = expectObjectPayload(request.payload, "ai-upsert-provider");
+    const id = expectOptionalString(payload.id, "id", "ai-upsert-provider");
+    const presetId = expectOptionalString(payload.presetId, "presetId", "ai-upsert-provider");
+    const name = expectOptionalString(payload.name, "name", "ai-upsert-provider");
+    const kindRaw = expectOptionalString(payload.kind, "kind", "ai-upsert-provider");
+    if (kindRaw !== undefined && kindRaw !== "remote-api" && kindRaw !== "local-service") {
+      throw new Error("Field 'kind' must be 'remote-api' or 'local-service'.");
+    }
+    const regionId = expectOptionalString(payload.regionId, "regionId", "ai-upsert-provider");
+    const icon = expectOptionalString(payload.icon, "icon", "ai-upsert-provider");
+    const endpoint = expectOptionalString(payload.endpoint, "endpoint", "ai-upsert-provider");
+    const enabled = expectOptionalBoolean(payload.enabled, "enabled", "ai-upsert-provider");
+    const noKey = expectOptionalBoolean(payload.noKey, "noKey", "ai-upsert-provider");
+    const noList = expectOptionalBoolean(payload.noList, "noList", "ai-upsert-provider");
+    const apiKey = payload.apiKey === undefined
+      ? undefined
+      : expectPossiblyEmptyString(payload.apiKey, "apiKey", "ai-upsert-provider");
+    const enabledModels = parseOptionalStringArray(payload.enabledModels, "ai-upsert-provider.enabledModels");
+    return runBridgeResult(request, () => app.upsertAiProvider({
+      ...(id !== undefined ? { id } : {}),
+      ...(presetId !== undefined ? { presetId } : {}),
+      ...(name !== undefined ? { name } : {}),
+      ...(kindRaw !== undefined ? { kind: kindRaw } : {}),
+      ...(regionId !== undefined ? { regionId } : {}),
+      ...(icon !== undefined ? { icon } : {}),
+      ...(endpoint !== undefined ? { endpoint } : {}),
+      ...(enabled !== undefined ? { enabled } : {}),
+      ...(noKey !== undefined ? { noKey } : {}),
+      ...(noList !== undefined ? { noList } : {}),
+      ...(apiKey !== undefined ? { apiKey } : {}),
+      ...(enabledModels !== undefined ? { enabledModels } : {}),
+    }));
+  },
+  "ai-delete-provider": async (app, request) => {
+    const payload = expectObjectPayload(request.payload, "ai-delete-provider");
+    const providerId = expectString(payload.providerId, "providerId", "ai-delete-provider");
+    return runBridgeResult(request, () => app.deleteAiProvider(providerId));
+  },
+  "ai-set-provider-region": async (app, request) => {
+    const payload = expectObjectPayload(request.payload, "ai-set-provider-region");
+    const providerId = expectString(payload.providerId, "providerId", "ai-set-provider-region");
+    const regionId = expectString(payload.regionId, "regionId", "ai-set-provider-region");
+    return runBridgeResult(request, () => app.setAiProviderRegion(providerId, regionId));
+  },
+  "ai-toggle-provider": async (app, request) => {
+    const payload = expectObjectPayload(request.payload, "ai-toggle-provider");
+    const providerId = expectString(payload.providerId, "providerId", "ai-toggle-provider");
+    const enabled = expectBoolean(payload.enabled, "enabled", "ai-toggle-provider");
+    return runBridgeResult(request, () => app.toggleAiProvider(providerId, enabled));
+  },
+  "ai-set-api-key": async (app, request) => {
+    const payload = expectObjectPayload(request.payload, "ai-set-api-key");
+    const providerId = expectString(payload.providerId, "providerId", "ai-set-api-key");
+    const apiKey = expectPossiblyEmptyString(payload.apiKey, "apiKey", "ai-set-api-key");
+    return runBridgeResult(request, () => app.setAiApiKey(providerId, apiKey));
+  },
+  "ai-clear-api-key": async (app, request) => {
+    const payload = expectObjectPayload(request.payload, "ai-clear-api-key");
+    const providerId = expectString(payload.providerId, "providerId", "ai-clear-api-key");
+    return runBridgeResult(request, () => app.clearAiApiKey(providerId));
+  },
+  "ai-reveal-api-key": async (app, request) => {
+    const payload = expectObjectPayload(request.payload, "ai-reveal-api-key");
+    const providerId = expectString(payload.providerId, "providerId", "ai-reveal-api-key");
+    return runBridgeResult(request, () => app.revealAiApiKey(providerId));
+  },
+  "ai-fetch-provider-models": async (app, request) => {
+    const payload = expectObjectPayload(request.payload, "ai-fetch-provider-models");
+    const providerId = expectString(payload.providerId, "providerId", "ai-fetch-provider-models");
+    return runBridgeResult(request, () => app.fetchAiProviderModels(providerId));
+  },
+  "ai-toggle-provider-model": async (app, request) => {
+    const payload = expectObjectPayload(request.payload, "ai-toggle-provider-model");
+    const providerId = expectString(payload.providerId, "providerId", "ai-toggle-provider-model");
+    const modelId = expectString(payload.modelId, "modelId", "ai-toggle-provider-model");
+    const enabled = expectBoolean(payload.enabled, "enabled", "ai-toggle-provider-model");
+    return runBridgeResult(request, () => app.toggleAiProviderModel(providerId, modelId, enabled));
+  },
+  "ai-add-custom-models": async (app, request) => {
+    const payload = expectObjectPayload(request.payload, "ai-add-custom-models");
+    const providerId = expectString(payload.providerId, "providerId", "ai-add-custom-models");
+    const rawModels = payload.models;
+    let models: string | string[];
+    if (typeof rawModels === "string") {
+      models = rawModels;
+    } else if (Array.isArray(rawModels) && rawModels.every((item) => typeof item === "string")) {
+      models = rawModels;
+    } else {
+      throw new Error("Bridge command 'ai-add-custom-models' requires 'models' as a string or array of strings.");
+    }
+    return runBridgeResult(request, () => app.addAiCustomModels(providerId, models));
+  },
+  "ai-select-all-models": async (app, request) => {
+    const payload = expectObjectPayload(request.payload, "ai-select-all-models");
+    const providerId = expectString(payload.providerId, "providerId", "ai-select-all-models");
+    return runBridgeResult(request, () => app.selectAllAiModels(providerId));
+  },
+  "ai-clear-all-models": async (app, request) => {
+    const payload = expectObjectPayload(request.payload, "ai-clear-all-models");
+    const providerId = expectString(payload.providerId, "providerId", "ai-clear-all-models");
+    return runBridgeResult(request, () => app.clearAllAiModels(providerId));
+  },
+  "ai-update-settings": async (app, request) => {
+    const payload = expectObjectPayload(request.payload, "ai-update-settings");
+    const defaultModelId = expectOptionalNullableString(payload.defaultModelId, "defaultModelId", "ai-update-settings");
+    const summaryModelId = expectOptionalNullableString(payload.summaryModelId, "summaryModelId", "ai-update-settings");
+    const translationModelId = expectOptionalNullableString(payload.translationModelId, "translationModelId", "ai-update-settings");
+    const tagsModelId = expectOptionalNullableString(payload.tagsModelId, "tagsModelId", "ai-update-settings");
+    const targetLanguage = expectOptionalNullableString(payload.targetLanguage, "targetLanguage", "ai-update-settings");
+    const autoDraftNotesOnImport = expectOptionalBoolean(payload.autoDraftNotesOnImport, "autoDraftNotesOnImport", "ai-update-settings");
+    const enableTagSuggestions = expectOptionalBoolean(payload.enableTagSuggestions, "enableTagSuggestions", "ai-update-settings");
+    return runBridgeResult(request, () => app.updateAiSettings({
+      ...(defaultModelId !== undefined ? { defaultModelId } : {}),
+      ...(summaryModelId !== undefined ? { summaryModelId } : {}),
+      ...(translationModelId !== undefined ? { translationModelId } : {}),
+      ...(tagsModelId !== undefined ? { tagsModelId } : {}),
+      ...(targetLanguage !== undefined ? { targetLanguage } : {}),
+      ...(autoDraftNotesOnImport !== undefined ? { autoDraftNotesOnImport } : {}),
+      ...(enableTagSuggestions !== undefined ? { enableTagSuggestions } : {}),
+    }));
+  },
+  "ai-test-provider-connection": async (app, request) => {
+    const payload = expectObjectPayload(request.payload, "ai-test-provider-connection");
+    const providerId = expectString(payload.providerId, "providerId", "ai-test-provider-connection");
+    return runBridgeResult(request, () => app.testAiProviderConnection(providerId));
+  },
+  "ai-test-provider-model": async (app, request) => {
+    const payload = expectObjectPayload(request.payload, "ai-test-provider-model");
+    const providerId = expectString(payload.providerId, "providerId", "ai-test-provider-model");
+    const modelId = expectString(payload.modelId, "modelId", "ai-test-provider-model");
+    return runBridgeResult(request, () => app.testAiProviderModel(providerId, modelId));
+  },
+  "ai-draft-skill-note": async (app, request) => {
+    const payload = expectObjectPayload(request.payload, "ai-draft-skill-note");
+    const sourceId = expectString(payload.sourceId, "sourceId", "ai-draft-skill-note");
+    const leafId = expectString(payload.leafId, "leafId", "ai-draft-skill-note");
+    const language = expectOptionalString(payload.language, "language", "ai-draft-skill-note");
+    const force = expectOptionalBoolean(payload.force, "force", "ai-draft-skill-note");
+    return runBridgeResult(request, () => app.draftSkillNote({
+      sourceId,
+      leafId,
+      ...(language !== undefined ? { language } : {}),
+      ...(force !== undefined ? { force } : {}),
+    }));
+  },
+  "ai-draft-group-note": async (app, request) => {
+    const payload = expectObjectPayload(request.payload, "ai-draft-group-note");
+    const sourceId = expectString(payload.sourceId, "sourceId", "ai-draft-group-note");
+    const language = expectOptionalString(payload.language, "language", "ai-draft-group-note");
+    const force = expectOptionalBoolean(payload.force, "force", "ai-draft-group-note");
+    return runBridgeResult(request, () => app.draftGroupNote({
+      sourceId,
+      ...(language !== undefined ? { language } : {}),
+      ...(force !== undefined ? { force } : {}),
+    }));
+  },
+  "ai-fill-missing-group-notes": async (app, request) => {
+    const payload = expectObjectPayload(request.payload, "ai-fill-missing-group-notes");
+    const sourceId = expectString(payload.sourceId, "sourceId", "ai-fill-missing-group-notes");
+    const language = expectOptionalString(payload.language, "language", "ai-fill-missing-group-notes");
+    return runBridgeResult(request, () => app.fillMissingGroupNotes({
+      sourceId,
+      ...(language !== undefined ? { language } : {}),
+    }));
+  },
+  "ai-translate-document": async (app, request) => {
+    const payload = expectObjectPayload(request.payload, "ai-translate-document");
+    const sourceId = expectString(payload.sourceId, "sourceId", "ai-translate-document");
+    const leafId = expectOptionalString(payload.leafId, "leafId", "ai-translate-document");
+    const relativePath = expectOptionalString(payload.relativePath, "relativePath", "ai-translate-document");
+    const content = expectString(payload.content, "content", "ai-translate-document");
+    const targetLanguage = expectOptionalString(payload.targetLanguage, "targetLanguage", "ai-translate-document");
+    const forceRetranslate = expectOptionalBoolean(payload.forceRetranslate, "forceRetranslate", "ai-translate-document");
+    return runBridgeResult(request, () => app.translateDocument({
+      sourceId,
+      ...(leafId !== undefined ? { leafId } : {}),
+      ...(relativePath !== undefined ? { relativePath } : {}),
+      content,
+      ...(targetLanguage !== undefined ? { targetLanguage } : {}),
+      ...(forceRetranslate !== undefined ? { forceRetranslate } : {}),
+    }));
+  },
+  "ai-suggest-group-tags": async (app, request) => {
+    const payload = expectObjectPayload(request.payload, "ai-suggest-group-tags");
+    const sourceId = expectString(payload.sourceId, "sourceId", "ai-suggest-group-tags");
+    return runBridgeResult(request, () => app.suggestGroupTags({ sourceId }));
+  },
+  "detect-local-git-associations": async (app, request) => {
+    const payload = isJsonObject(request.payload) ? request.payload : {};
+    const sourceId = expectOptionalString(payload.sourceId, "sourceId", "detect-local-git-associations");
+    return runBridgeResult(request, () => app.detectLocalGitAssociations({
+      ...(sourceId !== undefined ? { sourceId } : {}),
+    }));
+  },
+  "convert-local-sources-to-git": async (app, request) => {
+    const payload = expectObjectPayload(request.payload, "convert-local-sources-to-git");
+    const gitLocator = expectString(payload.gitLocator, "gitLocator", "convert-local-sources-to-git");
+    const localSourceIds = parseRequiredStringArray(
+      payload.localSourceIds,
+      "convert-local-sources-to-git.localSourceIds",
+    );
+    const existingGitSourceId = expectOptionalString(
+      payload.existingGitSourceId,
+      "existingGitSourceId",
+      "convert-local-sources-to-git",
+    );
+    return runBridgeResult(request, () => app.convertLocalSourcesToGit({
+      gitLocator,
+      localSourceIds,
+      ...(existingGitSourceId !== undefined ? { existingGitSourceId } : {}),
+    }));
+  },
 } satisfies BridgeCommandHandlerMap;
 
 async function runBridgeResult<T>(
@@ -784,6 +998,20 @@ function expectOptionalString(
   }
   if (typeof value !== "string") {
     throw new Error(`Bridge command '${command}' requires string field '${field}' when provided.`);
+  }
+  return value;
+}
+
+function expectOptionalNullableString(
+  value: JsonValue | undefined,
+  field: string,
+  command: string,
+): string | null | undefined {
+  if (value === undefined || value === null) {
+    return value;
+  }
+  if (typeof value !== "string") {
+    throw new Error(`Bridge command '${command}' requires string or null field '${field}' when provided.`);
   }
   return value;
 }

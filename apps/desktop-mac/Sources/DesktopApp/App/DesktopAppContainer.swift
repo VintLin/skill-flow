@@ -13,6 +13,7 @@ final class DesktopAppContainer {
     let runtime: DesktopRuntime
     let mainViewModel: MainViewModel
     let updater: DesktopAppUpdater
+    let aiModelsViewModel: AIModelsViewModel
     let iCloudSyncCoordinator: ICloudSyncCoordinator
     let settingsViewModel: SettingsViewModel
     let groupTagController: GroupTagController
@@ -74,15 +75,51 @@ final class DesktopAppContainer {
         mainViewModel.onProtectedOperationStateChanged = { [weak updater] in
             updater?.notifyProtectedOperationStateChanged()
         }
+        let aiModelsViewModel = AIModelsViewModel(
+            commandFacade: bridgeClient,
+            onConfigChanged: { [weak iCloudSyncCoordinator, weak externalStateWatcher] in
+                externalStateWatcher?.recordCurrentFingerprint()
+                iCloudSyncCoordinator?.notifyLocalAuthorityChanged()
+            }
+        )
+        self.aiModelsViewModel = aiModelsViewModel
         let settingsViewModel = SettingsViewModel(
             state: resolvedRuntime.state,
             commandFacade: resolvedCommandFacade,
             updater: updater,
-            syncCoordinator: iCloudSyncCoordinator
+            syncCoordinator: iCloudSyncCoordinator,
+            aiModelsViewModel: aiModelsViewModel
         )
         self.settingsViewModel = settingsViewModel
-        mainViewModel.onBootstrapPortableSync = { [weak settingsViewModel] in
+        mainViewModel.onBootstrapPortableSync = { [weak settingsViewModel, weak aiModelsViewModel] in
             await settingsViewModel?.loadPortableSyncStatus()
+            await aiModelsViewModel?.loadSnapshot()
+        }
+        mainViewModel.onSourcesImported = { [weak aiModelsViewModel, weak settingsViewModel, weak mainViewModel] importedSourceIds in
+            guard !importedSourceIds.isEmpty, let aiModelsViewModel else { return }
+            Task { @MainActor in
+                if aiModelsViewModel.snapshot == .empty {
+                    await aiModelsViewModel.loadSnapshot()
+                }
+                guard aiModelsViewModel.autoDraftNotesOnImport, aiModelsViewModel.hasWorkingProvider else {
+                    return
+                }
+                let language = aiModelsViewModel.resolvedTargetLanguage(
+                    for: settingsViewModel?.currentLanguage ?? .en
+                )
+                for sourceId in importedSourceIds {
+                    guard !Task.isCancelled else { break }
+                    do {
+                        _ = try await aiModelsViewModel.fillMissingGroupNotes(
+                            sourceId: sourceId,
+                            language: language
+                        )
+                        mainViewModel?.reloadPrivateNotes()
+                    } catch {
+                        // Best-effort opt-in auto-draft; never disrupt import completion.
+                    }
+                }
+            }
         }
         self.groupTagController = GroupTagController(
             state: resolvedRuntime.state,
@@ -104,6 +141,9 @@ final class DesktopAppContainer {
             groupTagController: groupTagController,
             detailSnapshot: { [weak mainViewModel] sourceId in
                 mainViewModel?.detailSnapshot(for: sourceId)
+            },
+            authorMemberSourceIds: { [weak mainViewModel] authorGroupId in
+                mainViewModel?.authorGroupMemberSourceIds(for: authorGroupId) ?? []
             },
             groupDocument: { [weak mainViewModel] sourceId, documentId in
                 await mainViewModel?.groupDocument(for: sourceId, documentId: documentId)
@@ -192,6 +232,27 @@ final class DesktopAppContainer {
             },
             onUpgradeLegacyCollection: { [weak state = resolvedRuntime.state] collectionId in
                 state?.view.currentRoute = .virtualGroupOrganizer(selectedGroupId: collectionId)
+            },
+            localGitAssociationForSource: { [weak mainViewModel] sourceId in
+                mainViewModel?.localGitAssociationGroup(for: sourceId)
+            },
+            convertingLocalGitAssociationId: { [weak mainViewModel] in
+                mainViewModel?.convertingLocalGitAssociationId
+            },
+            onConvertLocalGitAssociation: { [weak state = resolvedRuntime.state, weak mainViewModel] group in
+                guard let outcome = await mainViewModel?.convertLocalGitAssociationGroup(group) else { return }
+                if case .success(let result) = outcome {
+                    state?.view.currentRoute = .detail(sourceId: result.targetSourceId)
+                    await mainViewModel?.selectSource(result.targetSourceId)
+                }
+            },
+            aiModelsViewModel: aiModelsViewModel,
+            currentDesktopLanguage: { [weak settingsViewModel] in
+                settingsViewModel?.currentLanguage ?? .en
+            },
+            onOpenAISettings: { [weak state = resolvedRuntime.state, weak settingsViewModel] in
+                settingsViewModel?.shouldPresentAIModelsSheet = true
+                state?.view.currentRoute = .settings
             }
         )
         let detailContainerRef = self.detailContainer
@@ -206,6 +267,11 @@ final class DesktopAppContainer {
             importContainer: importContainer,
             detailContainer: detailContainer
         )
+        let homeContainerRef = self.homeContainer
+        mainViewModel.onExternalStateRefreshed = { [weak aiModelsViewModel, weak homeContainerRef] in
+            homeContainerRef?.reloadViewPreferences()
+            await aiModelsViewModel?.loadSnapshot()
+        }
         self.terminationCoordinator = ApplicationTerminationCoordinator(
             hasProtectedOperation: { [weak mainViewModel] in
                 mainViewModel?.hasActiveProtectedOperation ?? false

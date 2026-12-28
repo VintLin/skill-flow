@@ -467,6 +467,9 @@ struct SharedGroupCard: View {
     let onActionButton: (() -> Void)?
     let secondaryHeaderActionTitle: String?
     let onSecondaryHeaderAction: (() -> Void)?
+    let selectionChecked: Bool?
+    let isSelectionDisabled: Bool
+    let onToggleSelection: (() -> Void)?
     let onRelocateLocalFolder: (() -> Void)?
     let onUnpackCollection: (() -> Void)?
     let onEditVirtualGroupMembers: (() -> Void)?
@@ -544,6 +547,9 @@ struct SharedGroupCard: View {
         onActionButton: (() -> Void)? = nil,
         secondaryHeaderActionTitle: String? = nil,
         onSecondaryHeaderAction: (() -> Void)? = nil,
+        selectionChecked: Bool? = nil,
+        isSelectionDisabled: Bool = false,
+        onToggleSelection: (() -> Void)? = nil,
         onRelocateLocalFolder: (() -> Void)? = nil,
         onUnpackCollection: (() -> Void)? = nil,
         onEditVirtualGroupMembers: (() -> Void)? = nil,
@@ -596,6 +602,9 @@ struct SharedGroupCard: View {
         self.onActionButton = onActionButton
         self.secondaryHeaderActionTitle = secondaryHeaderActionTitle
         self.onSecondaryHeaderAction = onSecondaryHeaderAction
+        self.selectionChecked = selectionChecked
+        self.isSelectionDisabled = isSelectionDisabled
+        self.onToggleSelection = onToggleSelection
         self.onRelocateLocalFolder = onRelocateLocalFolder
         self.onUnpackCollection = onUnpackCollection
         self.onEditVirtualGroupMembers = onEditVirtualGroupMembers
@@ -752,8 +761,19 @@ struct SharedGroupCard: View {
         .clipShape(RoundedRectangle(cornerRadius: scale.cornerRadius))
         .overlay {
             RoundedRectangle(cornerRadius: scale.cornerRadius)
-                .stroke(AppTheme.cardBorder(for: theme), lineWidth: 0.5)
+                .stroke(
+                    selectionChecked == true
+                        ? AppTheme.brand(for: accent, in: theme).opacity(theme == .dark ? 0.65 : 0.55)
+                        : AppTheme.cardStroke(for: theme),
+                    lineWidth: selectionChecked == true ? 1.25 : 0.85
+                )
         }
+        .shadow(
+            color: AppTheme.cardElevationShadow(for: theme),
+            radius: theme == .dark ? 8 : 6,
+            x: 0,
+            y: 2
+        )
         .modifier(ConditionalSkillsCollapseAnimation(enabled: displayMode.supportsCollapsedSkills, value: skillsCollapsed))
         .desktopMotionCard(
             theme: theme,
@@ -924,6 +944,28 @@ struct SharedGroupCard: View {
     private var headerAction: some View {
         if configurationNeedsRetry, let onRetryConfiguration {
             retryConfigurationButton(action: onRetryConfiguration)
+        } else if let selectionChecked, let onToggleSelection {
+            if isBusy {
+                ProgressView()
+                    .controlSize(.small)
+                    .scaleEffect(0.75)
+                    .frame(width: 24, height: 24)
+            } else {
+                Button(action: onToggleSelection) {
+                    Image(systemName: selectionChecked ? "checkmark.square.fill" : "square")
+                        .font(.system(size: 16, weight: .medium))
+                        .foregroundStyle(
+                            selectionChecked
+                                ? AppTheme.brand(for: accent, in: theme)
+                                : AppTheme.textMuted(for: theme).opacity(isSelectionDisabled ? 0.35 : 0.85)
+                        )
+                        .frame(width: 26, height: 26)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(isSelectionDisabled)
+                .accessibilityLabel(actionButtonHelpText ?? "")
+            }
         } else if showsPrimaryActionButton {
             HStack(spacing: 6) {
                 if let secondaryTitle = secondaryHeaderActionTitle,
@@ -1820,24 +1862,16 @@ struct SharedGroupCard: View {
 
     private var agentsCardRow: some View {
         let resolvedTitle = t("common.section.agents")
-        let rowFit = compactRowOverflowAndVisibleCount(
-            count: card.targets.count,
-            loading: card.targetsLoading,
-            isReadOnly: isAgentsRowDisabled
-        )
-        let visibleTargets = rowFit.visibleCount < card.targets.count
-            ? Array(card.targets.prefix(rowFit.visibleCount))
-            : card.targets
+        let handLeadingGap: CGFloat = scale == .menu ? 6 : 8
 
-        return GroupCardOverflowRow(
+        return GroupCardAgentHandRow(
+            targets: card.targets,
+            isLoading: card.targetsLoading,
+            isReadOnly: isAgentsRowDisabled,
             showsSectionTitles: displayMode.showsSectionTitles,
-            estimatedOverflow: rowFit.isOverflowing,
-            hasHiddenItems: visibleTargets.count < card.targets.count,
-            rowSpacing: scale.rowSpacing,
-            height: scale.targetScrollerHeight,
-            fadeWidth: scale.fadeWidth,
+            scale: scale,
+            handLeadingGap: handLeadingGap,
             fill: AppTheme.groupCardFill(for: theme),
-            contentPadding: scale.cardInset,
             isBusy: isBusy,
             header: { isOverflowing in
                 sectionHeader(
@@ -1855,21 +1889,20 @@ struct SharedGroupCard: View {
                     action: onToggleTarget
                 )
             },
-            content: {
+            leadingControl: {
+                if !isAgentsRowDisabled {
+                    triStateSwitch(card.targetSelection, loading: false, action: onToggleAllTargets)
+                }
+            },
+            loadingContent: {
                 HStack(spacing: scale.rowSpacing) {
-                    if !isAgentsRowDisabled {
-                        triStateSwitch(card.targetSelection, loading: false, action: onToggleAllTargets)
-                    }
-                    if card.targetsLoading {
-                        ForEach(0..<3, id: \.self) { _ in
-                            loadingPill
-                        }
-                    } else {
-                        ForEach(visibleTargets) { target in
-                            inlineTargetChip(target, isReadOnly: isAgentsRowDisabled)
-                        }
+                    ForEach(0..<3, id: \.self) { _ in
+                        loadingPill
                     }
                 }
+            },
+            chipContent: { target, presentation in
+                inlineTargetChip(target, isReadOnly: isAgentsRowDisabled, presentation: presentation)
             }
         )
     }
@@ -1881,20 +1914,21 @@ struct SharedGroupCard: View {
             loading: card.skillsLoading,
             isReadOnly: false
         )
-        let visibleSkills = rowFit.visibleCount < card.skills.count
+        let prefixSkills = rowFit.visibleCount < card.skills.count
             ? Array(card.skills.prefix(rowFit.visibleCount))
             : card.skills
 
         return GroupCardOverflowRow(
             showsSectionTitles: displayMode.showsSectionTitles,
             estimatedOverflow: rowFit.isOverflowing,
-            hasHiddenItems: visibleSkills.count < card.skills.count,
+            hasHiddenItems: prefixSkills.count < card.skills.count,
             rowSpacing: scale.rowSpacing,
             height: scale.chipHeight,
             fadeWidth: scale.fadeWidth,
             fill: AppTheme.groupCardFill(for: theme),
             contentPadding: scale.cardInset,
             isBusy: isBusy,
+            enablesHorizontalWheelScroll: !card.skillsLoading,
             header: { isOverflowing in
                 sectionHeader(
                     section: .skills,
@@ -1913,7 +1947,8 @@ struct SharedGroupCard: View {
                     }
                 )
             },
-            content: {
+            content: { isExpandedForScroll in
+                let renderedSkills = isExpandedForScroll ? card.skills : prefixSkills
                 HStack(spacing: scale.rowSpacing) {
                     triStateSwitch(card.skillSelection, loading: false, action: onToggleAllSkills)
                     if card.skillsLoading {
@@ -1921,7 +1956,7 @@ struct SharedGroupCard: View {
                             loadingPill
                         }
                     } else {
-                        ForEach(visibleSkills) { skill in
+                        ForEach(renderedSkills) { skill in
                             inlineSkillChip(skill)
                         }
                     }
@@ -1931,7 +1966,11 @@ struct SharedGroupCard: View {
     }
 
     @ViewBuilder
-    private func inlineTargetChip(_ target: GroupCardTarget, isReadOnly: Bool) -> some View {
+    private func inlineTargetChip(
+        _ target: GroupCardTarget,
+        isReadOnly: Bool,
+        presentation: TargetChipPresentation = .standalone
+    ) -> some View {
         let helpText = target.selectionState == .partial
             ? t("virtual_group.agent.partial_tooltip", target.label)
             : target.label
@@ -1939,7 +1978,8 @@ struct SharedGroupCard: View {
             targetId: target.id,
             fallbackText: target.shortLabel,
             accessibilityLabel: target.label,
-            selectionState: target.selectionState
+            selectionState: target.selectionState,
+            presentation: presentation
         )
         if isReadOnly {
             view
@@ -1978,27 +2018,6 @@ struct SharedGroupCard: View {
         .accessibilityLabel(skill.label)
         .accessibilityValue(switchLabel(skill.isEnabled ? .full : .empty))
         .modifier(OptionalHelpModifier(text: skill.privateNote))
-    }
-
-    private func compactRowOverflowAndVisibleCount(
-        count: Int,
-        loading: Bool,
-        isReadOnly: Bool
-    ) -> (isOverflowing: Bool, visibleCount: Int) {
-        guard !loading, count > 0 else {
-            return (false, count)
-        }
-        let estimatedCardWidth: CGFloat = scale == .menu ? 344 : 304
-        let availableWidth = max(120, estimatedCardWidth - (scale.cardInset * 2))
-        let leadingWidth: CGFloat = isReadOnly ? 0 : (scale.triStateWidth + scale.rowSpacing)
-        let itemPitch = scale.targetSize + scale.rowSpacing
-        let totalWidth = leadingWidth
-            + CGFloat(count) * scale.targetSize
-            + CGFloat(max(0, count - 1)) * scale.rowSpacing
-        let isOverflowing = totalWidth > availableWidth + 0.5
-        let remainingForVisible = max(0, availableWidth + 140 - leadingWidth)
-        let visibleCount = max(1, Int(ceil(remainingForVisible / itemPitch)) + 1)
-        return (isOverflowing, min(count, visibleCount))
     }
 
     private func skillRowOverflowAndVisibleCount(
@@ -2359,27 +2378,64 @@ struct SharedGroupCard: View {
         targetId: String,
         fallbackText: String,
         accessibilityLabel: String,
-        selectionState: TargetSelectionTriState
+        selectionState: TargetSelectionTriState,
+        presentation: TargetChipPresentation = .standalone
     ) -> some View {
         let shape = RoundedRectangle(cornerRadius: scale.cornerRadius - 2)
         let isOn = selectionState != .none
+        let isFull = selectionState == .all
         let isPartial = selectionState == .partial
-        let foreground = targetForegroundColor(isOn: isOn)
+        // Keep full-alpha foreground so disabled opacity is applied cleanly once (no double-dimming).
+        let foreground = targetForegroundColor(isOn: true)
+        let cardFill = AppTheme.groupCardFill(for: theme)
+        let enabledKeycapFill = theme == .dark
+            ? (presentation.isHovered
+                ? Color(red: 46.0 / 255.0, green: 46.0 / 255.0, blue: 52.0 / 255.0)
+                : Color(red: 38.0 / 255.0, green: 38.0 / 255.0, blue: 43.0 / 255.0))
+            : Color.white
+        let enabledKeycapBorder = theme == .dark
+            ? Color.white.opacity(presentation.isHovered ? 0.24 : 0.14)
+            : Color.black.opacity(presentation.isHovered ? 0.20 : 0.11)
+        let stackedOffBorder = theme == .dark
+            ? Color.white.opacity(presentation.isHovered ? 0.16 : 0.095)
+            : Color.black.opacity(presentation.isHovered ? 0.12 : 0.075)
+        let showsStackedOffSurface = !isOn && (presentation.isOverlapping || presentation.isHovered)
+        let offFill: Color = if presentation.isHovered {
+            AppTheme.documentBlock(for: theme)
+        } else if presentation.isOverlapping {
+            cardFill
+        } else {
+            .clear
+        }
+        let iconHorizontalOffset: CGFloat = (presentation.isOverlapping && !presentation.isLastInHand && !presentation.isHovered) ? -1.5 : 0
 
         return ZStack {
-            shape
-                .fill(targetBackgroundFill(selectionState: selectionState))
+            if isOn {
+                shape.fill(enabledKeycapFill)
+            } else if showsStackedOffSurface {
+                shape.fill(offFill)
+            }
 
             if let asset = AgentIconLibrary.renderAsset(
                 for: targetId,
                 foreground: foreground,
+                isEnabled: isOn,
+                theme: theme,
                 cropToVisibleBounds: true
             ) {
-                targetIcon(asset: asset, foreground: foreground)
+                targetIcon(
+                    asset: asset,
+                    foreground: foreground,
+                    selectionState: selectionState,
+                    isHovered: presentation.isHovered
+                )
+                .offset(x: iconHorizontalOffset)
             } else {
                 Text(fallbackText)
                     .font(.system(size: scale.targetFontSize, weight: .bold, design: .monospaced))
-                    .foregroundStyle(targetFallbackTextColor(isOn: isOn))
+                    .foregroundStyle(targetFallbackTextColor(isOn: true))
+                    .opacity(isOn ? 1.0 : (presentation.isHovered ? (theme == .dark ? 0.62 : 0.56) : (theme == .dark ? 0.42 : 0.35)))
+                    .offset(x: iconHorizontalOffset)
             }
         }
         .frame(width: scale.targetSize, height: scale.targetSize)
@@ -2388,11 +2444,39 @@ struct SharedGroupCard: View {
             if isPartial {
                 shape
                     .stroke(
-                        AppTheme.statusWarning(for: theme).opacity(theme == .dark ? 0.65 : 0.55),
+                        AppTheme.statusWarning(for: theme).opacity(theme == .dark ? 0.72 : 0.62),
                         style: StrokeStyle(lineWidth: 1, dash: [3, 2])
                     )
+            } else if isFull {
+                shape
+                    .stroke(enabledKeycapBorder, lineWidth: presentation.isHovered ? 0.9 : 0.8)
+            } else if showsStackedOffSurface {
+                shape
+                    .stroke(stackedOffBorder, lineWidth: 0.75)
             }
         }
+        .overlay {
+            if presentation.isInStackedHand {
+                // Magpie-style outer cutout ring in the card color cleanly separates stacked chips.
+                shape
+                    .inset(by: -0.75)
+                    .stroke(
+                        presentation.isOverlapping ? cardFill : Color.clear,
+                        lineWidth: 1.5
+                    )
+                    .allowsHitTesting(false)
+            }
+        }
+        .shadow(
+            color: isOn
+                ? Color.black.opacity(theme == .dark ? (presentation.isHovered ? 0.34 : 0.28) : (presentation.isHovered ? 0.10 : 0.06))
+                : (presentation.isHovered && presentation.isOverlapping
+                    ? Color.black.opacity(theme == .dark ? 0.20 : 0.06)
+                    : .clear),
+            radius: presentation.isHovered ? 2.0 : 1.5,
+            x: 0,
+            y: 1
+        )
         .overlay(alignment: .topTrailing) {
             if isPartial {
                 Circle()
@@ -2405,24 +2489,28 @@ struct SharedGroupCard: View {
     }
 
     @ViewBuilder
-    private func targetIcon(asset: AgentIconRenderAsset, foreground: NSColor) -> some View {
+    private func targetIcon(
+        asset: AgentIconRenderAsset,
+        foreground: NSColor,
+        selectionState: TargetSelectionTriState,
+        isHovered: Bool = false
+    ) -> some View {
+        let iconOpacity: Double = switch selectionState {
+        case .all:
+            1.0
+        case .partial:
+            0.85
+        case .none:
+            isHovered ? (theme == .dark ? 0.62 : 0.56) : (theme == .dark ? 0.42 : 0.35)
+        }
         Image(nsImage: asset.image)
             .renderingMode(asset.usesTemplateRendering ? .template : .original)
             .resizable()
+            .interpolation(.high)
             .scaledToFit()
             .foregroundStyle(Color(nsColor: foreground))
-            .padding(6)
-    }
-
-    private func targetBackgroundFill(selectionState: TargetSelectionTriState) -> Color {
-        switch selectionState {
-        case .all:
-            return AppTheme.brand(for: accent, in: theme).opacity(theme == .dark ? 0.38 : 0.30)
-        case .partial:
-            return AppTheme.statusWarning(for: theme).opacity(theme == .dark ? 0.24 : 0.18)
-        case .none:
-            return AppTheme.documentBlock(for: theme)
-        }
+            .opacity(iconOpacity)
+            .padding(5.5)
     }
 
     private func targetForegroundColor(isOn: Bool) -> NSColor {
@@ -3206,10 +3294,80 @@ private struct ConditionalSkillsCollapseAnimation: ViewModifier {
     }
 }
 
+enum HorizontalStripScrollMath {
+    nonisolated static func maxOffset(contentWidth: CGFloat, containerWidth: CGFloat) -> CGFloat {
+        max(0, contentWidth - containerWidth)
+    }
+
+    nonisolated static func clampedOffset(
+        current: CGFloat,
+        deltaX: CGFloat,
+        contentWidth: CGFloat,
+        containerWidth: CGFloat
+    ) -> CGFloat {
+        let limit = maxOffset(contentWidth: contentWidth, containerWidth: containerWidth)
+        guard limit > 0.5 else { return 0 }
+        return min(limit, max(0, current - deltaX))
+    }
+
+    nonisolated static func resolvedHorizontalDelta(
+        scrollingDeltaX: CGFloat,
+        scrollingDeltaY: CGFloat,
+        hasPreciseScrollingDeltas: Bool,
+        isShiftPressed: Bool
+    ) -> CGFloat? {
+        let scale: CGFloat = hasPreciseScrollingDeltas ? 1.0 : 16.0
+        if abs(scrollingDeltaX) > 0.01 && abs(scrollingDeltaX) >= abs(scrollingDeltaY) * 0.85 {
+            return scrollingDeltaX * scale
+        }
+        if isShiftPressed && abs(scrollingDeltaY) > 0.01 {
+            return scrollingDeltaY * scale
+        }
+        return nil
+    }
+}
+
 @MainActor
 private final class StripOverflowMetrics {
     var containerWidth: CGFloat = 0
     var contentWidth: CGFloat = 0
+}
+
+@MainActor
+private final class HorizontalWheelEventMonitor {
+    nonisolated(unsafe) private var monitor: Any?
+
+    deinit {
+        stop()
+    }
+
+    func setActive(
+        _ active: Bool,
+        handler: @escaping @MainActor (_ deltaX: CGFloat, _ deltaY: CGFloat, _ precise: Bool, _ shiftPressed: Bool) -> Bool
+    ) {
+        if active {
+            guard monitor == nil else { return }
+            monitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { event in
+                let dx = event.scrollingDeltaX
+                let dy = event.scrollingDeltaY
+                let precise = event.hasPreciseScrollingDeltas
+                let shiftPressed = event.modifierFlags.contains(.shift)
+                let consumed = MainActor.assumeIsolated {
+                    handler(dx, dy, precise, shiftPressed)
+                }
+                return consumed ? nil : event
+            }
+        } else {
+            stop()
+        }
+    }
+
+    nonisolated func stop() {
+        if let monitor {
+            NSEvent.removeMonitor(monitor)
+            self.monitor = nil
+        }
+    }
 }
 
 struct SharedHorizontalFadeScroll<Content: View>: View {
@@ -3218,10 +3376,28 @@ struct SharedHorizontalFadeScroll<Content: View>: View {
     let fill: Color
     let contentPadding: CGFloat
     var showsTrailingFade: Bool = true
+    var enablesHorizontalWheelScroll: Bool = false
     var onOverflowChanged: ((Bool) -> Void)? = nil
+    var onContainerWidthChanged: ((CGFloat) -> Void)? = nil
+    var onScrollInteractionChanged: ((Bool) -> Void)? = nil
     @ViewBuilder let content: () -> Content
 
     @State private var metrics = StripOverflowMetrics()
+    @State private var wheelMonitor = HorizontalWheelEventMonitor()
+    @State private var isHovered = false
+    @State private var scrollOffset: CGFloat = 0
+    @State private var maxScrollOffset: CGFloat = 0
+
+    private var showsLeadingFade: Bool {
+        enablesHorizontalWheelScroll && scrollOffset > 0.5
+    }
+
+    private var effectiveTrailingFade: Bool {
+        if enablesHorizontalWheelScroll, maxScrollOffset > 0.5 {
+            return (maxScrollOffset - scrollOffset) > 0.5
+        }
+        return showsTrailingFade
+    }
 
     var body: some View {
         Color.clear
@@ -3231,21 +3407,38 @@ struct SharedHorizontalFadeScroll<Content: View>: View {
                 proxy.size.width
             } action: { newWidth in
                 metrics.containerWidth = newWidth
-                reportOverflowIfMeasured()
+                onContainerWidthChanged?(newWidth)
+                reconcileScrollMetrics()
             }
             .overlay(alignment: .leading) {
                 content()
                     .padding(.horizontal, contentPadding)
                     .fixedSize(horizontal: true, vertical: false)
+                    .offset(x: enablesHorizontalWheelScroll ? -scrollOffset : 0)
                     .onGeometryChange(for: CGFloat.self) { proxy in
                         proxy.size.width
                     } action: { newWidth in
                         metrics.contentWidth = newWidth
-                        reportOverflowIfMeasured()
+                        reconcileScrollMetrics()
                     }
             }
+            .overlay(alignment: .leading) {
+                if showsLeadingFade {
+                    LinearGradient(
+                        stops: [
+                            .init(color: fill, location: 0),
+                            .init(color: fill, location: 0.4),
+                            .init(color: fill.opacity(0), location: 1)
+                        ],
+                        startPoint: .leading,
+                        endPoint: .trailing
+                    )
+                    .frame(width: fadeWidth)
+                    .allowsHitTesting(false)
+                }
+            }
             .overlay(alignment: .trailing) {
-                if showsTrailingFade {
+                if effectiveTrailingFade {
                     LinearGradient(
                         stops: [
                             .init(color: fill.opacity(0), location: 0),
@@ -3261,13 +3454,331 @@ struct SharedHorizontalFadeScroll<Content: View>: View {
             }
             .contentShape(Rectangle())
             .clipped()
+            .onHover { hovering in
+                guard enablesHorizontalWheelScroll else { return }
+                isHovered = hovering
+                onScrollInteractionChanged?(hovering || scrollOffset > 0.5)
+                updateWheelMonitor()
+            }
+            .onChange(of: enablesHorizontalWheelScroll) { _, enabled in
+                if !enabled {
+                    isHovered = false
+                    wheelMonitor.stop()
+                    onScrollInteractionChanged?(false)
+                }
+            }
+            .onDisappear {
+                isHovered = false
+                wheelMonitor.stop()
+            }
     }
 
-    private func reportOverflowIfMeasured() {
-        guard let onOverflowChanged, metrics.containerWidth > 0, metrics.contentWidth > 0 else {
+    private func reconcileScrollMetrics() {
+        guard metrics.containerWidth > 0, metrics.contentWidth > 0 else {
             return
         }
-        onOverflowChanged(metrics.contentWidth > metrics.containerWidth + 0.5)
+        let nextMax = HorizontalStripScrollMath.maxOffset(
+            contentWidth: metrics.contentWidth,
+            containerWidth: metrics.containerWidth
+        )
+        if abs(maxScrollOffset - nextMax) > 0.25 {
+            maxScrollOffset = nextMax
+        }
+        if scrollOffset > nextMax {
+            scrollOffset = nextMax
+            onScrollInteractionChanged?(isHovered || scrollOffset > 0.5)
+        }
+        onOverflowChanged?(nextMax > 0.5)
+    }
+
+    private func updateWheelMonitor() {
+        let shouldMonitor = enablesHorizontalWheelScroll && isHovered
+        wheelMonitor.setActive(shouldMonitor) { scrollingDeltaX, scrollingDeltaY, hasPreciseScrollingDeltas, isShiftPressed in
+            guard isHovered else { return false }
+            guard let deltaX = HorizontalStripScrollMath.resolvedHorizontalDelta(
+                scrollingDeltaX: scrollingDeltaX,
+                scrollingDeltaY: scrollingDeltaY,
+                hasPreciseScrollingDeltas: hasPreciseScrollingDeltas,
+                isShiftPressed: isShiftPressed
+            ) else {
+                return false
+            }
+            let nextOffset = HorizontalStripScrollMath.clampedOffset(
+                current: scrollOffset,
+                deltaX: deltaX,
+                contentWidth: metrics.contentWidth,
+                containerWidth: metrics.containerWidth
+            )
+            let didMove = abs(nextOffset - scrollOffset) > 0.01
+            if didMove {
+                scrollOffset = nextOffset
+                onScrollInteractionChanged?(isHovered || scrollOffset > 0.5)
+            }
+            // Consume horizontal wheel events over overflowing strips so sideways swipe stays local.
+            return maxScrollOffset > 0.5
+        }
+    }
+}
+
+struct AgentHandLayout: Equatable {
+    static let defaultStackSpacing: CGFloat = -10
+    static let minStackSpacing: CGFloat = -18
+    static let defaultFanSpacing: CGFloat = 4
+
+    let stackSpacing: CGFloat
+    let fanSpacing: CGFloat
+    let stackedWidth: CGFloat
+    let fannedWidth: CGFloat
+    let isOverflowing: Bool
+    let maxVisibleCount: Int
+
+    static func resolve(
+        count: Int,
+        chipSize: CGFloat,
+        availableHandWidth: CGFloat,
+        defaultStackSpacing: CGFloat = Self.defaultStackSpacing,
+        minStackSpacing: CGFloat = Self.minStackSpacing,
+        defaultFanSpacing: CGFloat = Self.defaultFanSpacing
+    ) -> AgentHandLayout {
+        guard count > 0 else {
+            return AgentHandLayout(
+                stackSpacing: 0,
+                fanSpacing: 0,
+                stackedWidth: 0,
+                fannedWidth: 0,
+                isOverflowing: false,
+                maxVisibleCount: 0
+            )
+        }
+        guard count > 1 else {
+            return AgentHandLayout(
+                stackSpacing: 0,
+                fanSpacing: 0,
+                stackedWidth: chipSize,
+                fannedWidth: chipSize,
+                isOverflowing: chipSize > availableHandWidth + 0.5,
+                maxVisibleCount: 1
+            )
+        }
+
+        let gaps = CGFloat(count - 1)
+        let exactFitSpacing = floor((availableHandWidth - CGFloat(count) * chipSize) / gaps)
+        let stackSpacing = min(defaultStackSpacing, max(minStackSpacing, exactFitSpacing))
+        let fanSpacing = max(stackSpacing, min(defaultFanSpacing, exactFitSpacing))
+        let stackedWidth = CGFloat(count) * chipSize + gaps * stackSpacing
+        let fannedWidth = CGFloat(count) * chipSize + gaps * fanSpacing
+        let isOverflowing = stackedWidth > availableHandWidth + 0.5
+        let minPitch = max(1, chipSize + minStackSpacing)
+        let visibleBudget = max(0, availableHandWidth + 160 - chipSize)
+        let maxVisibleCount = min(count, max(1, Int(ceil(visibleBudget / minPitch)) + 2))
+
+        return AgentHandLayout(
+            stackSpacing: stackSpacing,
+            fanSpacing: fanSpacing,
+            stackedWidth: stackedWidth,
+            fannedWidth: fannedWidth,
+            isOverflowing: isOverflowing,
+            maxVisibleCount: maxVisibleCount
+        )
+    }
+}
+
+private struct TargetChipPresentation: Equatable {
+    let isInStackedHand: Bool
+    let isOverlapping: Bool
+    let isLastInHand: Bool
+    let isHovered: Bool
+
+    static let standalone = TargetChipPresentation(
+        isInStackedHand: false,
+        isOverlapping: false,
+        isLastInHand: true,
+        isHovered: false
+    )
+}
+
+private struct GroupCardAgentHandRow<Header: View, LeadingControl: View, LoadingContent: View, ChipContent: View>: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    let targets: [GroupCardTarget]
+    let isLoading: Bool
+    let isReadOnly: Bool
+    let showsSectionTitles: Bool
+    let scale: GroupCardScale
+    let handLeadingGap: CGFloat
+    let fill: Color
+    let isBusy: Bool
+    @ViewBuilder let header: (Bool) -> Header
+    @ViewBuilder let leadingControl: () -> LeadingControl
+    @ViewBuilder let loadingContent: () -> LoadingContent
+    @ViewBuilder let chipContent: (GroupCardTarget, TargetChipPresentation) -> ChipContent
+
+    @State private var measuredContainerWidth: CGFloat?
+    @State private var measuredOverflow: Bool?
+    @State private var isHandHovered = false
+    @State private var isPointerInHandStrip = false
+    @State private var hoveredTargetId: String?
+    @State private var collapseTask: Task<Void, Never>?
+
+    private var effectiveContainerWidth: CGFloat {
+        measuredContainerWidth ?? (scale == .menu ? 344 : 304)
+    }
+
+    private var availableHandWidth: CGFloat {
+        let innerWidth = max(120, effectiveContainerWidth - (scale.cardInset * 2))
+        let leadingWidth: CGFloat = isReadOnly ? 0 : (scale.triStateWidth + handLeadingGap)
+        return max(scale.targetSize, innerWidth - leadingWidth)
+    }
+
+    private var handLayout: AgentHandLayout {
+        guard !isLoading else {
+            return AgentHandLayout.resolve(count: 0, chipSize: scale.targetSize, availableHandWidth: availableHandWidth)
+        }
+        return AgentHandLayout.resolve(
+            count: targets.count,
+            chipSize: scale.targetSize,
+            availableHandWidth: availableHandWidth
+        )
+    }
+
+    private var visibleTargets: [GroupCardTarget] {
+        guard handLayout.maxVisibleCount < targets.count else {
+            return targets
+        }
+        return Array(targets.prefix(handLayout.maxVisibleCount))
+    }
+
+    private var hasHiddenItems: Bool {
+        visibleTargets.count < targets.count
+    }
+
+    private var effectiveOverflow: Bool {
+        hasHiddenItems || (measuredOverflow ?? handLayout.isOverflowing)
+    }
+
+    private var activeSpacing: CGFloat {
+        isHandHovered ? handLayout.fanSpacing : handLayout.stackSpacing
+    }
+
+    private var isCurrentlyOverlapping: Bool {
+        visibleTargets.count > 1 && activeSpacing < -0.5
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: scale.rowSpacing) {
+            if showsSectionTitles || effectiveOverflow {
+                header(effectiveOverflow)
+            }
+
+            SharedHorizontalFadeScroll(
+                height: scale.targetScrollerHeight,
+                fadeWidth: scale.fadeWidth,
+                fill: fill,
+                contentPadding: scale.cardInset,
+                showsTrailingFade: effectiveOverflow,
+                onOverflowChanged: { isOverflowing in
+                    let current = measuredOverflow ?? handLayout.isOverflowing
+                    if current != isOverflowing {
+                        measuredOverflow = isOverflowing
+                    }
+                },
+                onContainerWidthChanged: { newWidth in
+                    let roundedWidth = floor(newWidth)
+                    guard roundedWidth > 0, measuredContainerWidth != roundedWidth else {
+                        return
+                    }
+                    measuredContainerWidth = roundedWidth
+                }
+            ) {
+                HStack(spacing: 0) {
+                    if !isReadOnly {
+                        leadingControl()
+                        Spacer()
+                            .frame(width: handLeadingGap)
+                    }
+
+                    if isLoading {
+                        loadingContent()
+                    } else {
+                        let lastIndex = visibleTargets.count - 1
+                        HStack(spacing: activeSpacing) {
+                            ForEach(Array(visibleTargets.enumerated()), id: \.element.id) { index, target in
+                                let isChipHovered = hoveredTargetId == target.id
+                                let presentation = TargetChipPresentation(
+                                    isInStackedHand: visibleTargets.count > 1,
+                                    isOverlapping: isCurrentlyOverlapping,
+                                    isLastInHand: index == lastIndex,
+                                    isHovered: isChipHovered
+                                )
+                                chipContent(target, presentation)
+                                    .zIndex(isChipHovered ? 100 : Double(index))
+                                    .onHover { hovering in
+                                        handleChipHover(targetId: target.id, hovering: hovering)
+                                    }
+                            }
+                        }
+                        .animation(
+                            reduceMotion ? nil : .timingCurve(0.23, 1, 0.32, 1, duration: 0.16),
+                            value: isHandHovered
+                        )
+                        .contentShape(Rectangle())
+                        .onHover { hovering in
+                            handleStripHover(hovering)
+                        }
+                    }
+                }
+            }
+            .opacity(isBusy ? 0.68 : 1.0)
+            .allowsHitTesting(!isBusy)
+        }
+        .onDisappear {
+            collapseTask?.cancel()
+            collapseTask = nil
+            isHandHovered = false
+            isPointerInHandStrip = false
+            hoveredTargetId = nil
+        }
+    }
+
+    private func handleStripHover(_ hovering: Bool) {
+        isPointerInHandStrip = hovering
+        if hovering {
+            collapseTask?.cancel()
+            collapseTask = nil
+            if !isHandHovered {
+                isHandHovered = true
+            }
+        } else {
+            scheduleCollapseIfNeeded()
+        }
+    }
+
+    private func handleChipHover(targetId: String, hovering: Bool) {
+        if hovering {
+            collapseTask?.cancel()
+            collapseTask = nil
+            hoveredTargetId = targetId
+            if !isHandHovered {
+                isHandHovered = true
+            }
+        } else if hoveredTargetId == targetId {
+            hoveredTargetId = nil
+            scheduleCollapseIfNeeded()
+        }
+    }
+
+    private func scheduleCollapseIfNeeded() {
+        collapseTask?.cancel()
+        collapseTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(80))
+            guard !Task.isCancelled else {
+                return
+            }
+            if !isPointerInHandStrip && hoveredTargetId == nil {
+                isHandHovered = false
+            }
+            collapseTask = nil
+        }
     }
 }
 
@@ -3281,13 +3792,15 @@ private struct GroupCardOverflowRow<Header: View, RowContent: View>: View {
     let fill: Color
     let contentPadding: CGFloat
     let isBusy: Bool
+    var enablesHorizontalWheelScroll: Bool = false
     @ViewBuilder let header: (Bool) -> Header
-    @ViewBuilder let content: () -> RowContent
+    @ViewBuilder let content: (Bool) -> RowContent
 
     @State private var measuredOverflow: Bool?
+    @State private var isExpandedForScroll = false
 
     private var effectiveOverflow: Bool {
-        hasHiddenItems || (measuredOverflow ?? estimatedOverflow)
+        (!isExpandedForScroll && hasHiddenItems) || (measuredOverflow ?? estimatedOverflow)
     }
 
     var body: some View {
@@ -3302,13 +3815,22 @@ private struct GroupCardOverflowRow<Header: View, RowContent: View>: View {
                 fill: fill,
                 contentPadding: contentPadding,
                 showsTrailingFade: effectiveOverflow,
+                enablesHorizontalWheelScroll: enablesHorizontalWheelScroll,
                 onOverflowChanged: { isOverflowing in
                     let current = measuredOverflow ?? estimatedOverflow
                     if current != isOverflowing {
                         measuredOverflow = isOverflowing
                     }
                 },
-                content: content
+                onScrollInteractionChanged: { active in
+                    let shouldExpand = active && (hasHiddenItems || effectiveOverflow)
+                    if isExpandedForScroll != shouldExpand {
+                        isExpandedForScroll = shouldExpand
+                    }
+                },
+                content: {
+                    content(isExpandedForScroll)
+                }
             )
             .opacity(isBusy ? 0.68 : 1.0)
             .allowsHitTesting(!isBusy)
@@ -3365,6 +3887,8 @@ extension SharedGroupCard: Equatable {
             && lhs.actionButtonIcon == rhs.actionButtonIcon
             && lhs.isActionButtonDisabled == rhs.isActionButtonDisabled
             && lhs.secondaryHeaderActionTitle == rhs.secondaryHeaderActionTitle
+            && lhs.selectionChecked == rhs.selectionChecked
+            && lhs.isSelectionDisabled == rhs.isSelectionDisabled
             && lhs.isAgentsRowDisabled == rhs.isAgentsRowDisabled
             && lhs.embeddedSegmentFooter == rhs.embeddedSegmentFooter
             && lhs.groupTagItems == rhs.groupTagItems

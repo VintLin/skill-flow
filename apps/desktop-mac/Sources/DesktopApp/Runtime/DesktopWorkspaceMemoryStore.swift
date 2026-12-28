@@ -114,17 +114,36 @@ private final class DesktopWorkspaceFileCache: @unchecked Sendable {
     }
 }
 
-private final class DesktopTagCollectionSnapshot {
-    var value: GroupTagCollection?
+private final class DesktopTagCollectionSnapshot: @unchecked Sendable {
+    private let lock = NSLock()
+    private var _value: GroupTagCollection?
+    var value: GroupTagCollection? {
+        get { lock.withLock { _value } }
+        set { lock.withLock { _value = newValue } }
+    }
 }
 
-private final class DesktopFileMigrationState {
-    var blocked = false
-    var verified = false
+private final class DesktopFileMigrationState: @unchecked Sendable {
+    private let lock = NSLock()
+    private var _blocked = false
+    private var _verified = false
+    var blocked: Bool {
+        get { lock.withLock { _blocked } }
+        set { lock.withLock { _blocked = newValue } }
+    }
+    var verified: Bool {
+        get { lock.withLock { _verified } }
+        set { lock.withLock { _verified = newValue } }
+    }
 }
 
-private final class DesktopUnknownTopLevelSnapshot {
-    var values: [String: Any] = [:]
+private final class DesktopUnknownTopLevelSnapshot: @unchecked Sendable {
+    private let lock = NSLock()
+    private var _values: [String: Any] = [:]
+    var values: [String: Any] {
+        get { lock.withLock { _values } }
+        set { lock.withLock { _values = newValue } }
+    }
 }
 
 enum HomeLayoutMode: String, Codable, Sendable {
@@ -132,18 +151,62 @@ enum HomeLayoutMode: String, Codable, Sendable {
     case listMatrix
 }
 
+enum HomeGroupingMode: String, Codable, Sendable, CaseIterable {
+    case source
+    case author
+}
+
 struct DesktopViewPreferences: Codable, Equatable, Sendable {
     var homeLayout: HomeLayoutMode
     var lastAgentViewId: String?
     var collapsedMatrixGroupIds: [String]
     var isHomeBulkSelectionMode: Bool
+    var homeGroupingMode: HomeGroupingMode
+    var collapsedAuthorKeys: [String]
 
     static let `default` = DesktopViewPreferences(
         homeLayout: .cards,
         lastAgentViewId: nil,
         collapsedMatrixGroupIds: [],
-        isHomeBulkSelectionMode: false
+        isHomeBulkSelectionMode: false,
+        homeGroupingMode: .source,
+        collapsedAuthorKeys: []
     )
+
+    init(
+        homeLayout: HomeLayoutMode,
+        lastAgentViewId: String?,
+        collapsedMatrixGroupIds: [String],
+        isHomeBulkSelectionMode: Bool,
+        homeGroupingMode: HomeGroupingMode = .source,
+        collapsedAuthorKeys: [String] = []
+    ) {
+        self.homeLayout = homeLayout
+        self.lastAgentViewId = lastAgentViewId
+        self.collapsedMatrixGroupIds = collapsedMatrixGroupIds
+        self.isHomeBulkSelectionMode = isHomeBulkSelectionMode
+        self.homeGroupingMode = homeGroupingMode
+        self.collapsedAuthorKeys = collapsedAuthorKeys
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case homeLayout
+        case lastAgentViewId
+        case collapsedMatrixGroupIds
+        case isHomeBulkSelectionMode
+        case homeGroupingMode
+        case collapsedAuthorKeys
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        homeLayout = try container.decodeIfPresent(HomeLayoutMode.self, forKey: .homeLayout) ?? .cards
+        lastAgentViewId = try container.decodeIfPresent(String.self, forKey: .lastAgentViewId)
+        collapsedMatrixGroupIds = try container.decodeIfPresent([String].self, forKey: .collapsedMatrixGroupIds) ?? []
+        isHomeBulkSelectionMode = try container.decodeIfPresent(Bool.self, forKey: .isHomeBulkSelectionMode) ?? false
+        homeGroupingMode = try container.decodeIfPresent(HomeGroupingMode.self, forKey: .homeGroupingMode) ?? .source
+        collapsedAuthorKeys = try container.decodeIfPresent([String].self, forKey: .collapsedAuthorKeys) ?? []
+    }
 }
 
 private struct DesktopWorkspaceFile: Codable {
@@ -247,13 +310,20 @@ struct SharedRootPresentation: Codable, Equatable {
 struct PrivateNote: Codable, Equatable, Sendable {
     let text: String
     let updatedAt: String
+    let source: String?
+
+    init(text: String, updatedAt: String, source: String? = nil) {
+        self.text = text
+        self.updatedAt = updatedAt
+        self.source = source
+    }
 }
 
 /// Durable desktop-only organization state.
 ///
 /// Production uses `~/.skillflow/desktop.json`; injected UserDefaults remain available
 /// for isolated legacy tests. UserDefaults are read-only migration inputs in production.
-struct DesktopWorkspaceMemoryStore {
+struct DesktopWorkspaceMemoryStore: @unchecked Sendable {
     static let suiteName = "com.skillflow.desktop.shared"
     static let migrationCompletedKey = "desktop.workspaceMemory.migrationCompleted"
 
@@ -440,7 +510,7 @@ struct DesktopWorkspaceMemoryStore {
             if normalizedText.isEmpty {
                 next.privateNotesByKey.removeValue(forKey: normalizedKey)
             } else {
-                next.privateNotesByKey[normalizedKey] = PrivateNote(text: normalizedText, updatedAt: updatedAt)
+                next.privateNotesByKey[normalizedKey] = PrivateNote(text: normalizedText, updatedAt: updatedAt, source: "user")
             }
             return next
         } != nil
@@ -482,18 +552,34 @@ struct DesktopWorkspaceMemoryStore {
         readDesktopFile()?.viewPreferences ?? .default
     }
 
-    func saveViewPreferences(_ preferences: DesktopViewPreferences) {
-        _ = updateDesktopFile { file in
+    @discardableResult
+    func updateViewPreferences(_ transform: (inout DesktopViewPreferences) -> Void) -> DesktopViewPreferences? {
+        ensureMigratedFromLegacyDomains()
+        return updateDesktopFile { file in
             var next = file
-            next.viewPreferences = DesktopViewPreferences(
-                homeLayout: preferences.homeLayout,
-                lastAgentViewId: preferences.lastAgentViewId,
-                collapsedMatrixGroupIds: Array(Set(preferences.collapsedMatrixGroupIds)).sorted(),
-                // Selection mode is transient and must start inactive after relaunch.
-                isHomeBulkSelectionMode: false
-            )
+            var preferences = file.viewPreferences ?? .default
+            transform(&preferences)
+            next.viewPreferences = Self.normalizedViewPreferences(preferences)
             return next
+        }?.viewPreferences
+    }
+
+    func saveViewPreferences(_ preferences: DesktopViewPreferences) {
+        updateViewPreferences { current in
+            current = preferences
         }
+    }
+
+    private static func normalizedViewPreferences(_ preferences: DesktopViewPreferences) -> DesktopViewPreferences {
+        DesktopViewPreferences(
+            homeLayout: preferences.homeLayout,
+            lastAgentViewId: preferences.lastAgentViewId,
+            collapsedMatrixGroupIds: Array(Set(preferences.collapsedMatrixGroupIds)).sorted(),
+            // Selection mode is transient and must start inactive after relaunch.
+            isHomeBulkSelectionMode: false,
+            homeGroupingMode: preferences.homeGroupingMode,
+            collapsedAuthorKeys: Array(Set(preferences.collapsedAuthorKeys.map { $0.lowercased() })).sorted()
+        )
     }
 
     /// Creates `desktop.json` from read-only UserDefaults snapshots.

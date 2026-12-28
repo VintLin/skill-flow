@@ -160,4 +160,28 @@ description: |
     expect(scanned.leafs.map((leaf) => leaf.relativePath)).toEqual([".", "browse", "investigate"]);
     expect(scanned.skillFileCount).toBe(3);
   });
+
+  test("discovers monorepo package skills directories alongside top-level skills and deduplicates by precedence", async () => {
+    const repoPath = await createRepo(sandbox.sandboxRoot, {
+      "skills/gui-automation/SKILL.md": skillDoc("gui-automation", "Top-level GUI skill."),
+      "libs/cua/skills/cua-sandboxes/SKILL.md": skillDoc("cua-sandboxes", "Cua sandboxes."),
+      "libs/cua/skills/gui-automation/SKILL.md": skillDoc("gui-automation", "Duplicate nested GUI skill."),
+      "libs/cua-driver/rust/Skills/cua-driver/SKILL.md": skillDoc("cua-driver", "Cua driver."),
+      "packages/core/skills/pkg-helper/SKILL.md": skillDoc("pkg-helper", "Package helper."),
+      "tests/fixtures/skills/ignored-fixture/SKILL.md": skillDoc("ignored-fixture", "Fixture skill."),
+    });
+    const inventory = new InventoryService();
+
+    const scanned = await inventory.scanSource("trycua-cua", repoPath, "cua");
+
+    expect(scanned.leafs.map((leaf) => leaf.relativePath)).toEqual([
+      "libs/cua-driver/rust/Skills/cua-driver",
+      "libs/cua/skills/cua-sandboxes",
+      "packages/core/skills/pkg-helper",
+      "skills/gui-automation",
+    ]);
+    expect(scanned.duplicateLeafs).toEqual([
+      { path: "libs/cua/skills/gui-automation", keptPath: "skills/gui-automation" },
+    ]);
+  });
 });

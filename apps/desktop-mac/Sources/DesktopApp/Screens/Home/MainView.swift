@@ -399,6 +399,8 @@ struct MainView: View {
     @State private var renameOriginalDisplayName = ""
     @State private var pendingForceUnpackCollection: PendingForceUnpackCollection?
     @State private var isUpdateDetailPresented = false
+    @State private var isLocalGitAssociationSheetPresented = false
+    @State private var togglingTagBatchTargetId: String?
     @State private var agentCopyDialogMode: AgentCopyDialogMode?
     @State private var projectEditorDraft: ProjectEditorDraft?
     @State private var isSavingProjectEditor = false
@@ -668,6 +670,19 @@ struct MainView: View {
             )
             .environment(\.locale, locale)
         }
+        .sheet(isPresented: $isLocalGitAssociationSheetPresented) {
+            LocalGitAssociationSheet(
+                groups: viewModel.localGitAssociationGroups,
+                theme: theme,
+                accent: accent,
+                locale: locale,
+                onConvertGroup: { group in
+                    await viewModel.convertLocalGitAssociationGroup(group)
+                },
+                onClose: { isLocalGitAssociationSheetPresented = false }
+            )
+            .environment(\.locale, locale)
+        }
         .confirmationDialog(
             t("project_scope.forget.confirm.title"),
             isPresented: Binding(
@@ -762,10 +777,13 @@ struct MainView: View {
     private func topBar(layout: LayoutMetrics) -> some View {
         Group {
             if isHomePage, layout.isNarrowTopBar {
+                let narrowSearchWidth = min(Self.headerSearchFieldWidth, max(140, layout.width - 390))
                 VStack(alignment: .leading, spacing: 10) {
                     topBarTitleRow
                     HStack(spacing: 8) {
-                        searchField
+                        homeSearchField(width: narrowSearchWidth)
+                        Spacer(minLength: 0)
+                        homeGroupingModeSwitch
                         importButton
                         groupOrganizerButton
                         usageButton
@@ -777,11 +795,13 @@ struct MainView: View {
                 .padding(.vertical, 10)
                 .background(AppTheme.headerBackground(for: theme))
             } else if isHomePage {
+                let wideSearchWidth = min(Self.headerSearchFieldWidth, max(160, layout.width - 650))
                 HStack(spacing: 12) {
                     topBarTitleRow
                         .frame(width: Self.headerLeadingWidth, alignment: .leading)
-                    searchField
+                    homeSearchField(width: wideSearchWidth)
                     Spacer(minLength: 0)
+                    homeGroupingModeSwitch
                     importButton
                     groupOrganizerButton
                     usageButton
@@ -1768,7 +1788,8 @@ struct MainView: View {
             forMainColumnWidth: mainColumnWidth,
             reservedHorizontalPadding: reservedPadding,
             includesSidebarToggle: !isSidebarVisible,
-            includesUpdateIndicator: settingsViewModel.updateSnapshot.showsHeaderIndicator
+            includesUpdateIndicator: settingsViewModel.updateSnapshot.showsHeaderIndicator,
+            includesGroupingSwitch: true
         )
 
         return HStack(spacing: Self.homeMainHeaderItemSpacing(includesSidebarToggle: !isSidebarVisible)) {
@@ -1781,6 +1802,7 @@ struct MainView: View {
             homeSearchField(width: searchWidth)
             Spacer(minLength: 0)
             applicationUpdateIndicator
+            homeGroupingModeSwitch
             importButton
             groupOrganizerButton
             usageButton
@@ -1819,7 +1841,10 @@ struct MainView: View {
             return (partitions.available + partitions.unavailable).first { $0.projectId == projectId }
         }
         let selectedAgentId = homeContainer.selectedHomeAgentFilterId()
-        let hasContextBars = selectedProjectId != nil || selectedAgentId != nil
+        let selectedTagItem = homeTagSnapshot.selectedKey.flatMap { selectedKey in
+            homeTagSnapshot.availableTags.first(where: { $0.id == selectedKey })
+        }
+        let hasContextBars = selectedProjectId != nil || selectedAgentId != nil || selectedTagItem != nil
 
         return VStack(spacing: 0) {
             if visibleCards.isEmpty && !hasContextBars {
@@ -1908,6 +1933,68 @@ struct MainView: View {
                             }
                         }
 
+                        if let selectedTagItem {
+                            let tagActionableSourceIds = viewModel.tagBatchActionableSourceIds(
+                                from: visibleCards,
+                                taggedSourceIdSet: homeTagSnapshot.visibleSourceIDSet
+                            )
+                            let tagTargets = viewModel.tagBatchTargetToggleItems(for: tagActionableSourceIds)
+                            HStack {
+                                Spacer(minLength: 0)
+                                HomeTagContextBar(
+                                    tag: selectedTagItem,
+                                    actionableGroupCount: tagActionableSourceIds.count,
+                                    targets: tagTargets,
+                                    togglingTargetId: togglingTagBatchTargetId,
+                                    isDisabled: !viewModel.isCurrentProjectScopeAvailable,
+                                    theme: theme,
+                                    accent: accent,
+                                    locale: locale,
+                                    onToggleTarget: { item in
+                                        let nextEnabled = item.nextEnabledOnTap
+                                        let sourceIds = tagActionableSourceIds
+                                        Task {
+                                            togglingTagBatchTargetId = item.id
+                                            defer {
+                                                if togglingTagBatchTargetId == item.id {
+                                                    togglingTagBatchTargetId = nil
+                                                }
+                                            }
+                                            await viewModel.setTargetEnabled(
+                                                item.id,
+                                                enabled: nextEnabled,
+                                                sourceIds: sourceIds
+                                            )
+                                        }
+                                    },
+                                    onClearFilter: {
+                                        homeContainer.setSelectedHomeTagFilterKey(nil)
+                                    }
+                                )
+                                .frame(maxWidth: gridFrameWidth, alignment: .leading)
+                                Spacer(minLength: 0)
+                            }
+                        }
+
+                        if !viewModel.localGitAssociationGroups.isEmpty
+                            && !viewModel.isLocalGitAssociationBannerDismissed
+                            && selectedProjectId == nil
+                            && selectedAgentId == nil {
+                            HStack {
+                                Spacer(minLength: 0)
+                                HomeLocalGitAssociationBanner(
+                                    groups: viewModel.localGitAssociationGroups,
+                                    theme: theme,
+                                    accent: accent,
+                                    locale: locale,
+                                    onReview: { isLocalGitAssociationSheetPresented = true },
+                                    onDismiss: { viewModel.isLocalGitAssociationBannerDismissed = true }
+                                )
+                                .frame(maxWidth: gridFrameWidth, alignment: .leading)
+                                Spacer(minLength: 0)
+                            }
+                        }
+
                         gridSection(
                             layout: layout,
                             homeTagSnapshot: homeTagSnapshot,
@@ -1960,92 +2047,17 @@ struct MainView: View {
                     )
                 }
             } else {
+                let displayedCards = homeContainer.homeGroupingMode == .author
+                    ? HomeScreenContainer.authorGroupedCards(from: groupCards, locale: locale)
+                    : groupCards
                 HStack {
                     Spacer(minLength: 0)
-                    LazyVGrid(columns: homeGridColumns(for: layout, isSidebarVisible: isSidebarVisible), spacing: 12) {
-                        ForEach(groupCards) { card in
-                            SharedGroupCard(
-                                card: card,
-                                theme: theme,
-                                accent: accent,
-                                displayMode: homeCardDisplayMode,
-                                clickPolicy: .home,
-                                skillsCollapsed: false,
-                                isUpdating: viewModel.isUpdatingSource(card.id) && !viewModel.isQueuedUpdateSource(card.id),
-                                isQueued: viewModel.isQueuedUpdateSource(card.id),
-                                onOpen: {
-                                    navigation.showDetail(card.id)
-                                },
-                                onRename: {
-                                    beginRenameSource(card)
-                                },
-                                onUpdate: {
-                                    Task { await viewModel.updateSource(card.id) }
-                                },
-                                onTogglePinned: {
-                                    Task { await viewModel.togglePinned(sourceId: card.id) }
-                                },
-                                canDelete: !card.isVirtualGroup && !card.isLegacyFrozenCollection,
-                                onDelete: {
-                                    Task { await viewModel.deleteSource(sourceId: card.id) }
-                                },
-                                onToggleSkill: { skillId, enabled in
-                                    Task { await viewModel.setSkillEnabled(skillId, enabled: enabled, sourceId: card.id) }
-                                },
-                                onToggleAllSkills: {
-                                    Task { await viewModel.toggleAllSkills(sourceId: card.id) }
-                                },
-                                onToggleTarget: { targetId, enabled, expectedCurrentEnabled in
-                                    Task {
-                                        await viewModel.setTargetEnabled(
-                                            targetId,
-                                            enabled: enabled,
-                                            sourceId: card.id,
-                                            expectedCurrentEnabled: expectedCurrentEnabled
-                                        )
-                                    }
-                                },
-                                onToggleAllTargets: {
-                                    Task { await viewModel.toggleAllTargets(sourceId: card.id) }
-                                },
-                                onRelocateLocalFolder: card.isMissingAvailability
-                                    ? { presentRelocateLocalFolderPanel(sourceId: card.id) }
-                                    : nil,
-                                onUnpackCollection: card.isLegacyFrozenCollection
-                                    ? { unpackLegacyCollection(card: card) }
-                                    : nil,
-                                onEditVirtualGroupMembers: card.isVirtualGroup
-                                    ? { navigation.showVirtualGroupOrganizer(card.id) }
-                                    : nil,
-                                onDissolveVirtualGroup: card.isVirtualGroup
-                                    ? { virtualGroupToDissolve = card }
-                                    : nil,
-                                onAddToVirtualGroup: card.canJoinVirtualGroup
-                                    ? { addSourceToGroupTarget = card }
-                                    : nil,
-                                onUpgradeLegacyCollection: card.isLegacyFrozenCollection
-                                    ? { navigation.showVirtualGroupOrganizer(card.id) }
-                                    : nil,
-                                onRetryConfiguration: {
-                                    viewModel.retryConfiguration(sourceId: card.id)
-                                },
-                                groupTagItems: homeTagSnapshot.tagsBySourceID[card.id] ?? [],
-                                groupTagSuggestions: homeTagSnapshot.suggestionsBySourceID[card.id] ?? [],
-                                canCreateGroupTag: (homeTagSnapshot.tagsBySourceID[card.id] ?? []).count < GroupTagController.maximumTagCount,
-                                canDeleteGroupTags: !(homeTagSnapshot.tagsBySourceID[card.id] ?? []).isEmpty,
-                                onCreateGroupTag: { title, itemAccent in
-                                    homeContainer.addCustomTag(title, accent: itemAccent, toSourceId: card.id, locale: locale)
-                                },
-                                onDeleteGroupTag: { tagID in
-                                    homeContainer.removeCustomTag(tagID, fromSourceId: card.id, locale: locale)
-                                },
-                                onSelectGroupTag: { item in
-                                    homeContainer.setSelectedHomeTagFilterKey(item.id)
-                                }
-                            )
-                            .equatable()
-                        }
-                    }
+                    groupCardGrid(
+                        cards: displayedCards,
+                        layout: layout,
+                        homeTagSnapshot: homeTagSnapshot,
+                        isSidebarVisible: isSidebarVisible
+                    )
                     .task(id: groupCards.map(\.id).joined(separator: "|")) {
                         guard homeViewModel.currentRoute == .home else {
                             return
@@ -2057,6 +2069,248 @@ struct MainView: View {
                 }
             }
         }
+    }
+
+    private var homeGroupingModeSwitch: some View {
+        HStack(spacing: 2) {
+            homeGroupingModeButton(
+                mode: .source,
+                title: t("home.grouping.source"),
+                symbol: "square.grid.2x2"
+            )
+            homeGroupingModeButton(
+                mode: .author,
+                title: t("home.grouping.author"),
+                symbol: "person.2"
+            )
+        }
+        .padding(3)
+        .frame(height: Self.toolbarButtonSize)
+        .background(AppTheme.headerControlFill(for: theme))
+        .shadow(color: AppTheme.controlShadow(for: theme), radius: 4, x: 0, y: 2)
+        .clipShape(RoundedRectangle(cornerRadius: 8))
+        .overlay {
+            RoundedRectangle(cornerRadius: 8)
+                .stroke(AppTheme.cardBorder(for: theme), lineWidth: 0.5)
+        }
+    }
+
+    private func homeGroupingModeButton(
+        mode: HomeGroupingMode,
+        title: String,
+        symbol: String
+    ) -> some View {
+        let isSelected = homeContainer.homeGroupingMode == mode
+        let brandColor = AppTheme.brand(for: accent, in: theme)
+        return Button {
+            homeContainer.setHomeGroupingMode(mode)
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: symbol)
+                    .font(.system(size: 10, weight: .semibold))
+                Text(title)
+                    .font(.system(size: 11, weight: isSelected ? .semibold : .medium))
+                    .lineLimit(1)
+            }
+            .foregroundStyle(isSelected ? brandColor : AppTheme.textMuted(for: theme))
+            .padding(.horizontal, 8)
+            .frame(maxHeight: .infinity)
+            .background(
+                RoundedRectangle(cornerRadius: 6)
+                    .fill(isSelected ? brandColor.opacity(theme == .dark ? 0.22 : 0.14) : Color.clear)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 6))
+        }
+        .buttonStyle(.plain)
+        .focusEffectDisabled()
+    }
+
+    private func groupCardGrid(
+        cards: [GroupCardModel],
+        layout: LayoutMetrics,
+        homeTagSnapshot: GroupTagController.HomeSnapshot,
+        isSidebarVisible: Bool
+    ) -> some View {
+        LazyVGrid(columns: homeGridColumns(for: layout, isSidebarVisible: isSidebarVisible), spacing: 12) {
+            ForEach(cards) { card in
+                homeGroupCardView(for: card, homeTagSnapshot: homeTagSnapshot)
+            }
+        }
+    }
+
+    private func homeGroupCardView(
+        for card: GroupCardModel,
+        homeTagSnapshot: GroupTagController.HomeSnapshot
+    ) -> some View {
+        let isMultiRepoAuthorGroup = card.isAuthorGroup && card.memberSourceIds.count > 1
+        let primarySourceId = card.effectiveSourceIds.first ?? card.id
+        let resolvedTagItems = resolvedGroupTags(
+            for: card,
+            isMultiRepoAuthorGroup: isMultiRepoAuthorGroup,
+            primarySourceId: primarySourceId,
+            homeTagSnapshot: homeTagSnapshot
+        )
+        let isUpdating = card.effectiveSourceIds.contains {
+            viewModel.isUpdatingSource($0) && !viewModel.isQueuedUpdateSource($0)
+        }
+        let isQueued = card.effectiveSourceIds.contains {
+            viewModel.isQueuedUpdateSource($0)
+        }
+        let onRenameAction: (() -> Void)? = isMultiRepoAuthorGroup ? nil : {
+            if card.isAuthorGroup,
+               let rawCard = viewModel.groupCards.first(where: { $0.id == primarySourceId }) {
+                beginRenameSource(rawCard)
+            } else {
+                beginRenameSource(card)
+            }
+        }
+        let onDeleteAction: () -> Void = {
+            guard !isMultiRepoAuthorGroup else { return }
+            Task { await viewModel.deleteSource(sourceId: primarySourceId) }
+        }
+        let onRelocateAction: (() -> Void)? = (!isMultiRepoAuthorGroup && card.isMissingAvailability)
+            ? { presentRelocateLocalFolderPanel(sourceId: primarySourceId) }
+            : nil
+        let onCreateTagAction: ((String, DesktopAccentColor?) -> GroupTagMutationResult)? = { title, itemAccent in
+            if isMultiRepoAuthorGroup {
+                return homeContainer.addCustomTag(title, accent: itemAccent, toSourceIds: card.memberSourceIds, locale: locale)
+            }
+            return homeContainer.addCustomTag(title, accent: itemAccent, toSourceId: primarySourceId, locale: locale)
+        }
+        let onDeleteTagAction: ((String) -> Void)? = { tagID in
+            if isMultiRepoAuthorGroup {
+                homeContainer.removeCustomTag(tagID, fromSourceIds: card.memberSourceIds, locale: locale)
+            } else {
+                homeContainer.removeCustomTag(tagID, fromSourceId: primarySourceId, locale: locale)
+            }
+        }
+        let tagSuggestions = isMultiRepoAuthorGroup
+            ? homeContainer.tagSuggestions(forSourceIds: card.memberSourceIds, locale: locale)
+            : (homeTagSnapshot.suggestionsBySourceID[primarySourceId] ?? [])
+        let canCreateTag = isMultiRepoAuthorGroup
+            ? homeContainer.canAddTag(forSourceIds: card.memberSourceIds, locale: locale)
+            : resolvedTagItems.count < GroupTagController.maximumTagCount
+
+        return SharedGroupCard(
+            card: card,
+            theme: theme,
+            accent: accent,
+            displayMode: homeCardDisplayMode,
+            clickPolicy: .home,
+            skillsCollapsed: false,
+            isUpdating: isUpdating,
+            isQueued: isQueued,
+            onOpen: {
+                navigation.showDetail(isMultiRepoAuthorGroup ? card.id : primarySourceId)
+            },
+            onRename: onRenameAction,
+            onUpdate: {
+                Task {
+                    if isMultiRepoAuthorGroup {
+                        await viewModel.updateSources(card.memberSourceIds)
+                    } else {
+                        await viewModel.updateSource(primarySourceId)
+                    }
+                }
+            },
+            onTogglePinned: {
+                Task {
+                    if isMultiRepoAuthorGroup {
+                        await viewModel.togglePinned(sourceIds: card.memberSourceIds)
+                    } else {
+                        await viewModel.togglePinned(sourceId: primarySourceId)
+                    }
+                }
+            },
+            canDelete: !isMultiRepoAuthorGroup && !card.isVirtualGroup && !card.isLegacyFrozenCollection,
+            onDelete: onDeleteAction,
+            onToggleSkill: { skillId, enabled in
+                let ownerSourceId = card.skills.first(where: { $0.id == skillId })?.sourceId ?? primarySourceId
+                Task { await viewModel.setSkillEnabled(skillId, enabled: enabled, sourceId: ownerSourceId) }
+            },
+            onToggleAllSkills: {
+                Task {
+                    if isMultiRepoAuthorGroup {
+                        await viewModel.setAllSkillsEnabled(card.skillSelection != .full, sourceIds: card.memberSourceIds)
+                    } else {
+                        await viewModel.toggleAllSkills(sourceId: primarySourceId)
+                    }
+                }
+            },
+            onToggleTarget: { targetId, enabled, expectedCurrentEnabled in
+                Task {
+                    if isMultiRepoAuthorGroup {
+                        await viewModel.setTargetEnabled(targetId, enabled: enabled, sourceIds: card.memberSourceIds)
+                    } else {
+                        await viewModel.setTargetEnabled(
+                            targetId,
+                            enabled: enabled,
+                            sourceId: primarySourceId,
+                            expectedCurrentEnabled: expectedCurrentEnabled
+                        )
+                    }
+                }
+            },
+            onToggleAllTargets: {
+                Task {
+                    if isMultiRepoAuthorGroup {
+                        await viewModel.setAllTargetsEnabled(card.targetSelection != .full, sourceIds: card.memberSourceIds)
+                    } else {
+                        await viewModel.toggleAllTargets(sourceId: primarySourceId)
+                    }
+                }
+            },
+            onRelocateLocalFolder: onRelocateAction,
+            onUnpackCollection: card.isLegacyFrozenCollection
+                ? { unpackLegacyCollection(card: card) }
+                : nil,
+            onEditVirtualGroupMembers: card.isVirtualGroup
+                ? { navigation.showVirtualGroupOrganizer(card.id) }
+                : nil,
+            onDissolveVirtualGroup: card.isVirtualGroup
+                ? { virtualGroupToDissolve = card }
+                : nil,
+            onAddToVirtualGroup: (!card.isAuthorGroup && card.canJoinVirtualGroup)
+                ? { addSourceToGroupTarget = card }
+                : nil,
+            onUpgradeLegacyCollection: card.isLegacyFrozenCollection
+                ? { navigation.showVirtualGroupOrganizer(card.id) }
+                : nil,
+            onRetryConfiguration: {
+                viewModel.retryConfiguration(sourceId: isMultiRepoAuthorGroup ? card.id : primarySourceId)
+            },
+            groupTagItems: resolvedTagItems,
+            groupTagSuggestions: tagSuggestions,
+            canCreateGroupTag: canCreateTag,
+            canDeleteGroupTags: !resolvedTagItems.isEmpty,
+            onCreateGroupTag: onCreateTagAction,
+            onDeleteGroupTag: onDeleteTagAction,
+            onSelectGroupTag: { item in
+                homeContainer.setSelectedHomeTagFilterKey(item.id)
+            }
+        )
+        .equatable()
+    }
+
+    private func resolvedGroupTags(
+        for card: GroupCardModel,
+        isMultiRepoAuthorGroup: Bool,
+        primarySourceId: String,
+        homeTagSnapshot: GroupTagController.HomeSnapshot
+    ) -> [GroupTagDisplayItem] {
+        guard isMultiRepoAuthorGroup else {
+            return homeTagSnapshot.tagsBySourceID[primarySourceId] ?? []
+        }
+        var seenIds = Set<String>()
+        var combined: [GroupTagDisplayItem] = []
+        for memberId in card.memberSourceIds {
+            for item in homeTagSnapshot.tagsBySourceID[memberId] ?? [] {
+                if seenIds.insert(item.id).inserted {
+                    combined.append(item)
+                }
+            }
+        }
+        return combined
     }
 
     private var loadingState: some View {
@@ -3110,17 +3364,24 @@ extension MainView {
         return max(0, width - sidebarWidth)
     }
 
+    nonisolated static let homeMainHeaderGroupingSwitchWidth: CGFloat = 148
+
     nonisolated static func fixedHomeMainHeaderControlsWidth(
         reservedHorizontalPadding: CGFloat,
         includesSidebarToggle: Bool,
-        includesUpdateIndicator: Bool = false
+        includesUpdateIndicator: Bool = false,
+        includesGroupingSwitch: Bool = false
     ) -> CGFloat {
         let toggleWidth = includesSidebarToggle ? homeSidebarToggleButtonSize : 0
+        let groupingSwitchWidth = includesGroupingSwitch ? homeMainHeaderGroupingSwitchWidth : 0
         let buttonCount: CGFloat = includesUpdateIndicator ? 6 : 5
-        let spacingCount: CGFloat = (includesSidebarToggle ? 8 : 7) + (includesUpdateIndicator ? 1 : 0)
+        let spacingCount: CGFloat = (includesSidebarToggle ? 8 : 7)
+            + (includesUpdateIndicator ? 1 : 0)
+            + (includesGroupingSwitch ? 1 : 0)
         let itemSpacing = homeMainHeaderItemSpacing(includesSidebarToggle: includesSidebarToggle)
         return (toolbarButtonSize * buttonCount)
             + toggleWidth
+            + groupingSwitchWidth
             + homeMainHeaderBrandWidth
             + reservedHorizontalPadding
             + (itemSpacing * spacingCount)
@@ -3134,12 +3395,14 @@ extension MainView {
         forMainColumnWidth mainColumnWidth: CGFloat,
         reservedHorizontalPadding: CGFloat,
         includesSidebarToggle: Bool,
-        includesUpdateIndicator: Bool = false
+        includesUpdateIndicator: Bool = false,
+        includesGroupingSwitch: Bool = false
     ) -> CGFloat {
         let fixedControlsWidth = fixedHomeMainHeaderControlsWidth(
             reservedHorizontalPadding: reservedHorizontalPadding,
             includesSidebarToggle: includesSidebarToggle,
-            includesUpdateIndicator: includesUpdateIndicator
+            includesUpdateIndicator: includesUpdateIndicator,
+            includesGroupingSwitch: includesGroupingSwitch
         )
         let availableWidth = mainColumnWidth - fixedControlsWidth
         if availableWidth >= homeMainHeaderMinimumSearchFieldWidth {
@@ -3979,6 +4242,36 @@ enum AppTheme {
 
     static func cardBorder(for mode: DesktopThemeMode) -> Color {
         neutralCardColor(.color3, for: mode)
+    }
+
+    static func cardStroke(for mode: DesktopThemeMode) -> Color {
+        switch mode {
+        case .light:
+            return Color.black.opacity(0.09)
+        case .dark:
+            return Color.white.opacity(0.11)
+        }
+    }
+
+    static func cardElevationShadow(for mode: DesktopThemeMode) -> Color {
+        switch mode {
+        case .light:
+            return Color.black.opacity(0.055)
+        case .dark:
+            return Color.black.opacity(0.28)
+        }
+    }
+
+    static func aiAccentForeground(for accent: DesktopAccentColor, in mode: DesktopThemeMode) -> Color {
+        brand(for: accent, in: mode)
+    }
+
+    static func aiAccentBackground(for accent: DesktopAccentColor, in mode: DesktopThemeMode) -> Color {
+        brand(for: accent, in: mode).opacity(mode == .dark ? 0.20 : 0.11)
+    }
+
+    static func aiAccentBorder(for accent: DesktopAccentColor, in mode: DesktopThemeMode) -> Color {
+        brand(for: accent, in: mode).opacity(mode == .dark ? 0.42 : 0.28)
     }
 
     static func selectionControlFill(_ selection: SelectionState, for mode: DesktopThemeMode) -> Color {

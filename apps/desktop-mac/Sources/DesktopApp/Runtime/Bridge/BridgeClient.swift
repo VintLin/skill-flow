@@ -290,6 +290,17 @@ final class BridgeClient: @unchecked Sendable {
         try await send(command: .portableSyncStatus)
     }
 
+    func sendAICommand(_ command: BridgeCommand, payload: [String: AnyCodable]? = nil) async throws -> BridgeResponse {
+        switch command.helperTerminationRole {
+        case .durableMutation:
+            return try await mutationCoordinator.runMutation {
+                try await self.send(command: command, payload: payload)
+            }
+        default:
+            return try await send(command: command, payload: payload)
+        }
+    }
+
     func setPortableSyncEnabled(_ enabled: Bool) async throws -> BridgeResponse {
         try await mutationCoordinator.runMutation {
             try await self.send(command: .setPortableSyncEnabled, payload: ["enabled": AnyCodable(enabled)])
@@ -321,6 +332,31 @@ final class BridgeClient: @unchecked Sendable {
             try await self.send(command: .relocateLocalSource, payload: [
                 "sourceId": AnyCodable(sourceId), "newPath": AnyCodable(newPath)
             ])
+        }
+    }
+
+    func detectLocalGitAssociations(sourceId: String? = nil) async throws -> BridgeResponse {
+        var payload: [String: AnyCodable] = [:]
+        if let sourceId, !sourceId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            payload["sourceId"] = AnyCodable(sourceId)
+        }
+        return try await send(command: .detectLocalGitAssociations, payload: payload.isEmpty ? nil : payload)
+    }
+
+    func convertLocalSourcesToGit(
+        gitLocator: String,
+        localSourceIds: [String],
+        existingGitSourceId: String? = nil
+    ) async throws -> BridgeResponse {
+        try await mutationCoordinator.runMutation {
+            var payload: [String: AnyCodable] = [
+                "gitLocator": AnyCodable(gitLocator),
+                "localSourceIds": AnyCodable(localSourceIds),
+            ]
+            if let existingGitSourceId, !existingGitSourceId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                payload["existingGitSourceId"] = AnyCodable(existingGitSourceId)
+            }
+            return try await self.send(command: .convertLocalSourcesToGit, payload: payload)
         }
     }
 

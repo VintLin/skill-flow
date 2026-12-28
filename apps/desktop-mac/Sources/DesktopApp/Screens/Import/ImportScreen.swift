@@ -70,11 +70,9 @@ struct ImportScreen: View {
                                 localFolderUtilityStrip
                                 localFolderSubModeContent(importPhases: importPhases)
                             } else if isLocalScanMode {
-                                agentScanUtilityStrip(cards: displayedCards)
-                                contentBody(
+                                localScanSectionsBody(
                                     cards: displayedCards,
-                                    importPhases: importPhases,
-                                    isLocalScanMode: true
+                                    importPhases: importPhases
                                 )
                             } else if !displayedCards.isEmpty {
                                 contentBody(
@@ -146,34 +144,197 @@ struct ImportScreen: View {
     }
 
     @ViewBuilder
-    private func agentScanUtilityStrip(cards: [ImportViewModel.Card]) -> some View {
-        let actionableCards = container.batchManageableLocalScanCards(from: cards)
-        if actionableCards.count > 1 {
+    private func localScanSectionsBody(
+        cards: [ImportViewModel.Card],
+        importPhases: [String: GroupOperationQueue.Phase]
+    ) -> some View {
+        let overlapCards = cards.filter(\.isOverlapWithManagedGroup)
+        let newCards = cards.filter { !$0.isOverlapWithManagedGroup }
+
+        VStack(alignment: .leading, spacing: 22) {
+            if !overlapCards.isEmpty {
+                localScanSection(
+                    title: t("import.local.section.overlap"),
+                    cards: overlapCards,
+                    isOverlap: true,
+                    importPhases: importPhases
+                )
+            }
+            if !newCards.isEmpty {
+                localScanSection(
+                    title: t("import.local.section.new"),
+                    cards: newCards,
+                    isOverlap: false,
+                    importPhases: importPhases
+                )
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func localScanSection(
+        title: String,
+        cards: [ImportViewModel.Card],
+        isOverlap: Bool,
+        importPhases: [String: GroupOperationQueue.Phase]
+    ) -> some View {
+        let selectableCards = container.selectableLocalScanCards(from: cards)
+        let selectedCards = container.selectedLocalScanCards(from: cards)
+        let isAllSelected = container.isAllLocalScanCardsSelected(from: cards)
+        let hasSelection = !selectedCards.isEmpty
+        let isBatchBusy = screenState.isRunningLocalScanBatch
+        let canAct = hasSelection && !isBatchBusy
+
+        VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Spacer(minLength: 0)
                 HStack(spacing: 8) {
-                    Spacer(minLength: 0)
-                    Button {
-                        Task {
-                            await container.manageAllLocalScanCards(cards)
+                    HStack(spacing: 5) {
+                        Text(title)
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(AppTheme.textPrimary(for: theme))
+                            .lineLimit(1)
+                        Text("\(cards.count)")
+                            .font(.system(size: 11.5, weight: .medium))
+                            .monospacedDigit()
+                            .foregroundStyle(AppTheme.textMuted(for: theme))
+                    }
+                    .fixedSize(horizontal: true, vertical: false)
+
+                    if !selectableCards.isEmpty {
+                        Button {
+                            container.toggleSelectAllLocalScanCards(from: cards)
+                        } label: {
+                            HStack(spacing: 5) {
+                                Image(systemName: isAllSelected ? "checkmark.square.fill" : (hasSelection ? "minus.square.fill" : "square"))
+                                    .font(.system(size: 13.5, weight: .medium))
+                                    .foregroundStyle(
+                                        hasSelection
+                                            ? AppTheme.brand(for: accent, in: theme)
+                                            : AppTheme.textMuted(for: theme)
+                                    )
+                                Text(t("import.local.batch.select_all"))
+                                    .font(.system(size: 11.5, weight: .medium))
+                                    .foregroundStyle(AppTheme.textMuted(for: theme))
+                                if hasSelection {
+                                    Text(t("import.local.batch.selected_count", selectedCards.count, selectableCards.count))
+                                        .font(.system(size: 11, weight: .regular))
+                                        .monospacedDigit()
+                                        .foregroundStyle(AppTheme.textMuted(for: theme))
+                                }
+                            }
+                            .padding(.horizontal, 6)
+                            .frame(height: 28)
+                            .contentShape(Rectangle())
                         }
-                    } label: {
-                        Text(t("import.local.discovery.manage_all", actionableCards.count))
+                        .buttonStyle(.plain)
+                        .fixedSize(horizontal: true, vertical: false)
+                    }
+
+                    Spacer(minLength: 8)
+
+                    if !selectableCards.isEmpty {
+                        Button {
+                            container.ignoreSelectedLocalScanCards(from: cards)
+                        } label: {
+                            Text(
+                                hasSelection
+                                    ? t("import.local.batch.ignore_count", selectedCards.count)
+                                    : t("import.local.batch.ignore")
+                            )
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(
+                                hasSelection
+                                    ? AppTheme.textPrimary(for: theme)
+                                    : AppTheme.textMuted(for: theme).opacity(0.6)
+                            )
+                            .lineLimit(1)
+                            .padding(.horizontal, 10)
+                            .frame(height: 28)
+                            .background(AppTheme.surface(for: theme))
+                            .clipShape(RoundedRectangle(cornerRadius: 7))
+                            .overlay {
+                                RoundedRectangle(cornerRadius: 7)
+                                    .stroke(AppTheme.cardBorder(for: theme), lineWidth: 0.5)
+                            }
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(!canAct)
+                        .fixedSize(horizontal: true, vertical: false)
+
+                        if isOverlap {
+                            Button {
+                                Task {
+                                    await container.cleanupSelectedOverlapCards(from: cards)
+                                }
+                            } label: {
+                                Text(
+                                    hasSelection
+                                        ? t("import.local.batch.cleanup_count", selectedCards.count)
+                                        : t("import.local.batch.cleanup")
+                                )
+                                .font(.system(size: 11.5, weight: .medium))
+                                .foregroundStyle(
+                                    canAct
+                                        ? AppTheme.textPrimary(for: theme)
+                                        : AppTheme.textMuted(for: theme).opacity(0.6)
+                                )
+                                .lineLimit(1)
+                                .padding(.horizontal, 10)
+                                .frame(height: 28)
+                                .background(AppTheme.surface(for: theme))
+                                .clipShape(RoundedRectangle(cornerRadius: 7))
+                                .overlay {
+                                    RoundedRectangle(cornerRadius: 7)
+                                        .stroke(AppTheme.cardBorder(for: theme), lineWidth: 0.5)
+                                }
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(!canAct)
+                            .fixedSize(horizontal: true, vertical: false)
+                            .help(t("import.local.batch.cleanup_help"))
+                        }
+
+                        Button {
+                            Task {
+                                await container.importSelectedLocalScanCards(from: cards)
+                            }
+                        } label: {
+                            Text(
+                                isOverlap
+                                    ? (hasSelection
+                                        ? t("import.local.batch.takeover_count", selectedCards.count)
+                                        : t("import.local.batch.takeover"))
+                                    : (hasSelection
+                                        ? t("import.local.batch.import_count", selectedCards.count)
+                                        : t("import.local.batch.import"))
+                            )
                             .font(.system(size: 11.5, weight: .semibold))
                             .foregroundStyle(AppTheme.pageBackground(for: theme))
                             .lineLimit(1)
                             .padding(.horizontal, 11)
-                            .frame(height: 30)
-                            .background(AppTheme.brand(for: accent, in: theme))
-                            .clipShape(RoundedRectangle(cornerRadius: 8))
+                            .frame(height: 28)
+                            .background(
+                                AppTheme.brand(for: accent, in: theme)
+                                    .opacity(canAct ? 1.0 : 0.42)
+                            )
+                            .clipShape(RoundedRectangle(cornerRadius: 7))
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(!canAct)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .help(t(isOverlap ? "import.local.batch.takeover_help" : "import.local.discovery.manage_help"))
                     }
-                    .buttonStyle(.plain)
-                    .fixedSize(horizontal: true, vertical: false)
-                    .help(t("import.local.discovery.manage_help"))
                 }
-                .frame(maxWidth: gridFrameWidth, alignment: .trailing)
+                .frame(maxWidth: gridFrameWidth, alignment: .leading)
                 Spacer(minLength: 0)
             }
+
+            contentBody(
+                cards: cards,
+                importPhases: importPhases,
+                isLocalScanMode: true
+            )
         }
     }
 
@@ -616,8 +777,6 @@ struct ImportScreen: View {
     ) -> some View {
         let isQueued = phase == .queued
         let isRunning = phase == .running
-        let takeoverMode = container.localScanTakeoverMode(for: card.id)
-        let isObserveOnly = takeoverMode == .observe
         let matchedCandidates = container.matchingExternalCandidates(for: card)
         let draft = container.draft(for: card)
         let selectedSkillIds = Set(ImportSkillSelectionResolver.selectedSkillIds(for: card.skills, draft: draft))
@@ -660,9 +819,7 @@ struct ImportScreen: View {
             warningCount: effectiveScan?.warningCount ?? 0,
             errorCount: effectiveScan?.status == "failed" ? 1 : 0,
             skillSelection: importSelectionState(allIds: card.skills.map(\.id), selectedIds: Array(selectedSkillIds)),
-            targetSelection: isObserveOnly
-                ? .empty
-                : importSelectionState(allIds: card.targets.map(\.id), selectedIds: draft.enabledTargetIds),
+            targetSelection: importSelectionState(allIds: card.targets.map(\.id), selectedIds: draft.enabledTargetIds),
             stats: GroupCardStats(
                 downloadCount: nil,
                 starCount: nil,
@@ -685,7 +842,7 @@ struct ImportScreen: View {
                     id: target.id,
                     label: targetLabel(target.id),
                     shortLabel: String(targetLabel(target.id).prefix(2)).uppercased(),
-                    isEnabled: !isObserveOnly && enabledTargetIds.contains(target.id)
+                    isEnabled: enabledTargetIds.contains(target.id)
                 )
             },
             saveState: container.configurationSaveState(for: card),
@@ -697,42 +854,45 @@ struct ImportScreen: View {
         let isL1InstalledMatch = card.localProvenance?.tier == "L1"
             || card.localProvenance?.tier == "L1-installed"
         let isActionDisabled = card.isInstalledLocally
-            || (!isObserveOnly && effectiveScan?.status == "failed")
-            || (!isObserveOnly && card.requiresLocalVariantSelection && container.selectedLocalChoice(for: card) == nil)
-        let actionTitle: String = {
-            if card.isInstalledLocally {
-                return t("import.local.discovery.managed_badge")
+            || effectiveScan?.status == "failed"
+            || (card.requiresLocalVariantSelection && container.selectedLocalChoice(for: card) == nil)
+        let resolvableGitLocator = LocalScanTakeoverMode.resolvableGitLocator(from: card.localProvenance)
+        let gitRepoLabel: String? = {
+            guard !isL1InstalledMatch, let locator = resolvableGitLocator else { return nil }
+            if let label = card.localProvenance?.label?.nonEmpty {
+                return label
             }
-            if isObserveOnly {
-                return t("import.local.action.connect")
-            }
-            if isL1InstalledMatch {
-                return t("import.local.action.connect")
-            }
-            return t("group_card.action.import")
+            return locator
         }()
+        let footerNoticeText: String? = {
+            if let gitRepoLabel {
+                return t("import.local.provenance.auto_git_link", gitRepoLabel)
+            }
+            return card.localAutoTag.map { t("import.local.provenance.auto_tag", $0) }
+        }()
+        let embeddedFooter: SharedGroupCard.EmbeddedSegmentFooterConfig? =
+            (showsVersionChoice || footerNoticeText != nil)
+            ? SharedGroupCard.EmbeddedSegmentFooterConfig(
+                selectedOptionId: "",
+                options: [],
+                noticeText: footerNoticeText,
+                noticeHelpText: resolvableGitLocator,
+                noticeIsWarning: false,
+                versionChoices: showsVersionChoice
+                    ? card.localChoices.map { choice in
+                        SharedGroupCard.LocalDiscoveryFooterConfig.VersionChoice(
+                            id: choice.id,
+                            title: localChoiceTitle(choice)
+                        )
+                    }
+                    : [],
+                selectedChoiceId: container.selectedLocalChoice(for: card)?.id,
+                statusText: showsVersionChoice ? t(Self.localValidationStatusTextKey(for: card.localValidationStatus)) : nil,
+                isConflict: card.localValidationStatus == "version-conflict"
+            )
+            : nil
 
-        let embeddedFooter = SharedGroupCard.EmbeddedSegmentFooterConfig(
-            selectedOptionId: takeoverMode.rawValue,
-            options: [
-                .init(id: LocalScanTakeoverMode.absorb.rawValue, title: t("import.local.takeover.absorb")),
-                .init(id: LocalScanTakeoverMode.observe.rawValue, title: t("import.local.takeover.observe")),
-            ],
-            noticeText: card.localAutoTag.map { t("import.local.provenance.auto_tag", $0) },
-            noticeHelpText: nil,
-            noticeIsWarning: false,
-            versionChoices: showsVersionChoice
-                ? card.localChoices.map { choice in
-                    SharedGroupCard.LocalDiscoveryFooterConfig.VersionChoice(
-                        id: choice.id,
-                        title: localChoiceTitle(choice)
-                    )
-                }
-                : [],
-            selectedChoiceId: container.selectedLocalChoice(for: card)?.id,
-            statusText: showsVersionChoice ? t(Self.localValidationStatusTextKey(for: card.localValidationStatus)) : nil,
-            isConflict: card.localValidationStatus == "version-conflict"
-        )
+        let isChecked = container.isLocalScanCardSelected(card.id)
 
         return SharedGroupCard(
             card: cardModel,
@@ -763,38 +923,22 @@ struct ImportScreen: View {
                 let latest = container.latestCard(id: card.id, fallback: card)
                 container.toggleAllTargets(for: latest)
             },
-            actionButtonTitle: actionTitle,
+            actionButtonTitle: card.isInstalledLocally ? t("import.local.discovery.managed_badge") : nil,
             actionButtonHelpText: card.isInstalledLocally
                 ? t("import.local.discovery.managed_badge")
                 : t("import.local.discovery.manage_help"),
-            actionButtonIcon: card.isInstalledLocally ? .checkmark : .import,
+            actionButtonIcon: .checkmark,
             isActionButtonDisabled: isActionDisabled,
-            onActionButton: {
-                let latest = container.latestCard(id: card.id, fallback: card)
-                let latestMode = container.localScanTakeoverMode(for: latest.id)
-                let latestObserveOnly = !latest.isInstalledLocally && latestMode == .observe
-                Task {
-                    if latestObserveOnly {
-                        await container.observeLocalScanCard(latest)
-                    } else {
-                        await container.handleImportAction(for: latest)
-                    }
-                }
-            },
-            secondaryHeaderActionTitle: card.isInstalledLocally ? nil : t("home.external_takeover.ignore"),
-            onSecondaryHeaderAction: card.isInstalledLocally
+            onActionButton: card.isInstalledLocally ? {} : nil,
+            selectionChecked: card.isInstalledLocally ? nil : isChecked,
+            isSelectionDisabled: isActionDisabled,
+            onToggleSelection: card.isInstalledLocally
                 ? nil
                 : {
-                    let latest = container.latestCard(id: card.id, fallback: card)
-                    container.ignoreLocalScanCard(latest)
+                    container.toggleLocalScanCardSelection(card.id)
                 },
-            isAgentsRowDisabled: isObserveOnly,
+            isAgentsRowDisabled: false,
             embeddedSegmentFooter: embeddedFooter,
-            onSelectEmbeddedSegment: { rawValue in
-                if let nextMode = LocalScanTakeoverMode(rawValue: rawValue) {
-                    container.setLocalScanTakeoverMode(nextMode, for: card.id)
-                }
-            },
             onRetryConfiguration: {
                 let latest = container.latestCard(id: card.id, fallback: card)
                 container.retryConfiguration(for: latest)
@@ -824,6 +968,9 @@ struct ImportScreen: View {
             }
             return t("import.local.provenance.l1_takeover")
         case "L2", "L2-installer":
+            if provenance.installerKind == "host-app", let label = provenance.label?.nonEmpty {
+                return t("import.local.provenance.host_app_named", label)
+            }
             if let label = provenance.label?.nonEmpty ?? provenance.installerKind?.nonEmpty {
                 return t("import.local.provenance.l2_installer_named", label)
             }

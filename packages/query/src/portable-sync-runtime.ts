@@ -3,12 +3,21 @@ import { existsSync } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import type { LocalSyncStateFile, PortableSyncSourceV1 } from "@skill-flow/domain";
+import type {
+  AiConfigFile,
+  AiModelCatalog,
+  AiModelProvider,
+  LocalSyncStateFile,
+  PortableSyncAiConfigV1,
+  PortableSyncSourceV1,
+} from "@skill-flow/domain";
+import { AI_CONFIG_SCHEMA_VERSION, findAiProviderPreset, getAiPresetCandidateModels } from "@skill-flow/domain/ai";
 import type { PreferencesFile, Result, Warning } from "@skill-flow/domain/types";
 import { PortableSyncService, type LocalReconcilePlan } from "@skill-flow/core-engine/services/portable-sync-service";
 import { validateLiveLocalPath, type PreparedSourceCheckout } from "@skill-flow/core-engine/services/source-checkout-service";
 import { expandHomePath, removePath } from "@skill-flow/integration/utils/fs";
 import type { ChannelAdapter } from "@skill-flow/integration/adapters/channel-adapters";
+import type { AiConfigStore } from "@skill-flow/storage/ai-config-store";
 import { parsePortableBundle, serializePortableBundle } from "@skill-flow/storage/portable-bundle-files";
 import type { DesktopWorkspaceFile, DesktopWorkspaceStore } from "@skill-flow/storage/desktop-workspace-store";
 import type { StateStore, StateStoreState } from "@skill-flow/storage/state-store";
@@ -20,6 +29,7 @@ import type { SkillFlowApp } from "./runtime.js";
 type SyncDependencies = Pick<SkillFlowApp, "sourceCheckoutService" | "sourceAuthorityService" | "securityScanner" | "operationRecoveryService"> & {
   state: StateStore;
   desktop: DesktopWorkspaceStore;
+  aiConfig: AiConfigStore;
   sync: SyncStateStore;
   lifecycle: SourceLifecycle;
   deployments: DeploymentReconciler;
@@ -39,6 +49,7 @@ function status({ enabled, deviceId, lastSyncedRevision, lastSyncedAt, lastSynce
 
 function patchDesktop(current: DesktopWorkspaceFile, patch: LocalReconcilePlan["desktopWorkspacePatch"], managed: Set<string>): DesktopWorkspaceFile {
   const localTags = Object.entries(current.groupTags.tagsByGroupKey).filter(([key]) => !managed.has(key));
+  const hasViewPatch = patch.homeLayout !== undefined || patch.homeGroupingMode !== undefined;
   return {
     ...current,
     agentDisplayVisibility: patch.agentDisplayVisibility,
@@ -48,10 +59,68 @@ function patchDesktop(current: DesktopWorkspaceFile, patch: LocalReconcilePlan["
       orderedTagKeys: patch.orderedTagKeys,
       orderingMode: patch.tagOrderingMode,
     },
-    ...(patch.homeLayout ? { viewPreferences: {
+    ...(hasViewPatch ? { viewPreferences: {
+      homeLayout: "cards" as const,
       collapsedMatrixGroupIds: [], isHomeBulkSelectionMode: false,
-      ...current.viewPreferences, homeLayout: patch.homeLayout,
+      ...current.viewPreferences,
+      ...(patch.homeLayout !== undefined ? { homeLayout: patch.homeLayout } : {}),
+      ...(patch.homeGroupingMode !== undefined ? { homeGroupingMode: patch.homeGroupingMode } : {}),
     } } : {}),
+  };
+}
+
+function patchAiConfig(current: AiConfigFile, patch: PortableSyncAiConfigV1): AiConfigFile {
+  const existingById = new Map(current.providers.map((provider) => [provider.id, provider]));
+  const providers: AiModelProvider[] = patch.providers.map((synced) => {
+    const existing = existingById.get(synced.id);
+    return {
+      id: synced.id,
+      name: synced.name,
+      kind: synced.kind,
+      ...(synced.presetId !== undefined ? { presetId: synced.presetId } : {}),
+      ...(synced.regionId !== undefined ? { regionId: synced.regionId } : {}),
+      ...(synced.icon !== undefined ? { icon: synced.icon } : {}),
+      endpoint: synced.endpoint,
+      enabled: synced.enabled,
+      ...(synced.noKey !== undefined ? { noKey: synced.noKey } : {}),
+      ...(synced.noList !== undefined ? { noList: synced.noList } : {}),
+      createdAt: existing?.createdAt ?? synced.updatedAt,
+      updatedAt: synced.updatedAt,
+    };
+  });
+
+  const catalogs: Record<string, AiModelCatalog> = {};
+  for (const synced of patch.providers) {
+    const existingCatalog = current.catalogs[synced.id];
+    const preset = findAiProviderPreset(synced.presetId);
+    const presetModels = getAiPresetCandidateModels(preset, synced.regionId);
+    const customModels = synced.customModels ?? [];
+    const availableModels = Array.from(new Set([
+      ...(existingCatalog?.availableModels ?? []),
+      ...presetModels,
+      ...customModels,
+      ...synced.enabledModels,
+    ]));
+    catalogs[synced.id] = {
+      providerId: synced.id,
+      availableModels,
+      enabledModels: [...synced.enabledModels],
+      customModels: [...customModels],
+      ...(existingCatalog?.lastFetchedAt ? { lastFetchedAt: existingCatalog.lastFetchedAt } : {}),
+    };
+  }
+
+  return {
+    schemaVersion: AI_CONFIG_SCHEMA_VERSION,
+    providers,
+    catalogs,
+    settings: {
+      featureBindings: { ...patch.featureBindings },
+      ...(patch.targetLanguage !== undefined ? { targetLanguage: patch.targetLanguage } : {}),
+      autoDraftNotesOnImport: patch.autoDraftNotesOnImport,
+      enableTagSuggestions: patch.enableTagSuggestions,
+    },
+    updatedAt: patch.updatedAt,
   };
 }
 
@@ -88,7 +157,7 @@ export class PortableSyncRuntime {
   }
 
   private async snapshot(dryRun: boolean) {
-    const { state, sync, desktop } = this.deps;
+    const { state, sync, desktop, aiConfig: aiConfigStore } = this.deps;
     const preferences = this.deps.emptyPreferences();
     const header = { schemaVersion: 2 as const, migrationGeneration: preferences.migrationGeneration };
     const authority: StateStoreState = dryRun ? await state.readStateReadonly() ?? {
@@ -98,8 +167,14 @@ export class PortableSyncRuntime {
     } : await state.readState();
     const syncState = dryRun ? await sync.readReadonly() ?? createInitialLocalSyncState() : await sync.ensureInitialized();
     const desktopWorkspace = await desktop.readReadonly();
-    const local = this.service.exportState({ ...authority, syncState, ...(desktopWorkspace ? { desktopWorkspace } : {}) });
-    return { authority, syncState, desktopWorkspace, local };
+    const aiConfig = await aiConfigStore.readReadonly();
+    const local = this.service.exportState({
+      ...authority,
+      syncState,
+      ...(desktopWorkspace ? { desktopWorkspace } : {}),
+      aiConfig,
+    });
+    return { authority, syncState, desktopWorkspace, aiConfig, local };
   }
 
   async exportBundle() {
@@ -131,8 +206,8 @@ export class PortableSyncRuntime {
   async reconcile(remoteFiles: Record<string, string>, dryRun = false) {
     const remote = parsePortableBundle(remoteFiles);
     const warnings: Warning[] = [];
-    const { state, desktop, operationRecoveryService } = this.deps;
-    const { authority, syncState, desktopWorkspace, local } = dryRun ? await this.snapshot(true)
+    const { state, desktop, aiConfig: aiConfigStore, operationRecoveryService } = this.deps;
+    const { authority, syncState, desktopWorkspace, aiConfig, local } = dryRun ? await this.snapshot(true)
       : await state.withMutationLock(async () => {
         checked(await operationRecoveryService.recover(), warnings);
         return this.snapshot(false);
@@ -158,6 +233,7 @@ export class PortableSyncRuntime {
       merged: envelope, syncState: mappings, currentManifest: authority.manifest,
       currentLock: authority.lockFile, currentPreferences: authority.preferences,
       ...(desktopWorkspace ? { currentDesktopWorkspace: desktopWorkspace } : {}),
+      currentAiConfig: aiConfig,
       isLocalPathAvailable: existsSync,
     });
     const summary = `${plan.sourcesToAdd.length} added, ${plan.sourcesToUpdate.length} updated, ${plan.sourcesToRemove.length} removed, ${plan.bindingsToApply.length} bindings`;
@@ -177,6 +253,7 @@ export class PortableSyncRuntime {
       return await state.withMutationLock(async () => {
         const current = await state.readState();
         if (!isDeepStrictEqual(current, authority) || !isDeepStrictEqual(await desktop.readReadonly(), desktopWorkspace)
+          || !isDeepStrictEqual(await aiConfigStore.readReadonly(), aiConfig)
           || !isDeepStrictEqual(await this.deps.sync.readReadonly(), syncState)) {
           throw new Error("Local state changed during sync. Retry reconcile.");
         }
@@ -221,8 +298,12 @@ export class PortableSyncRuntime {
         const tags = plan.desktopWorkspacePatch;
         const desktopChanged = desktopWorkspace
           ? !isDeepStrictEqual(patchDesktop(desktopWorkspace, tags, managed), desktopWorkspace)
-          : Boolean(tags.homeLayout || tags.orderedTagKeys.length || Object.keys(tags.groupTagsByGroupKey).length
+          : Boolean(tags.homeLayout || tags.homeGroupingMode || tags.orderedTagKeys.length
+            || Object.keys(tags.groupTagsByGroupKey).length
             || Object.keys(tags.agentDisplayVisibility).length || tags.tagOrderingMode !== "defaultCount");
+        const aiConfigChanged = Boolean(
+          plan.aiConfigPatch && !isDeepStrictEqual(patchAiConfig(aiConfig, plan.aiConfigPatch), aiConfig),
+        );
         const authorityChanged = !isDeepStrictEqual(next, authority);
         if (authorityChanged) {
           state.validateState(next);
@@ -238,8 +319,11 @@ export class PortableSyncRuntime {
           await state.writeState(next);
         }
         if (desktopChanged) await desktop.update(current => patchDesktop(current, tags, managed));
+        if (aiConfigChanged && plan.aiConfigPatch) {
+          await aiConfigStore.update(current => patchAiConfig(current, plan.aiConfigPatch!));
+        }
         await this.save(syncState, { ...plan.nextSyncState, pendingBaseSnapshot: envelope });
-        return { ...outcome, changed: authorityChanged || desktopChanged };
+        return { ...outcome, changed: authorityChanged || desktopChanged || aiConfigChanged };
       });
     } finally {
       for (const checkout of prepared.values()) {

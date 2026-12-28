@@ -28,6 +28,8 @@ protocol DesktopSourceMutationCommanding: DesktopSourceApplying {
     func updateSources(_ sourceIds: [String]?, onProgress: UpdateProgressHandler?) async throws -> BridgeResponse
     func renameSource(sourceId: String, displayName: String) async throws -> BridgeResponse
     func relocateLocalSource(sourceId: String, newPath: String) async throws -> BridgeResponse
+    func detectLocalGitAssociations(sourceId: String?) async throws -> BridgeResponse
+    func convertLocalSourcesToGit(gitLocator: String, localSourceIds: [String], existingGitSourceId: String?) async throws -> BridgeResponse
     func getAgentEffectiveView(agentId: String, scope: ProjectScopeSelection, sourceIds: [String]?) async throws -> BridgeResponse
     func copyAgentConfiguration(fromAgentId: String, toAgentId: String, scope: ProjectScopeSelection, sourceIds: [String]?, conflictPolicy: String) async throws -> BridgeResponse
     func bulkSourceOperation(operation: String, sourceIds: [String], targetIds: [String]?, tagIds: [String]?, scope: ProjectScopeSelection?) async throws -> BridgeResponse
@@ -132,6 +134,8 @@ extension DesktopSourceMutationCommanding {
     func updateSources(_ sourceIds: [String]?, onProgress: UpdateProgressHandler?) async throws -> BridgeResponse { throw BridgeClientError.invalidResponse }
     func renameSource(sourceId: String, displayName: String) async throws -> BridgeResponse { throw BridgeClientError.invalidResponse }
     func relocateLocalSource(sourceId: String, newPath: String) async throws -> BridgeResponse { throw BridgeClientError.invalidResponse }
+    func detectLocalGitAssociations(sourceId: String?) async throws -> BridgeResponse { throw BridgeClientError.invalidResponse }
+    func convertLocalSourcesToGit(gitLocator: String, localSourceIds: [String], existingGitSourceId: String?) async throws -> BridgeResponse { throw BridgeClientError.invalidResponse }
     func getAgentEffectiveView(agentId: String, scope: ProjectScopeSelection, sourceIds: [String]?) async throws -> BridgeResponse { throw BridgeClientError.invalidResponse }
     func copyAgentConfiguration(fromAgentId: String, toAgentId: String, scope: ProjectScopeSelection, sourceIds: [String]?, conflictPolicy: String) async throws -> BridgeResponse { throw BridgeClientError.invalidResponse }
     func bulkSourceOperation(operation: String, sourceIds: [String], targetIds: [String]?, tagIds: [String]?, scope: ProjectScopeSelection?) async throws -> BridgeResponse { throw BridgeClientError.invalidResponse }

@@ -869,8 +869,8 @@ describe.sequential("import page flow", () => {
 
     expect(result.data.localScanGroups).toHaveLength(1);
     expect(result.data.localScanGroups[0]).toMatchObject({
-      id: "local:unsorted",
-      title: "Local Skills",
+      id: "local:skill:local-review",
+      title: "local-review",
       status: "local-only",
       provenance: { tier: "L5-unsorted" },
       commitStrategy: "individual-sources-with-tag",

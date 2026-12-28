@@ -88,7 +88,14 @@ export function parsePortableBundle(files: PortableBundleFiles): PortableStateEn
     fields(entry, "syncId entityKind version deletedAt deletedByDeviceId");
   }
   const prefs = envelope.preferences;
-  fields(prefs, "pinnedSyncIds agentDisplayOrder agentDisplayVisibility groupTagsBySyncId orderedTagKeys tagOrderingMode homeLayout skillRouter skillUpdateAutomation targetStrategyOverrides fieldsUpdatedAt");
+  fields(prefs, "pinnedSyncIds agentDisplayOrder agentDisplayVisibility groupTagsBySyncId orderedTagKeys tagOrderingMode homeLayout homeGroupingMode aiConfig skillRouter skillUpdateAutomation targetStrategyOverrides fieldsUpdatedAt");
+  if (prefs.aiConfig) {
+    fields(prefs.aiConfig, "providers featureBindings targetLanguage autoDraftNotesOnImport enableTagSuggestions updatedAt");
+    for (const provider of prefs.aiConfig.providers) {
+      fields(provider, "id name kind presetId regionId icon endpoint enabled noKey noList enabledModels customModels updatedAt");
+    }
+    fields(prefs.aiConfig.featureBindings, "defaultModelId summaryModelId translationModelId tagsModelId");
+  }
   for (const tags of Object.values(prefs.groupTagsBySyncId)) {
     for (const tag of tags) fields(tag, "title accentRawValue tagId");
   }

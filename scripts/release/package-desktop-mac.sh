@@ -444,7 +444,7 @@ if [[ -f "$DESKTOP_DIR/Sources/DesktopApp/Resources/AppIcon.icns" ]]; then
     "$APP_BUNDLE/Contents/Resources/AppIcon.icns"
 fi
 
-for resource_dir in AgentIcons MenuBar; do
+for resource_dir in AgentIcons ProviderIcons MenuBar; do
   if [[ -d "$DESKTOP_DIR/Sources/DesktopApp/Resources/$resource_dir" ]]; then
     mkdir -p "$APP_BUNDLE/Contents/Resources/$resource_dir"
     cp -R "$DESKTOP_DIR/Sources/DesktopApp/Resources/$resource_dir/." \

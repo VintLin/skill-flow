@@ -39,6 +39,8 @@ final class ImportScreenState {
     var selectedFolderPath: String?
     var folderLocalMode: LocalImportMode = .live
     var localScanTakeoverModeByItemId: [String: LocalScanTakeoverMode] = [:]
+    var selectedLocalScanCardIds: Set<String> = []
+    var isRunningLocalScanBatch: Bool = false
     var ignoredLocalPaths: Set<String> = []
 }
 
@@ -240,6 +242,140 @@ final class ImportScreenContainer {
             }
         }
         mainViewModel.localImportGroups.removeAll { $0.id == card.id }
+        screenState.selectedLocalScanCardIds.remove(card.id)
+    }
+
+    func isLocalScanCardSelected(_ cardId: String) -> Bool {
+        screenState.selectedLocalScanCardIds.contains(cardId)
+    }
+
+    func toggleLocalScanCardSelection(_ cardId: String) {
+        if screenState.selectedLocalScanCardIds.contains(cardId) {
+            screenState.selectedLocalScanCardIds.remove(cardId)
+        } else {
+            screenState.selectedLocalScanCardIds.insert(cardId)
+        }
+    }
+
+    func selectableLocalScanCards(from cards: [ImportViewModel.Card]) -> [ImportViewModel.Card] {
+        cards.filter { card in
+            guard card.provider == "local", !card.isInstalledLocally else { return false }
+            if card.requiresLocalVariantSelection && selectedLocalChoice(for: card) == nil {
+                return false
+            }
+            let scan = effectiveSecurityScan(for: card)
+            if scan?.status == "failed" { return false }
+            return true
+        }
+    }
+
+    func selectedLocalScanCards(from cards: [ImportViewModel.Card]) -> [ImportViewModel.Card] {
+        selectableLocalScanCards(from: cards).filter { screenState.selectedLocalScanCardIds.contains($0.id) }
+    }
+
+    func isAllLocalScanCardsSelected(from cards: [ImportViewModel.Card]) -> Bool {
+        let selectable = selectableLocalScanCards(from: cards)
+        guard !selectable.isEmpty else { return false }
+        return selectable.allSatisfy { screenState.selectedLocalScanCardIds.contains($0.id) }
+    }
+
+    func toggleSelectAllLocalScanCards(from cards: [ImportViewModel.Card]) {
+        let selectable = selectableLocalScanCards(from: cards)
+        guard !selectable.isEmpty else { return }
+        if isAllLocalScanCardsSelected(from: cards) {
+            for card in selectable {
+                screenState.selectedLocalScanCardIds.remove(card.id)
+            }
+        } else {
+            for card in selectable {
+                screenState.selectedLocalScanCardIds.insert(card.id)
+            }
+        }
+    }
+
+    func ignoreSelectedLocalScanCards(from cards: [ImportViewModel.Card]) {
+        let targets = selectedLocalScanCards(from: cards)
+        for card in targets {
+            ignoreLocalScanCard(card)
+        }
+    }
+
+    func importSelectedLocalScanCards(from cards: [ImportViewModel.Card]) async {
+        guard !screenState.isRunningLocalScanBatch else { return }
+        let targets = selectedLocalScanCards(from: cards)
+        guard !targets.isEmpty else { return }
+        screenState.isRunningLocalScanBatch = true
+        defer { screenState.isRunningLocalScanBatch = false }
+        for card in targets {
+            let latest = latestCard(id: card.id, fallback: card)
+            await handleImportAction(for: latest)
+            if mainViewModel.importDisplayGroups.first(where: { $0.id == card.id })?.isInstalledLocally != false {
+                screenState.selectedLocalScanCardIds.remove(card.id)
+            }
+        }
+    }
+
+    func cleanupSelectedOverlapCards(from cards: [ImportViewModel.Card]) async {
+        guard !screenState.isRunningLocalScanBatch else { return }
+        let targets = selectedLocalScanCards(from: cards).filter(\.isOverlapWithManagedGroup)
+        guard !targets.isEmpty else { return }
+        screenState.isRunningLocalScanBatch = true
+        defer { screenState.isRunningLocalScanBatch = false }
+        var anySucceeded = false
+        for card in targets {
+            let latest = latestCard(id: card.id, fallback: card)
+            if await cleanupOverlapLocalScanCard(latest) {
+                anySucceeded = true
+                screenState.selectedLocalScanCardIds.remove(card.id)
+            }
+        }
+        if anySucceeded {
+            await mainViewModel.loadLocalImportGroups(path: nil, force: true)
+        }
+    }
+
+    private func cleanupOverlapLocalScanCard(_ card: ImportViewModel.Card) async -> Bool {
+        let currentDraft = draft(for: card)
+        let targets = resolveLocalScanAbsorbTargets(for: card, draft: currentDraft)
+        guard !targets.isEmpty else {
+            mainViewModel.showToast(
+                style: .error,
+                text: mainViewModel.localizedText("toast.import.failed", ["Local skill candidate metadata is unavailable."])
+            )
+            return false
+        }
+
+        var allSucceeded = true
+        for target in targets {
+            guard let matchedSourceId = target.matchedSourceId ?? card.localProvenance?.matchedSourceId?.nonEmpty else {
+                mainViewModel.showToast(
+                    style: .error,
+                    text: mainViewModel.localizedText("toast.import.failed", ["Matched managed group identifier is unavailable."])
+                )
+                allSucceeded = false
+                break
+            }
+            let ok = await mainViewModel.absorbLocalScanSkill(
+                groupId: card.id,
+                candidateId: target.candidateId,
+                expectedContentHash: target.expectedContentHash,
+                targetIds: [],
+                commitStrategy: "cleanup-only",
+                autoTag: nil,
+                matchedSourceId: matchedSourceId,
+                matchKind: target.matchKind,
+                sourcePath: target.sourcePath
+            )
+            if !ok {
+                allSucceeded = false
+                break
+            }
+        }
+
+        if allSucceeded {
+            state.importState.draftsByItemId.removeValue(forKey: card.id)
+        }
+        return allSucceeded
     }
 
     func observeExternalCandidates(_ candidates: [SourceManagement.ExternalSkillCandidate]) async {
@@ -464,8 +600,24 @@ final class ImportScreenContainer {
         }
 
         if card.provider == "local" {
-            if localScanTakeoverMode(for: card.id) == .observe {
+            let mode = localScanTakeoverMode(for: card.id)
+            if mode == .observe {
                 await observeLocalScanCard(card)
+                return
+            }
+            let isL1InstalledMatch = card.localProvenance?.tier == "L1"
+                || card.localProvenance?.tier == "L1-installed"
+            if !isL1InstalledMatch,
+               let gitLocator = LocalScanTakeoverMode.resolvableGitLocator(from: card.localProvenance) {
+                let beforeSourceIds = Set(mainViewModel.sourceIds)
+                await absorbLocalScanCard(card)
+                let createdLocalIds = mainViewModel.sourceIds.filter { !beforeSourceIds.contains($0) }
+                if !createdLocalIds.isEmpty {
+                    _ = await mainViewModel.convertLocalSourcesToGitDirect(
+                        gitLocator: gitLocator,
+                        localSourceIds: createdLocalIds
+                    )
+                }
                 return
             }
             await absorbLocalScanCard(card)

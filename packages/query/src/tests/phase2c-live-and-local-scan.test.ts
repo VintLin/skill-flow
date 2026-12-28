@@ -357,27 +357,24 @@ describe.sequential("Phase 2C live source safety, local scan 5-step pipeline, an
 
     const groups = scan.data.localScanGroups;
 
-    // L1 exact
-    const l1Exact = groups.find((g) => g.id === "local:installed:mattpocock-skills");
-    expect(l1Exact).toMatchObject({
-      title: "mattpocock-skills",
-      status: "local-only",
-      provenance: { tier: "L1-installed", matchedSourceId: "mattpocock-skills", matchKind: "exact" },
-      commitStrategy: "link-to-installed",
-    });
-    expect(l1Exact?.skills.map((s) => s.id)).toEqual(["tdd"]);
-    expect(l1Exact?.skills[0]?.selectionRequired).toBe(false);
-    expect(l1Exact?.skills[0]?.variants[0]?.selectedByDefault).toBe(true);
-
-    // L1 name-drift (never auto-selected!)
-    const l1Drift = groups.find((g) => g.id === "local:installed-drift:mattpocock-skills");
-    expect(l1Drift).toMatchObject({
+    // L1 merged card per installed source (preserving per-skill exact vs name-drift semantics!)
+    const l1Merged = groups.find((g) => g.id === "local:installed:mattpocock-skills");
+    expect(l1Merged).toMatchObject({
       title: "mattpocock-skills",
       status: "local-only",
       provenance: { tier: "L1-installed", matchedSourceId: "mattpocock-skills", matchKind: "name-drift" },
+      commitStrategy: "link-to-installed",
     });
-    expect(l1Drift?.skills[0]?.selectionRequired).toBe(true);
-    expect(l1Drift?.skills[0]?.variants[0]?.selectedByDefault).toBe(false);
+    const tddSkill = l1Merged?.skills.find((s) => s.id === "tdd");
+    expect(tddSkill?.matchKind).toBe("exact");
+    expect(tddSkill?.selectionRequired).toBe(false);
+    expect(tddSkill?.variants[0]?.selectedByDefault).toBe(true);
+
+    // L1 name-drift skill inside the same merged card (never auto-selected!)
+    const driftSkill = l1Merged?.skills.find((s) => s.id !== "tdd");
+    expect(driftSkill?.matchKind).toBe("name-drift");
+    expect(driftSkill?.selectionRequired).toBe(true);
+    expect(driftSkill?.variants[0]?.selectedByDefault).toBe(false);
 
     // L2 .skill-lock.json v3 (multi-skill group NOT falsely version-conflict!)
     const l2Group = groups.find((g) => g.provenance?.tier === "L2-installer");
@@ -420,27 +417,29 @@ describe.sequential("Phase 2C live source safety, local scan 5-step pipeline, an
       },
     });
 
-    // L5 unsorted aggregation (multi-skill group NOT falsely version-conflict!)
-    const l5Group = groups.find((g) => g.id === "local:unsorted");
-    expect(l5Group).toMatchObject({
-      id: "local:unsorted",
-      title: "Local Skills",
-      status: "local-only",
-      provenance: { tier: "L5-unsorted" },
-      commitStrategy: "individual-sources-with-tag",
-      autoTag: "local-imported",
-    });
-    expect(l5Group?.skills.map((s) => s.id).sort()).toEqual(["wild-one", "wild-two"]);
+    // L5 independent local skills get dedicated per-skill cards (no mixed catch-all soup!)
+    const l5Groups = groups.filter((g) => g.provenance?.tier === "L5-unsorted");
+    expect(l5Groups.map((g) => g.id).sort()).toEqual(["local:skill:wild-one", "local:skill:wild-two"]);
+    for (const group of l5Groups) {
+      expect(group).toMatchObject({
+        status: "local-only",
+        provenance: { tier: "L5-unsorted" },
+        commitStrategy: "individual-sources-with-tag",
+        autoTag: "local-imported",
+      });
+    }
 
-    // Commit L5 as individual sources with autoTag
+    // Commit L5 skills as individual sources with autoTag
     const l5Absorb = await app.absorbLocalScanSkill({
       mode: "individual-sources-with-tag",
       autoTag: "local-imported",
-      skills: l5Group!.skills.map((skill) => ({
-        skillPath: skill.variants[0]!.path,
-        expectedContentHash: skill.variants[0]!.contentHash,
-        displayName: skill.id,
-      })),
+      skills: l5Groups.flatMap((group) =>
+        group.skills.map((skill) => ({
+          skillPath: skill.variants[0]!.path,
+          expectedContentHash: skill.variants[0]!.contentHash,
+          displayName: skill.id,
+        })),
+      ),
       targetIds: ["codex"],
     });
     expect(l5Absorb.ok).toBe(true);
@@ -663,5 +662,57 @@ describe.sequential("Phase 2C live source safety, local scan 5-step pipeline, an
     expect(absorbed.data.absorbedSources[0]!.backupIds).toHaveLength(1);
     expect((await fs.lstat(sharedSkillDir)).isSymbolicLink()).toBe(true);
     expect(await fs.readlink(sharedSkillDir)).toBe(absorbed.data.absorbedSources[0]!.leafPath);
+  });
+
+  test("cleanup-only strategy backs up and removes overlapping external copy without enabling disabled agents", async () => {
+    const repo = await createRepo(sandbox.sandboxRoot, {
+      "skills/find-skills/SKILL.md": skillDoc("find-skills", "Discover skills."),
+    });
+    const app = new SkillFlowApp();
+    const added = await app.addSource(repo, {
+      sourceIdOverride: "vercel-labs-skills",
+      displayNameOverride: "skills",
+      project: false,
+    });
+    expect(added.ok).toBe(true);
+
+    // Leave the managed group disabled on codex (enabledTargets = []), while an unmanaged copy exists in codex
+    const externalCopyDir = path.join(process.env.SKILL_FLOW_TARGET_CODEX!, "find-skills");
+    await writeRepoFiles(externalCopyDir, {
+      "SKILL.md": skillDoc("find-skills", "Discover skills."),
+    });
+
+    const scanned = await app.scanLocalImportGroups(undefined, false);
+    expect(scanned.ok).toBe(true);
+    if (!scanned.ok) return;
+    const overlapGroup = scanned.data.localScanGroups.find((g) => g.id === "local:installed:vercel-labs-skills");
+    expect(overlapGroup).toBeDefined();
+    expect(overlapGroup?.provenance?.tier).toBe("L1-installed");
+    const variant = overlapGroup!.skills[0]!.variants[0]!;
+
+    const cleaned = await app.absorbLocalScanSkill({
+      candidateId: variant.candidateId,
+      expectedContentHash: variant.contentHash,
+      targetIds: [],
+      commitStrategy: "cleanup-only",
+      matchedSourceId: "vercel-labs-skills",
+      matchKind: "exact",
+      sourcePath: variant.path,
+    });
+    expect(cleaned.ok).toBe(true);
+    if (!cleaned.ok) return;
+    expect(cleaned.data.mode).toBe("cleanup-only");
+    expect(cleaned.data.absorbedSources[0]!.backupIds).toHaveLength(1);
+    expect(await pathExists(externalCopyDir)).toBe(false);
+
+    // Managed group's binding must remain untouched (codex NOT enabled)
+    const state = await new StateStore(app.store.rootPath).readState();
+    expect(state.manifest.bindings["vercel-labs-skills"]?.enabledTargets ?? []).toEqual([]);
+
+    // Re-scanning no longer reports the cleaned overlap
+    const rescan = await app.scanLocalImportGroups(undefined, false);
+    expect(rescan.ok).toBe(true);
+    if (!rescan.ok) return;
+    expect(rescan.data.localScanGroups.some((g) => g.id === "local:installed:vercel-labs-skills")).toBe(false);
   });
 });

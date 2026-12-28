@@ -1,5 +1,10 @@
 import crypto from "node:crypto";
 import path from "node:path";
+import {
+  assertSafeAiProviderEndpoint,
+  type AiFeatureBindings,
+  type AiProviderKind,
+} from "./ai.js";
 import type {
   DeploymentTargetId,
   LocalSourceMode,
@@ -36,6 +41,16 @@ const FORBIDDEN_PORTABLE_KEYS = new Set([
   "projectFileEvidence",
   "checkoutPath",
   "localPath",
+  "apiKey",
+  "apiKeys",
+  "secret",
+  "secrets",
+  "token",
+  "tokens",
+  "accessToken",
+  "refreshToken",
+  "password",
+  "credentials",
 ]);
 
 const UNTRUSTED_SCHEME_PATTERN = /^[A-Za-z][A-Za-z0-9+.-]*::|^(?:file|ftp|ftps|git|javascript|data|mailto|tel|blob):/i;
@@ -92,6 +107,31 @@ export type PortableSyncTombstoneV1 = {
   deletedByDeviceId: string;
 };
 
+export type PortableSyncAiProviderV1 = {
+  id: string;
+  name: string;
+  kind: AiProviderKind;
+  presetId?: string;
+  regionId?: string;
+  icon?: string;
+  endpoint: string;
+  enabled: boolean;
+  noKey?: boolean;
+  noList?: boolean;
+  enabledModels: string[];
+  customModels?: string[];
+  updatedAt: string;
+};
+
+export type PortableSyncAiConfigV1 = {
+  providers: PortableSyncAiProviderV1[];
+  featureBindings: AiFeatureBindings;
+  targetLanguage?: string;
+  autoDraftNotesOnImport: boolean;
+  enableTagSuggestions: boolean;
+  updatedAt: string;
+};
+
 export type PortableSyncPreferencesV1 = {
   pinnedSyncIds: string[];
   agentDisplayOrder: DeploymentTargetId[];
@@ -100,6 +140,8 @@ export type PortableSyncPreferencesV1 = {
   orderedTagKeys: string[];
   tagOrderingMode: "legacy" | "defaultCount" | "custom";
   homeLayout?: "cards" | "listMatrix";
+  homeGroupingMode?: "source" | "author";
+  aiConfig?: PortableSyncAiConfigV1;
   skillRouter?: SkillRouterPreferences;
   skillUpdateAutomation?: SkillUpdateAutomationPolicy;
   targetStrategyOverrides?: Partial<Record<DeploymentTargetId, TargetStrategyOverride>>;
@@ -610,6 +652,7 @@ export function computePortableContentDigest(input: PortableDigestInput): string
   const {
     fieldsUpdatedAt: _prefFieldsUpdatedAt,
     targetStrategyOverrides,
+    aiConfig,
     ...restPreferences
   } = input.preferences;
   const semanticOverrides = targetStrategyOverrides
@@ -621,6 +664,17 @@ export function computePortableContentDigest(input: PortableDigestInput): string
             { strategy: override!.strategy, reason: override!.reason },
           ]),
       )
+    : undefined;
+  const semanticAiConfig = aiConfig
+    ? {
+        providers: [...aiConfig.providers]
+          .sort((left, right) => left.id.localeCompare(right.id))
+          .map(({ updatedAt: _u, ...provider }) => provider),
+        featureBindings: aiConfig.featureBindings,
+        ...(aiConfig.targetLanguage !== undefined ? { targetLanguage: aiConfig.targetLanguage } : {}),
+        autoDraftNotesOnImport: aiConfig.autoDraftNotesOnImport,
+        enableTagSuggestions: aiConfig.enableTagSuggestions,
+      }
     : undefined;
 
   const canonicalPayload = canonicalizePortableJson({
@@ -636,6 +690,7 @@ export function computePortableContentDigest(input: PortableDigestInput): string
     tombstones: semanticTombstones,
     preferences: {
       ...restPreferences,
+      ...(semanticAiConfig !== undefined ? { aiConfig: semanticAiConfig } : {}),
       ...(semanticOverrides !== undefined ? { targetStrategyOverrides: semanticOverrides } : {}),
     },
   });
@@ -896,6 +951,16 @@ export function assertPortableSyncPreferencesV1(
       `${fieldPath}.homeLayout`,
     );
   }
+  if (value.homeGroupingMode !== undefined && value.homeGroupingMode !== "source" && value.homeGroupingMode !== "author") {
+    throw new PortableSyncValidationError(
+      "PORTABLE_SYNC_INVALID",
+      `${fieldPath}.homeGroupingMode must be 'source' or 'author'.`,
+      `${fieldPath}.homeGroupingMode`,
+    );
+  }
+  if (value.aiConfig !== undefined) {
+    assertPortableSyncAiConfigV1(value.aiConfig, `${fieldPath}.aiConfig`);
+  }
   if (value.skillRouter !== undefined && !isRecord(value.skillRouter)) {
     throw new PortableSyncValidationError(
       "PORTABLE_SYNC_INVALID",
@@ -1154,6 +1219,180 @@ function assertNoForbiddenKeys(record: Record<string, unknown>, fieldPath: strin
       );
     }
   }
+}
+
+export function assertPortableSyncAiConfigV1(
+  value: unknown,
+  fieldPath = "preferences.aiConfig",
+): asserts value is PortableSyncAiConfigV1 {
+  if (!isRecord(value)) {
+    throw new PortableSyncValidationError("PORTABLE_SYNC_INVALID", `${fieldPath} must be an object.`, fieldPath);
+  }
+  assertNoForbiddenKeys(value, fieldPath);
+  const allowedTopKeys = new Set([
+    "providers",
+    "featureBindings",
+    "targetLanguage",
+    "autoDraftNotesOnImport",
+    "enableTagSuggestions",
+    "updatedAt",
+  ]);
+  for (const key of Object.keys(value)) {
+    if (!allowedTopKeys.has(key)) {
+      throw new PortableSyncValidationError(
+        "PORTABLE_SYNC_INVALID",
+        `Unexpected field '${key}' in ${fieldPath}.`,
+        `${fieldPath}.${key}`,
+      );
+    }
+  }
+  if (!Array.isArray(value.providers)) {
+    throw new PortableSyncValidationError(
+      "PORTABLE_SYNC_INVALID",
+      `${fieldPath}.providers must be an array.`,
+      `${fieldPath}.providers`,
+    );
+  }
+  const allowedProviderKeys = new Set([
+    "id",
+    "name",
+    "kind",
+    "presetId",
+    "regionId",
+    "icon",
+    "endpoint",
+    "enabled",
+    "noKey",
+    "noList",
+    "enabledModels",
+    "customModels",
+    "updatedAt",
+  ]);
+  const seenProviderIds = new Set<string>();
+  for (const [index, provider] of value.providers.entries()) {
+    const providerPath = `${fieldPath}.providers[${index}]`;
+    if (!isRecord(provider)) {
+      throw new PortableSyncValidationError("PORTABLE_SYNC_INVALID", `${providerPath} must be an object.`, providerPath);
+    }
+    assertNoForbiddenKeys(provider, providerPath);
+    for (const key of Object.keys(provider)) {
+      if (!allowedProviderKeys.has(key)) {
+        throw new PortableSyncValidationError(
+          "PORTABLE_SYNC_INVALID",
+          `Unexpected field '${key}' in ${providerPath}.`,
+          `${providerPath}.${key}`,
+        );
+      }
+    }
+    assertNonEmptyString(provider.id, `${providerPath}.id`);
+    if (
+      provider.id === "__proto__"
+      || provider.id === "prototype"
+      || Object.hasOwn(Object.prototype, provider.id)
+    ) {
+      throw new PortableSyncValidationError(
+        "PORTABLE_SYNC_INVALID",
+        `${providerPath}.id uses a reserved identifier '${provider.id}'.`,
+        `${providerPath}.id`,
+      );
+    }
+    if (seenProviderIds.has(provider.id)) {
+      throw new PortableSyncValidationError(
+        "PORTABLE_SYNC_INVALID",
+        `Duplicate provider id '${provider.id}' in ${fieldPath}.providers.`,
+        `${providerPath}.id`,
+      );
+    }
+    seenProviderIds.add(provider.id);
+    assertNonEmptyString(provider.name, `${providerPath}.name`);
+    if (provider.kind !== "remote-api" && provider.kind !== "local-service") {
+      throw new PortableSyncValidationError(
+        "PORTABLE_SYNC_INVALID",
+        `${providerPath}.kind must be 'remote-api' or 'local-service'.`,
+        `${providerPath}.kind`,
+      );
+    }
+    assertOptionalString(provider.presetId, `${providerPath}.presetId`);
+    assertOptionalString(provider.regionId, `${providerPath}.regionId`);
+    assertOptionalString(provider.icon, `${providerPath}.icon`);
+    assertNonEmptyString(provider.endpoint, `${providerPath}.endpoint`);
+    try {
+      assertSafeAiProviderEndpoint(provider.endpoint, `${providerPath}.endpoint`);
+    } catch (error) {
+      throw new PortableSyncValidationError(
+        "PORTABLE_SYNC_INVALID",
+        error instanceof Error ? error.message : String(error),
+        `${providerPath}.endpoint`,
+      );
+    }
+    if (typeof provider.enabled !== "boolean") {
+      throw new PortableSyncValidationError(
+        "PORTABLE_SYNC_INVALID",
+        `${providerPath}.enabled must be a boolean.`,
+        `${providerPath}.enabled`,
+      );
+    }
+    if (provider.noKey !== undefined && typeof provider.noKey !== "boolean") {
+      throw new PortableSyncValidationError(
+        "PORTABLE_SYNC_INVALID",
+        `${providerPath}.noKey must be a boolean when present.`,
+        `${providerPath}.noKey`,
+      );
+    }
+    if (provider.noList !== undefined && typeof provider.noList !== "boolean") {
+      throw new PortableSyncValidationError(
+        "PORTABLE_SYNC_INVALID",
+        `${providerPath}.noList must be a boolean when present.`,
+        `${providerPath}.noList`,
+      );
+    }
+    assertStringArray(provider.enabledModels, `${providerPath}.enabledModels`);
+    if (provider.customModels !== undefined) {
+      assertStringArray(provider.customModels, `${providerPath}.customModels`);
+    }
+    assertNonEmptyString(provider.updatedAt, `${providerPath}.updatedAt`);
+  }
+
+  if (!isRecord(value.featureBindings)) {
+    throw new PortableSyncValidationError(
+      "PORTABLE_SYNC_INVALID",
+      `${fieldPath}.featureBindings must be an object.`,
+      `${fieldPath}.featureBindings`,
+    );
+  }
+  assertNoForbiddenKeys(value.featureBindings, `${fieldPath}.featureBindings`);
+  const allowedBindingKeys = new Set([
+    "defaultModelId",
+    "summaryModelId",
+    "translationModelId",
+    "tagsModelId",
+  ]);
+  for (const key of Object.keys(value.featureBindings)) {
+    if (!allowedBindingKeys.has(key)) {
+      throw new PortableSyncValidationError(
+        "PORTABLE_SYNC_INVALID",
+        `Unexpected field '${key}' in ${fieldPath}.featureBindings.`,
+        `${fieldPath}.featureBindings.${key}`,
+      );
+    }
+    assertOptionalString(value.featureBindings[key], `${fieldPath}.featureBindings.${key}`);
+  }
+  assertOptionalString(value.targetLanguage, `${fieldPath}.targetLanguage`);
+  if (typeof value.autoDraftNotesOnImport !== "boolean") {
+    throw new PortableSyncValidationError(
+      "PORTABLE_SYNC_INVALID",
+      `${fieldPath}.autoDraftNotesOnImport must be a boolean.`,
+      `${fieldPath}.autoDraftNotesOnImport`,
+    );
+  }
+  if (typeof value.enableTagSuggestions !== "boolean") {
+    throw new PortableSyncValidationError(
+      "PORTABLE_SYNC_INVALID",
+      `${fieldPath}.enableTagSuggestions must be a boolean.`,
+      `${fieldPath}.enableTagSuggestions`,
+    );
+  }
+  assertNonEmptyString(value.updatedAt, `${fieldPath}.updatedAt`);
 }
 
 function hasUrlCredentials(locator: string): boolean {

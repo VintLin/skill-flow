@@ -134,6 +134,7 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
     private let virtualGroupCommanding: any DesktopVirtualGroupCommanding
     private let syncCoordinator: ICloudSyncCoordinator?
     var onBootstrapPortableSync: (() async -> Void)?
+    @ObservationIgnored var onSourcesImported: (([String]) -> Void)?
 
     var virtualGroupCatalog: VirtualGroupCatalogPayload = .empty
     var isLoadingVirtualGroupCatalog = false
@@ -286,6 +287,7 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
         sourcePath: String? = nil
     ) async -> Bool {
         do {
+            let beforeSourceIds = Set(sourceIds)
             let response = try await sourceMutationCommanding.absorbLocalScanSkill(
                 candidateId: candidateId,
                 expectedContentHash: expectedContentHash,
@@ -300,11 +302,23 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
                 showBridgeCommandFailure(response)
                 return false
             }
-            importLogic.markLocalImportGroupInstalled(groupId)
+            let isCleanupOnly = commitStrategy == "cleanup-only"
+            if isCleanupOnly {
+                localImportGroups.removeAll { $0.id == groupId }
+            } else {
+                importLogic.markLocalImportGroupInstalled(groupId)
+            }
             await synchronizeAfterMutation(response, inspectSourceId: nil)
             applyWarningsFromApplyResponse(response.warnings)
             externalStateWatcher?.recordCurrentFingerprint()
-            showToast(style: .success, text: localizedText("toast.import.success"))
+            showToast(
+                style: .success,
+                text: localizedText(isCleanupOnly ? "toast.import.cleanup_success" : "toast.import.success")
+            )
+            let newlyImportedSourceIds = sourceIds.filter { !beforeSourceIds.contains($0) }
+            if !newlyImportedSourceIds.isEmpty {
+                onSourcesImported?(newlyImportedSourceIds)
+            }
             return true
         } catch {
             showOperationFailureToast(
@@ -432,6 +446,9 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
     var deploymentFilterTarget: String { stateManager.deploymentFilterTarget }
     var deploymentFilterKind: String { stateManager.deploymentFilterKind }
     var pinnedSourceIds: [String] { stateManager.pinnedSourceIds }
+    var localGitAssociationGroups: [LocalGitAssociationGroup] = []
+    var convertingLocalGitAssociationId: String?
+    var isLocalGitAssociationBannerDismissed = false
     @ObservationIgnored var detailWarmupDelay: Duration {
         get { detailLogic.detailWarmupDelay }
         set { detailLogic.detailWarmupDelay = newValue }
@@ -552,7 +569,9 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
                     await self?.performQueuedBulkUpdate(sourceIds: sourceIds)
                 },
                 performImport: { [weak self] groupId, request in
-                    await self?.importLogic.importImportGroup(
+                    guard let self else { return }
+                    let beforeSourceIds = Set(self.sourceIds)
+                    await self.importLogic.importImportGroup(
                         groupId: groupId,
                         locator: request.locator,
                         selectedSkills: request.selectedSkills,
@@ -561,6 +580,10 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
                         acknowledgeSecurityWarnings: request.acknowledgeSecurityWarnings,
                         localMode: request.localMode
                     )
+                    let newlyImportedSourceIds = self.sourceIds.filter { !beforeSourceIds.contains($0) }
+                    if !newlyImportedSourceIds.isEmpty {
+                        self.onSourcesImported?(newlyImportedSourceIds)
+                    }
                 },
                 onAlreadyQueued: { [weak self] in
                     self?.showOperationAlreadyQueuedToast()
@@ -907,6 +930,7 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
     }
 
     @ObservationIgnored var onPrivateNotesReloaded: (() -> Void)?
+    @ObservationIgnored var onExternalStateRefreshed: (() async -> Void)?
 
     func reloadPrivateNotes() {
         privateNotesByKey = workspaceMemoryStore.privateNotes
@@ -1163,6 +1187,7 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
                         label: leaf.name,
                         description: leaf.description,
                         isEnabled: enabledLeafIds.contains(leaf.id),
+                        sourceId: leaf.sourceId ?? summary.sourceId,
                         sourceTitle: showsSkillSourceTitles
                             ? leaf.sourceTitle ?? leaf.sourceId.flatMap { sourceId in
                                 sourceId == summary.sourceId ? nil : sourceTitlesById[sourceId]
@@ -1175,6 +1200,7 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
                 targets: cardTargets,
                 saveState: SaveState(groupConfigurationPhase: configState.phase, detail: configState.detail),
                 privateNote: privateNote(forSourceId: row.id),
+                resolvedAuthor: metadata.resolvedAuthor,
                 localMode: summary.localMode,
                 availability: summary.availability,
                 duplicateLeafs: summary.duplicateLeafs ?? [],
@@ -1209,6 +1235,9 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
     }
 
     private func detailInput(for sourceId: String) -> DetailLogic.DetailInput? {
+        if let authorKey = AuthorGroupingResolver.authorKey(fromAuthorGroupId: sourceId) {
+            return authorGroupDetailInput(authorGroupId: sourceId, authorKey: authorKey)
+        }
         guard let summary = summary(for: sourceId), let draft = draft(for: sourceId) else {
             return nil
         }
@@ -1305,6 +1334,117 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
                 error: error
             )
             return false
+        }
+    }
+
+    func localGitAssociationGroup(for sourceId: String) -> LocalGitAssociationGroup? {
+        localGitAssociationGroups.first { group in
+            group.members.contains(where: { $0.sourceId == sourceId })
+        }
+    }
+
+    func refreshLocalGitAssociations() async {
+        let hasLocalSources = sourceRows.contains { row in
+            row.kind.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "local"
+        }
+        guard hasLocalSources else {
+            localGitAssociationGroups = []
+            return
+        }
+        do {
+            let response = try await sourceMutationCommanding.detectLocalGitAssociations(sourceId: nil)
+            guard response.ok else { return }
+            let parsed = LocalGitAssociationParser.parseGroups(from: response)
+            if parsed != localGitAssociationGroups {
+                localGitAssociationGroups = parsed
+                if !parsed.isEmpty {
+                    isLocalGitAssociationBannerDismissed = false
+                }
+            }
+        } catch {
+            // Non-blocking background provenance scan; keep current state on transient failure.
+        }
+    }
+
+    func convertLocalSourcesToGitDirect(
+        gitLocator: String,
+        localSourceIds: [String],
+        existingGitSourceId: String? = nil
+    ) async -> Result<LocalGitConversionResult, Error> {
+        let syntheticGroup = LocalGitAssociationGroup(
+            id: "direct:\(gitLocator)",
+            canonicalRepo: gitLocator,
+            gitLocator: gitLocator,
+            owner: "",
+            repo: gitLocator,
+            existingGitSourceId: existingGitSourceId,
+            existingGitDisplayName: nil,
+            signalKind: "direct-import",
+            confidence: "high",
+            signalDetail: gitLocator,
+            members: localSourceIds.map { id in
+                LocalGitAssociationMember(
+                    sourceId: id,
+                    displayName: id,
+                    localPath: "",
+                    skillNames: [],
+                    signalKind: "direct-import",
+                    signalDetail: gitLocator,
+                    contentHash: nil,
+                    localDiffersFromInstalled: false
+                )
+            }
+        )
+        return await convertLocalGitAssociationGroup(syntheticGroup)
+    }
+
+    func convertLocalGitAssociationGroup(
+        _ group: LocalGitAssociationGroup
+    ) async -> Result<LocalGitConversionResult, Error> {
+        convertingLocalGitAssociationId = group.id
+        defer {
+            if convertingLocalGitAssociationId == group.id {
+                convertingLocalGitAssociationId = nil
+            }
+        }
+
+        do {
+            let response = try await sourceMutationCommanding.convertLocalSourcesToGit(
+                gitLocator: group.gitLocator,
+                localSourceIds: group.memberSourceIds,
+                existingGitSourceId: group.existingGitSourceId
+            )
+            guard response.ok else {
+                let rawMessage = response.errors.first?.message
+                if let rawMessage, !rawMessage.isEmpty {
+                    showToast(style: .error, text: localizedText("local_git_assoc.toast.failed", rawMessage))
+                    return .failure(NSError(domain: "SkillFlow.LocalGitAssociation", code: 1, userInfo: [NSLocalizedDescriptionKey: rawMessage]))
+                }
+                showToast(style: .error, text: localizedText("local_git_assoc.toast.failed", group.canonicalRepo))
+                return .failure(BridgeClientError.invalidResponse)
+            }
+            guard let result = LocalGitAssociationParser.parseConversionResult(from: response) else {
+                showToast(style: .error, text: localizedText("local_git_assoc.toast.failed", group.canonicalRepo))
+                return .failure(BridgeClientError.invalidResponse)
+            }
+
+            // Refresh full workspace state (manifest/lock/tags/notes) after converting local -> git.
+            _ = try? await sourceManagement.refreshList()
+            reloadPrivateNotes()
+            detectedTargets = sourceManagement.detectedTargetIds()
+            externalStateWatcher?.recordCurrentFingerprint()
+            notifyLocalAuthorityChangedIfSyncEnabled()
+            await refreshLocalGitAssociations()
+
+            let toastKey = result.createdNewGitSource
+                ? "local_git_assoc.toast.converted"
+                : "local_git_assoc.toast.merged"
+            showToast(style: .success, text: localizedText(toastKey, result.canonicalRepo))
+            return .success(result)
+        } catch {
+            let message = firstErrorLine(from: error)
+            showToast(style: .error, text: localizedText("local_git_assoc.toast.failed", message))
+            return .failure(error)
         }
     }
 
@@ -1518,8 +1658,439 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
         return SaveState(groupConfigurationPhase: state.phase, detail: state.detail)
     }
 
+    func authorGroupMemberSourceIds(for authorGroupId: String) -> [String] {
+        guard let authorKey = AuthorGroupingResolver.authorKey(fromAuthorGroupId: authorGroupId) else {
+            return []
+        }
+        return sourceRows(matching: "").compactMap { row in
+            guard let summary = sourceManagement.summary(for: row.id),
+                  !summary.isVirtualGroup,
+                  !summary.legacyFrozenCollection,
+                  row.kind.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() != "collection" else {
+                return nil
+            }
+            let metadata = groupCardMetadata(sourceId: row.id, summary: summary, row: row)
+            guard let resolved = metadata.resolvedAuthor,
+                  let handle = AuthorGroupingResolver.normalizedAuthorHandle(resolved),
+                  AuthorGroupingResolver.normalizedAuthorKey(handle) == authorKey else {
+                return nil
+            }
+            return row.id
+        }
+    }
+
+    private func authorGroupDetailInput(authorGroupId: String, authorKey: String) -> DetailLogic.DetailInput? {
+        let memberIds = authorGroupMemberSourceIds(for: authorGroupId)
+        guard !memberIds.isEmpty else { return nil }
+
+        let scope = currentProjectScope()
+        let visibleIds = visibleTargetIds()
+        var displayHandle = authorKey.hasPrefix("@") ? authorKey : "@\(authorKey)"
+        var combinedLeafs: [SourceManagement.LeafSummary] = []
+        var combinedSelectedLeafIds: [String] = []
+        var combinedLeafPayloads: [[String: Any]] = []
+        var combinedSources: [VirtualGroupSourceSummary] = []
+        var combinedProjectedNames: [String: String] = [:]
+        var combinedTargetsByLeafId: [String: [String]] = [:]
+        var controllableMemberDrafts: [(summary: SourceManagement.WorkflowSummary, draft: GroupConfiguration.Configuration)] = []
+        var downloadCounts: [Int] = []
+        var starCounts: [Int] = []
+        var allGitHub = true
+        var latestUpdatedAt = ""
+        var worstHealth = "HEALTHY"
+        var totalWarnings = 0
+        var totalErrors = 0
+        var combinedSaveState = SaveState(phase: .idle, detail: nil)
+
+        let allRows = sourceRows(matching: "")
+        for memberId in memberIds {
+            guard let summary = sourceManagement.summary(for: memberId),
+                  let memberDraft = draft(for: memberId) else {
+                continue
+            }
+            let row = allRows.first(where: { $0.id == memberId }) ?? SourceRow(
+                id: summary.sourceId,
+                displayName: summary.sourceDisplayName,
+                locator: summary.sourceLocator,
+                kind: summary.sourceKind,
+                status: summary.health,
+                lastUpdate: summary.updatedAt,
+                warningCount: summary.warningCount,
+                errorCount: summary.errorCount
+            )
+            let metadata = groupCardMetadata(sourceId: memberId, summary: summary, row: row)
+            if let resolved = metadata.resolvedAuthor,
+               let handle = AuthorGroupingResolver.normalizedAuthorHandle(resolved),
+               displayHandle == authorKey || displayHandle == "@\(authorKey)" {
+                displayHandle = handle
+            }
+
+            let isExternal = summary.ownership == "external"
+            if !isExternal {
+                controllableMemberDrafts.append((summary, memberDraft))
+            }
+
+            let memberPayload = mergedDetailPayload(for: memberId)
+            let memberLeafPayloads = memberPayload["leafs"] as? [[String: Any]] ?? []
+            var memberLeafPayloadById: [String: [String: Any]] = [:]
+            for lp in memberLeafPayloads {
+                if let id = lp["id"] as? String {
+                    memberLeafPayloadById[id] = lp
+                }
+            }
+
+            let memberSelected = Set(memberDraft.selectedLeafIds)
+            for leaf in summary.leafs {
+                combinedLeafs.append(
+                    SourceManagement.LeafSummary(
+                        id: leaf.id,
+                        sourceId: memberId,
+                        linkName: leaf.linkName,
+                        name: leaf.name,
+                        description: leaf.description,
+                        sourceTitle: summary.sourceDisplayName,
+                        author: leaf.author,
+                        metadataWarnings: leaf.metadataWarnings
+                    )
+                )
+                if memberSelected.contains(leaf.id) {
+                    combinedSelectedLeafIds.append(leaf.id)
+                }
+                if !isExternal {
+                    let leafTargets = memberDraft.enabledTargetsByLeafId?[leaf.id] ?? memberDraft.enabledTargets
+                    combinedTargetsByLeafId[leaf.id] = leafTargets
+                }
+                if var lp = memberLeafPayloadById[leaf.id] {
+                    lp["sourceId"] = memberId
+                    lp["sourceTitle"] = summary.sourceDisplayName
+                    combinedLeafPayloads.append(lp)
+                }
+            }
+
+            let summaryPayload = memberPayload["summary"] as? [String: Any] ?? [:]
+            let lockPayload = summaryPayload["lock"] as? [String: Any] ?? [:]
+            let checkoutPath = (lockPayload["checkoutPath"] as? String)?.nonEmpty
+                ?? (memberPayload["groupPath"] as? String)?.nonEmpty
+            combinedSources.append(
+                VirtualGroupSourceSummary(
+                    sourceId: memberId,
+                    displayName: summary.sourceDisplayName,
+                    locator: summary.sourceLocator,
+                    kind: summary.sourceKind,
+                    localMode: summary.localMode,
+                    availability: summary.availability,
+                    totalLeafCount: summary.leafs.count,
+                    assignedLeafCount: summary.leafs.count,
+                    isHiddenInHome: false,
+                    isWholeSource: true,
+                    checkoutPath: checkoutPath
+                )
+            )
+
+            for (leafId, projectedName) in projectionNameMap(for: memberId) {
+                combinedProjectedNames[leafId] = projectedName
+            }
+            if let downloads = metadata.stats.downloadCount { downloadCounts.append(downloads) }
+            if let stars = metadata.stats.starCount { starCounts.append(stars) }
+            if metadata.stats.githubURL?.lowercased().contains("github.com") != true
+                && !summary.sourceLocator.lowercased().contains("github.com") {
+                allGitHub = false
+            }
+            if summary.updatedAt > latestUpdatedAt {
+                latestUpdatedAt = summary.updatedAt
+            }
+            let upperHealth = summary.health.uppercased()
+            if upperHealth == "ERROR" {
+                worstHealth = "ERROR"
+            } else if upperHealth == "WARNING" && worstHealth != "ERROR" {
+                worstHealth = "WARNING"
+            }
+            totalWarnings += summary.warningCount
+            totalErrors += summary.errorCount
+            let memberSave = saveState(for: memberId)
+            if memberSave.phase == .saving {
+                combinedSaveState = memberSave
+            } else if memberSave.phase == .failed && combinedSaveState.phase != .saving {
+                combinedSaveState = memberSave
+            } else if memberSave.phase == .saved && combinedSaveState.phase == .idle {
+                combinedSaveState = memberSave
+            }
+        }
+
+        guard !combinedSources.isEmpty else { return nil }
+
+        var targetStates: [String: String] = [:]
+        var unionEnabledTargets: [String] = []
+        var allTargetCount = 0
+        var partialTargetCount = 0
+        for targetId in visibleIds {
+            let memberStates = controllableMemberDrafts.map { item in
+                resolvedTargetSelectionState(for: targetId, draft: item.draft, summary: item.summary, scope: scope)
+            }
+            let triState: TargetSelectionTriState
+            if memberStates.isEmpty || memberStates.allSatisfy({ $0 == .none }) {
+                triState = .none
+            } else if memberStates.allSatisfy({ $0 == .all }) {
+                triState = .all
+            } else {
+                triState = .partial
+            }
+            targetStates[targetId] = triState.rawValue
+            if triState != .none {
+                unionEnabledTargets.append(targetId)
+            }
+            if triState == .all {
+                allTargetCount += 1
+            } else if triState == .partial {
+                partialTargetCount += 1
+            }
+        }
+
+        let targetSelection: SelectionState
+        if visibleIds.isEmpty || (allTargetCount == 0 && partialTargetCount == 0) {
+            targetSelection = .empty
+        } else if allTargetCount == visibleIds.count {
+            targetSelection = .full
+        } else {
+            targetSelection = .partial
+        }
+
+        let skillSelection: SelectionState
+        if combinedLeafs.isEmpty || combinedSelectedLeafIds.isEmpty {
+            skillSelection = .empty
+        } else if combinedSelectedLeafIds.count == combinedLeafs.count {
+            skillSelection = .full
+        } else {
+            skillSelection = .partial
+        }
+
+        let ownerSlug = displayHandle.hasPrefix("@") ? String(displayHandle.dropFirst()) : displayHandle
+        let githubURL = allGitHub && !ownerSlug.isEmpty ? "https://github.com/\(ownerSlug)" : nil
+
+        let resolvedCombinedTargetsByLeafId = combinedTargetsByLeafId.isEmpty ? nil : combinedTargetsByLeafId
+        let syntheticSummary = SourceManagement.WorkflowSummary(
+            sourceId: authorGroupId,
+            sourceKind: "author-group",
+            ownership: controllableMemberDrafts.isEmpty ? "external" : "managed",
+            sourceDisplayName: displayHandle,
+            sourceOriginalDisplayName: displayHandle,
+            sourceLocator: "author://\(ownerSlug)",
+            sourceCanonicalRepo: nil,
+            selectionMode: nil,
+            leafs: combinedLeafs,
+            selectedLeafIds: combinedSelectedLeafIds,
+            enabledTargets: unionEnabledTargets,
+            targetLeafIdsByTarget: [:],
+            targetSelectionStateByTarget: targetStates,
+            enabledTargetsByLeafId: resolvedCombinedTargetsByLeafId,
+            virtualGroupMeta: VirtualGroupMeta(
+                memberSourceCount: combinedSources.count,
+                sources: combinedSources,
+                missingLeafRefs: []
+            ),
+            movedOutLeafCount: 0,
+            movedOutGroups: [],
+            legacyFrozenCollection: false,
+            health: worstHealth,
+            warningCount: totalWarnings,
+            errorCount: totalErrors,
+            updatedAt: latestUpdatedAt
+        )
+
+        let syntheticDraft = GroupConfiguration.Configuration(
+            selectedLeafIds: combinedSelectedLeafIds,
+            enabledTargets: unionEnabledTargets,
+            enabledTargetsByLeafId: resolvedCombinedTargetsByLeafId
+        )
+
+        let syntheticPayload: [String: Any] = [
+            "source": [
+                "id": authorGroupId,
+                "kind": "author-group",
+                "displayName": displayHandle,
+                "originalDisplayName": displayHandle,
+                "locator": "author://\(ownerSlug)",
+            ],
+            "leafs": combinedLeafPayloads,
+        ]
+
+        return DetailLogic.DetailInput(
+            summary: syntheticSummary,
+            draft: syntheticDraft,
+            inspectedPayload: syntheticPayload,
+            groupStats: GroupCardStats(
+                downloadCount: downloadCounts.isEmpty ? nil : downloadCounts.reduce(0, +),
+                starCount: starCounts.isEmpty ? nil : starCounts.reduce(0, +),
+                githubURL: githubURL,
+                localPath: nil
+            ),
+            visibleTargetIds: visibleIds,
+            customAgents: routeState?.settings.customAgents ?? [],
+            projectPath: currentProjectPath(),
+            saveState: combinedSaveState,
+            skillSelection: skillSelection,
+            targetSelection: targetSelection,
+            projectedNamesByLeafId: combinedProjectedNames,
+            fallbackGroupPath: nil,
+            gitHubRepoContext: nil,
+            updatedRelative: relativeUpdateLabel(latestUpdatedAt)
+        )
+    }
+
+    func togglePinned(sourceIds: [String]) async {
+        let uniqueIds = Array(NSOrderedSet(array: sourceIds).compactMap { $0 as? String })
+        guard !uniqueIds.isEmpty else { return }
+        let pinnedSet = Set(pinnedSourceIds)
+        let shouldUnpin = uniqueIds.contains { pinnedSet.contains($0) }
+        for sourceId in uniqueIds {
+            if shouldUnpin {
+                if pinnedSet.contains(sourceId) {
+                    await togglePinned(sourceId: sourceId)
+                }
+            } else if !pinnedSet.contains(sourceId) {
+                await togglePinned(sourceId: sourceId)
+            }
+        }
+    }
+
+    func setAllSkillsEnabled(_ enabled: Bool, sourceIds: [String]) async {
+        guard isCurrentProjectScopeAvailable else { return }
+        let scope = currentProjectScope()
+        let uniqueIds = Array(NSOrderedSet(array: sourceIds).compactMap { $0 as? String })
+        var mutatedIds: [String] = []
+        for sourceId in uniqueIds {
+            guard let summary = sourceManagement.summary(for: sourceId),
+                  summary.ownership != "external",
+                  var memberDraft = draft(for: sourceId) else {
+                continue
+            }
+            let nextLeafIds = enabled ? summary.leafs.map(\.id).sorted() : []
+            guard Set(memberDraft.selectedLeafIds) != Set(nextLeafIds) else { continue }
+            memberDraft.selectedLeafIds = nextLeafIds
+            submitGroupConfiguration(sourceId: sourceId, scope: scope, configuration: memberDraft)
+            mutatedIds.append(sourceId)
+        }
+        for sourceId in mutatedIds {
+            await groupConfiguration.waitForSettled(sourceId: sourceId, scope: scope)
+        }
+        if let lastId = mutatedIds.last {
+            presentGroupConfigurationOutcome(sourceId: lastId, scope: scope)
+        }
+    }
+
+    func setTargetEnabled(_ target: String, enabled: Bool, sourceIds: [String]) async {
+        guard isCurrentProjectScopeAvailable else { return }
+        let uniqueIds = Array(NSOrderedSet(array: sourceIds).compactMap { $0 as? String })
+        for sourceId in uniqueIds {
+            guard let summary = sourceManagement.summary(for: sourceId),
+                  summary.ownership != "external" else {
+                continue
+            }
+            await setTargetEnabled(target, enabled: enabled, sourceId: sourceId, expectedCurrentEnabled: nil)
+        }
+    }
+
+    func tagBatchActionableSourceIds(
+        from visibleCards: [GroupCardModel],
+        taggedSourceIdSet: Set<String>
+    ) -> [String] {
+        HomeTagAgentBatchResolver.actionableSourceIds(
+            from: visibleCards,
+            taggedSourceIdSet: taggedSourceIdSet,
+            isActionableSource: { sourceId in
+                guard let summary = sourceManagement.summary(for: sourceId) else { return false }
+                return summary.ownership != "external"
+            }
+        )
+    }
+
+    func tagBatchTargetToggleItems(for sourceIds: [String]) -> [HomeTagAgentToggleItem] {
+        let scope = currentProjectScope()
+        return HomeTagAgentBatchResolver.toggleItems(
+            targetIds: visibleTargetIds(),
+            sourceIds: sourceIds,
+            labelForTarget: { importTargetLabel(for: $0) },
+            triStateForSourceTarget: { sourceId, targetId in
+                guard let sourceDraft = draft(for: sourceId) else { return .none }
+                let summary = sourceManagement.summary(for: sourceId)
+                return resolvedTargetSelectionState(
+                    for: targetId,
+                    draft: sourceDraft,
+                    summary: summary,
+                    scope: scope
+                )
+            }
+        )
+    }
+
+    func setAllTargetsEnabled(_ enabled: Bool, sourceIds: [String]) async {
+        guard isCurrentProjectScopeAvailable else { return }
+        let scope = currentProjectScope()
+        let targetIds = visibleTargetIds()
+        guard !targetIds.isEmpty else { return }
+        let visibleSet = Set(targetIds)
+        let uniqueIds = Array(NSOrderedSet(array: sourceIds).compactMap { $0 as? String })
+        var mutatedIds: [String] = []
+        for sourceId in uniqueIds {
+            guard let summary = sourceManagement.summary(for: sourceId),
+                  summary.ownership != "external",
+                  var memberDraft = draft(for: sourceId) else {
+                continue
+            }
+            let hiddenTargets = memberDraft.enabledTargets.filter { !visibleSet.contains($0) }
+            let nextVisibleTargets = enabled ? targetIds : []
+            memberDraft.enabledTargets = normalizedTargets(hiddenTargets + nextVisibleTargets)
+            if scope == .global {
+                for targetId in targetIds {
+                    sourceManagement.setTargetSelectionState(
+                        sourceId: sourceId,
+                        targetId: targetId,
+                        state: enabled ? TargetSelectionTriState.all.rawValue : TargetSelectionTriState.none.rawValue
+                    )
+                }
+            }
+            groupConfiguration.edit(
+                sourceId: sourceId,
+                scope: scope,
+                intent: .replace(.init(
+                    selectedLeafIds: memberDraft.selectedLeafIds,
+                    enabledTargets: memberDraft.enabledTargets,
+                    enabledTargetsByLeafId: nil
+                )),
+                forceCommit: true
+            )
+            mutatedIds.append(sourceId)
+        }
+        for sourceId in mutatedIds {
+            await groupConfiguration.waitForSettled(sourceId: sourceId, scope: scope)
+        }
+        if let lastId = mutatedIds.last {
+            presentGroupConfigurationOutcome(sourceId: lastId, scope: scope)
+        }
+    }
+
+    func updateSources(_ sourceIds: [String]) async {
+        let uniqueIds = Array(NSOrderedSet(array: sourceIds.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }).compactMap { $0 as? String })
+        guard !uniqueIds.isEmpty else {
+            showToast(style: .neutral, text: localizedText("toast.update.none"))
+            return
+        }
+        if uniqueIds.count == 1 {
+            await updateSource(uniqueIds[0])
+            return
+        }
+        await groupOperations.enqueueBulkUpdate(sourceIds: uniqueIds)
+        externalStateWatcher?.recordCurrentFingerprint()
+    }
+
     func retryConfiguration(sourceId: String) {
         guard isCurrentProjectScopeAvailable else { return }
+        if AuthorGroupingResolver.authorKey(fromAuthorGroupId: sourceId) != nil {
+            for memberId in authorGroupMemberSourceIds(for: sourceId) {
+                groupConfiguration.retry(sourceId: memberId, scope: currentProjectScope())
+            }
+            return
+        }
         groupConfiguration.retry(sourceId: sourceId, scope: currentProjectScope())
     }
 
@@ -1668,7 +2239,18 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
     func toggleAllSkills(sourceId: String? = nil) async {
         guard isCurrentProjectScopeAvailable else { return }
         let scope = currentProjectScope()
-        guard let sourceId = resolveSourceId(sourceId), let summary = sourceManagement.summary(for: sourceId), var draft = draft(for: sourceId) else { return }
+        guard let sourceId = resolveSourceId(sourceId) else { return }
+        if AuthorGroupingResolver.authorKey(fromAuthorGroupId: sourceId) != nil {
+            let memberIds = authorGroupMemberSourceIds(for: sourceId)
+            let allSelected = memberIds.allSatisfy { memberId in
+                guard let summary = sourceManagement.summary(for: memberId),
+                      let memberDraft = draft(for: memberId) else { return true }
+                return summary.leafs.allSatisfy { memberDraft.selectedLeafIds.contains($0.id) }
+            }
+            await setAllSkillsEnabled(!allSelected, sourceIds: memberIds)
+            return
+        }
+        guard let summary = sourceManagement.summary(for: sourceId), var draft = draft(for: sourceId) else { return }
 
         let treeState = TreeSelectionState(allLeafIds: summary.leafs.map(\.id), selectedLeafIds: draft.selectedLeafIds)
         let nextState = toggleParent(treeState)
@@ -1681,27 +2263,45 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
     func setSkillEnabled(_ leafId: String, enabled: Bool, sourceId: String? = nil) async {
         guard isCurrentProjectScopeAvailable else { return }
         let scope = currentProjectScope()
-        guard let sourceId = resolveSourceId(sourceId), let summary = sourceManagement.summary(for: sourceId), let draft = draft(for: sourceId) else { return }
+        guard let resolvedId = resolveSourceId(sourceId) else { return }
+        let targetSourceId: String
+        if AuthorGroupingResolver.authorKey(fromAuthorGroupId: resolvedId) != nil {
+            let memberIds = authorGroupMemberSourceIds(for: resolvedId)
+            guard let ownerId = memberIds.first(where: { memberId in
+                sourceManagement.summary(for: memberId)?.leafs.contains(where: { $0.id == leafId }) == true
+            }) else { return }
+            targetSourceId = ownerId
+        } else {
+            targetSourceId = resolvedId
+        }
+        guard let summary = sourceManagement.summary(for: targetSourceId), let draft = draft(for: targetSourceId) else { return }
         guard summary.leafs.contains(where: { $0.id == leafId }) else { return }
 
         let selectedLeafIds = Set(draft.selectedLeafIds)
         guard selectedLeafIds.contains(leafId) != enabled else { return }
 
         groupConfiguration.edit(
-            sourceId: sourceId,
+            sourceId: targetSourceId,
             scope: scope,
             intent: .setSkill(identifier: leafId, enabled: enabled)
         )
-        await groupConfiguration.waitForSettled(sourceId: sourceId, scope: scope)
-        presentGroupConfigurationOutcome(sourceId: sourceId, scope: scope)
+        await groupConfiguration.waitForSettled(sourceId: targetSourceId, scope: scope)
+        presentGroupConfigurationOutcome(sourceId: targetSourceId, scope: scope)
     }
 
     func setSkillsEnabled(_ leafIds: [String], enabled: Bool, sourceId: String? = nil) async {
         guard isCurrentProjectScopeAvailable else { return }
         let scope = currentProjectScope()
-        guard let sourceId = resolveSourceId(sourceId),
-              let summary = sourceManagement.summary(for: sourceId),
-              var draft = draft(for: sourceId) else { return }
+        guard let resolvedId = resolveSourceId(sourceId) else { return }
+        if AuthorGroupingResolver.authorKey(fromAuthorGroupId: resolvedId) != nil {
+            let memberIds = authorGroupMemberSourceIds(for: resolvedId)
+            for memberId in memberIds {
+                await setSkillsEnabled(leafIds, enabled: enabled, sourceId: memberId)
+            }
+            return
+        }
+        guard let summary = sourceManagement.summary(for: resolvedId),
+              var draft = draft(for: resolvedId) else { return }
         let validLeafIds = Set(summary.leafs.map(\.id))
         let targetLeafIds = Set(leafIds).intersection(validLeafIds)
         guard !targetLeafIds.isEmpty else { return }
@@ -1716,15 +2316,30 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
         guard selected != original else { return }
 
         draft.selectedLeafIds = Array(selected).sorted()
-        submitGroupConfiguration(sourceId: sourceId, scope: scope, configuration: draft)
-        await groupConfiguration.waitForSettled(sourceId: sourceId, scope: scope)
-        presentGroupConfigurationOutcome(sourceId: sourceId, scope: scope)
+        submitGroupConfiguration(sourceId: resolvedId, scope: scope, configuration: draft)
+        await groupConfiguration.waitForSettled(sourceId: resolvedId, scope: scope)
+        presentGroupConfigurationOutcome(sourceId: resolvedId, scope: scope)
     }
 
     func toggleAllTargets(sourceId: String? = nil) async {
         guard isCurrentProjectScopeAvailable else { return }
         let scope = currentProjectScope()
-        guard let sourceId = resolveSourceId(sourceId), var draft = draft(for: sourceId) else { return }
+        guard let sourceId = resolveSourceId(sourceId) else { return }
+        if AuthorGroupingResolver.authorKey(fromAuthorGroupId: sourceId) != nil {
+            let memberIds = authorGroupMemberSourceIds(for: sourceId)
+            let targetIds = visibleTargetIds()
+            let allFull = !targetIds.isEmpty && memberIds.allSatisfy { memberId in
+                guard let summary = sourceManagement.summary(for: memberId),
+                      summary.ownership != "external",
+                      let memberDraft = draft(for: memberId) else { return true }
+                return targetIds.allSatisfy {
+                    resolvedTargetSelectionState(for: $0, draft: memberDraft, summary: summary, scope: scope) == .all
+                }
+            }
+            await setAllTargetsEnabled(!allFull, sourceIds: memberIds)
+            return
+        }
+        guard var draft = draft(for: sourceId) else { return }
 
         let targetIds = visibleTargetIds()
         guard !targetIds.isEmpty else { return }
@@ -1793,7 +2408,12 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
     func setTargetEnabled(_ target: String, enabled: Bool, sourceId: String? = nil, expectedCurrentEnabled: Bool? = nil) async {
         guard isCurrentProjectScopeAvailable else { return }
         let scope = currentProjectScope()
-        guard let groupId = resolveSourceId(sourceId), let draft = draft(for: groupId) else { return }
+        guard let groupId = resolveSourceId(sourceId) else { return }
+        if AuthorGroupingResolver.authorKey(fromAuthorGroupId: groupId) != nil {
+            await setTargetEnabled(target, enabled: enabled, sourceIds: authorGroupMemberSourceIds(for: groupId))
+            return
+        }
+        guard let draft = draft(for: groupId) else { return }
 
         let summary = sourceManagement.summary(for: groupId)
         let currentTriState = resolvedTargetSelectionState(for: target, draft: draft, summary: summary, scope: scope)
@@ -1855,7 +2475,7 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
         )
     }
 
-    private var isCurrentProjectScopeAvailable: Bool {
+    var isCurrentProjectScopeAvailable: Bool {
         guard case .project(let projectId) = currentProjectScope() else {
             return true
         }
@@ -1879,6 +2499,7 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
             stateManager.setHealthStatus(warnings.isEmpty ? .healthy : .warnings)
             await migrateLegacyPinnedSourceIdsIfNeeded()
             Task { [weak self] in await self?.importLogic.loadImportPageIfNeeded() }
+            Task { [weak self] in await self?.refreshLocalGitAssociations() }
             Task { [weak self] in
                 guard let self else { return }
                 _ = try? await self.usageQuery.refreshUsage(trigger: "bootstrap")
@@ -2246,6 +2867,7 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
             let response = try await sourceManagement.refreshList()
             reloadPrivateNotes()
             detectedTargets = sourceManagement.detectedTargetIds()
+            Task { [weak self] in await self?.refreshLocalGitAssociations() }
             if currentProjectScope() != previousScope, let sourceToReinspect {
                 await selectSource(sourceToReinspect)
             }
@@ -2272,6 +2894,29 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
     func selectSource(_ sourceId: String) async {
         stateManager.selectSource(sourceId)
         let scope = currentProjectScope()
+        if AuthorGroupingResolver.authorKey(fromAuthorGroupId: sourceId) != nil {
+            let memberIds = authorGroupMemberSourceIds(for: sourceId)
+            for memberId in memberIds {
+                guard !hasFreshDetailProjection(for: memberId) else { continue }
+                do {
+                    let outcome = try await sourceManagement.inspectSource(memberId, scope: scope, intent: .navigation)
+                    guard case .current(let response) = outcome,
+                          let payload = validInspectPayload(from: response, sourceId: memberId),
+                          let key = scopedSourceKey(sourceId: memberId, scope: scope) else {
+                        continue
+                    }
+                    detailProjectionBySource[key] = DetailProjection(payload: payload, freshness: .fresh)
+                } catch {
+                    // Continue inspecting remaining member sources.
+                }
+            }
+            if scope == currentProjectScope() {
+                detailProjectionRevision &+= 1
+                detailLogic.invalidatePreparedDetailContent(for: sourceId)
+                scheduleActiveDetailWarmupIfNeeded(sourceId: sourceId)
+            }
+            return
+        }
         do {
             let outcome = try await sourceManagement.inspectSource(sourceId, scope: scope, intent: .navigation)
             guard case .current(let response) = outcome else { return }
@@ -2335,11 +2980,15 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
             let response = try await sourceManagement.refreshList()
             reloadPrivateNotes()
             detectedTargets = sourceManagement.detectedTargetIds()
+            Task { [weak self] in await self?.refreshLocalGitAssociations() }
             stateManager.setLatestWarnings(response.warnings)
             stateManager.setHealthStatus(response.warnings.isEmpty ? .healthy : .warnings)
             watcher.recordCurrentFingerprint()
+            await onExternalStateRefreshed?()
             if let activeDetailSourceId,
-               sourceIds.contains(activeDetailSourceId) {
+               sourceIds.contains(activeDetailSourceId)
+               || (AuthorGroupingResolver.authorKey(fromAuthorGroupId: activeDetailSourceId) != nil
+                   && !authorGroupMemberSourceIds(for: activeDetailSourceId).isEmpty) {
                 await selectSource(activeDetailSourceId)
             }
         } catch {
@@ -2363,17 +3012,27 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
     }
 
     func isUpdatingSource(_ sourceId: String) -> Bool {
-        groupOperations.isUpdatingSource(sourceId)
+        if AuthorGroupingResolver.authorKey(fromAuthorGroupId: sourceId) != nil {
+            return authorGroupMemberSourceIds(for: sourceId).contains { groupOperations.isUpdatingSource($0) }
+        }
+        return groupOperations.isUpdatingSource(sourceId)
     }
 
     func isQueuedUpdateSource(_ sourceId: String) -> Bool {
-        groupOperations.isQueuedUpdateSource(sourceId)
+        if AuthorGroupingResolver.authorKey(fromAuthorGroupId: sourceId) != nil {
+            return authorGroupMemberSourceIds(for: sourceId).contains { groupOperations.isQueuedUpdateSource($0) }
+        }
+        return groupOperations.isQueuedUpdateSource(sourceId)
     }
 
     func updateSource(_ sourceId: String) async {
         let normalized = sourceId.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !normalized.isEmpty else {
             showToast(style: .error, text: localizedText("toast.update.no_group_selected"))
+            return
+        }
+        if AuthorGroupingResolver.authorKey(fromAuthorGroupId: normalized) != nil {
+            await updateSources(authorGroupMemberSourceIds(for: normalized))
             return
         }
         await groupOperations.enqueueUpdate(sourceId: normalized)
@@ -3003,6 +3662,10 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
     }
 
     func hasFreshDetailProjection(for sourceId: String) -> Bool {
+        if AuthorGroupingResolver.authorKey(fromAuthorGroupId: sourceId) != nil {
+            let memberIds = authorGroupMemberSourceIds(for: sourceId)
+            return !memberIds.isEmpty && memberIds.allSatisfy { hasFreshDetailProjection(for: $0) }
+        }
         guard let key = scopedSourceKey(sourceId: sourceId, scope: currentProjectScope()) else {
             return false
         }
@@ -3010,7 +3673,12 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
     }
 
     func isInspectRequestInFlight(for sourceId: String) -> Bool {
-        sourceManagement.isInspectRequestInFlight(for: sourceId, scope: currentProjectScope())
+        if AuthorGroupingResolver.authorKey(fromAuthorGroupId: sourceId) != nil {
+            return authorGroupMemberSourceIds(for: sourceId).contains {
+                sourceManagement.isInspectRequestInFlight(for: $0, scope: currentProjectScope())
+            }
+        }
+        return sourceManagement.isInspectRequestInFlight(for: sourceId, scope: currentProjectScope())
     }
 
     func shouldInspectDetail(for sourceId: String) -> Bool {
@@ -3763,22 +4431,8 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
         return normalizedKind
     }
 
-    nonisolated private static let authorHandleRegexes: [NSRegularExpression] = [
-        #"github\.com/([^/\s]+)/"#,
-        #"git@github\.com:([^/\s]+)/"#,
-        #"clawhub/([^/\s]+)/"#,
-    ].compactMap { try? NSRegularExpression(pattern: $0) }
-
     nonisolated private static func authorHandle(from locator: String) -> String? {
-        let trimmed = locator.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return nil }
-        let nsRange = NSRange(trimmed.startIndex..<trimmed.endIndex, in: trimmed)
-        for regex in authorHandleRegexes {
-            if let match = regex.firstMatch(in: trimmed, range: nsRange), match.numberOfRanges > 1, let range = Range(match.range(at: 1), in: trimmed) {
-                return "@\(trimmed[range])"
-            }
-        }
-        return nil
+        AuthorGroupingResolver.gitOwnerHandle(from: locator, sourceKind: "git")
     }
 
     private func updateParsedSourceSnapshotCache(for sourceId: String, payload: [String: Any]) {
@@ -3789,7 +4443,7 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
         }
     }
 
-    func groupCardMetadata(sourceId: String, summary: SourceManagement.WorkflowSummary, row: SourceRow) -> (byline: String?, stats: GroupCardStats) {
+    func groupCardMetadata(sourceId: String, summary: SourceManagement.WorkflowSummary, row: SourceRow) -> (byline: String?, stats: GroupCardStats, resolvedAuthor: String?) {
         if summary.isVirtualGroup {
             let sourceCount = summary.virtualGroupMeta?.memberSourceCount ?? summary.virtualGroupMeta?.sources.count ?? 0
             let byline = L10n.string(
@@ -3797,7 +4451,7 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
                 locale: Self.presentationLocale,
                 arguments: [sourceCount]
             )
-            return (byline, GroupCardStats(downloadCount: nil, starCount: nil, githubURL: nil, localPath: nil))
+            return (byline, GroupCardStats(downloadCount: nil, starCount: nil, githubURL: nil, localPath: nil), nil)
         }
         let payload = detailEnrichmentPayloadBySourceId[sourceId] ?? [:]
         let sourceSnapshot = parsedSourceSnapshotBySourceId[sourceId]
@@ -3812,6 +4466,15 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
             ?? ((sourceMetadata?["ownerHandle"] as? String)?.nonEmpty.map { "by \($0)" })
             ?? "by \(authorName(locator: row.locator, kind: row.kind))"
 
+        let resolvedAuthor = AuthorGroupingResolver.resolveAuthor(
+            sourceKind: row.kind,
+            sourceLocator: row.locator,
+            canonicalRepo: summary.sourceCanonicalRepo,
+            snapshotOwnerSlug: sourceSnapshot?.owner.slug,
+            metadataOwnerHandle: sourceMetadata?["ownerHandle"] as? String,
+            leafAuthors: summary.leafs.map(\.author)
+        )
+
         let stats = GroupCardStats(
             downloadCount: sourceSnapshot?.totalInstalls
                 ?? sourceMetadata?["totalInstalls"] as? Int
@@ -3821,7 +4484,7 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
             localPath: cachedGroupPath ?? preferredGroupPath(lockPayload: lockPayload, leafPayloads: leafPayloads)
         )
 
-        return (byline, stats)
+        return (byline, stats, resolvedAuthor)
     }
 
     private func mergedDetailPayload(for sourceId: String) -> [String: Any] {

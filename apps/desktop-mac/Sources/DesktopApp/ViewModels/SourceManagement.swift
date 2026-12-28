@@ -185,7 +185,28 @@ final class SourceManagement {
         let name: String
         let description: String
         let sourceTitle: String?
+        let author: String?
         let metadataWarnings: [String]
+
+        init(
+            id: String,
+            sourceId: String?,
+            linkName: String,
+            name: String,
+            description: String,
+            sourceTitle: String?,
+            author: String? = nil,
+            metadataWarnings: [String]
+        ) {
+            self.id = id
+            self.sourceId = sourceId
+            self.linkName = linkName
+            self.name = name
+            self.description = description
+            self.sourceTitle = sourceTitle
+            self.author = author
+            self.metadataWarnings = metadataWarnings
+        }
     }
 
     private let bridgeClient: BridgeClient
@@ -935,6 +956,7 @@ final class SourceManagement {
                         (leaf["sourceName"] as? String)?.nonEmpty,
                         (leaf["sourceDisplayName"] as? String)?.nonEmpty,
                     ].compactMap { $0 }.first,
+                    author: (leaf["author"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty,
                     metadataWarnings: leaf["metadataWarnings"] as? [String] ?? []
                 )
             }

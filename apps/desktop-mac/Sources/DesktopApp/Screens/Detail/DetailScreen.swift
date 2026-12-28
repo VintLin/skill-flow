@@ -269,7 +269,7 @@ struct DetailScreen: View {
                                 detailSkillListRow(
                                     groupId: groupId,
                                     skill: skill,
-                                    showsSourceSubtitle: detail?.isVirtualGroup == true || detail?.isLegacyFrozenCollection == true,
+                                    showsSourceSubtitle: detail?.isAggregatedGroup == true || detail?.isLegacyFrozenCollection == true,
                                     isConfigurationReadOnly: isConfigurationReadOnly
                                 )
                             }
@@ -446,7 +446,7 @@ struct DetailScreen: View {
         }
         .task(id: "\(groupId):\(selectedSkill?.id ?? "group")") {
             if showingGroupOverview {
-                guard detail?.isVirtualGroup != true else { return }
+                guard detail?.isAggregatedGroup != true else { return }
                 let leafIds = detail?.skills.map(\.id) ?? []
                 guard !leafIds.isEmpty else { return }
                 await container.inspectGroupSecurity(sourceId: groupId, leafIds: leafIds)
@@ -486,6 +486,22 @@ struct DetailScreen: View {
                     )
                 )
             }
+        }
+        .alert(
+            t("detail.ai.note.overwrite.title"),
+            isPresented: Binding(
+                get: { screenState.pendingNoteOverwrite != nil },
+                set: { if !$0 { container.cancelPendingNoteOverwrite() } }
+            )
+        ) {
+            Button(t("detail.ai.note.overwrite.confirm"), role: .destructive) {
+                Task { await container.confirmPendingNoteOverwrite() }
+            }
+            Button(t("settings.action.cancel"), role: .cancel) {
+                container.cancelPendingNoteOverwrite()
+            }
+        } message: {
+            Text(t("detail.ai.note.overwrite.message"))
         }
         .confirmationDialog(
             t("detail.document.unsaved.title"),
@@ -570,11 +586,28 @@ struct DetailScreen: View {
     ) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             detailTagRail(groupId: groupId)
-            detailNoteSection(sourceId: groupId)
-            if let detail, !detail.isVirtualGroup, !detail.movedOutGroups.isEmpty {
+            if detail?.isAuthorGroup != true {
+                detailNoteSection(sourceId: groupId)
+            }
+            if let detail, !detail.isAggregatedGroup,
+               let associationGroup = container.localGitAssociationForSource?(groupId) {
+                DetailLocalGitAssociationBanner(
+                    group: associationGroup,
+                    isConverting: container.convertingLocalGitAssociationId?() == associationGroup.id,
+                    theme: theme,
+                    accent: accent,
+                    locale: locale,
+                    onConvert: {
+                        Task {
+                            await container.onConvertLocalGitAssociation?(associationGroup)
+                        }
+                    }
+                )
+            }
+            if let detail, !detail.isAggregatedGroup, !detail.movedOutGroups.isEmpty {
                 detailMovedOutGroupsBanner(detail: detail)
             }
-            if let detail, !detail.skills.isEmpty, !detail.isVirtualGroup {
+            if let detail, !detail.skills.isEmpty, !detail.isAggregatedGroup {
                 detailGroupSecuritySummaryRow(groupId: groupId, detail: detail)
             }
             detailAgentRail(
@@ -584,13 +617,13 @@ struct DetailScreen: View {
                 isConfigurationReadOnly: isConfigurationReadOnly
             )
 
-            if let detail, detail.isVirtualGroup {
+            if let detail, detail.isAggregatedGroup {
                 detailLinkedSourcesSection(detail: detail)
             }
 
             if let detail, !detail.groupDocuments.isEmpty {
                 detailGroupDocuments(detail, groupId: groupId)
-            } else {
+            } else if detail?.isAuthorGroup != true {
                 detailGroupDocumentsLoadingPlaceholder()
             }
         }
@@ -907,7 +940,7 @@ struct DetailScreen: View {
         _ = screenState.detailDocumentLoadRevision
 
         return VStack(alignment: .leading, spacing: 12) {
-            detailNoteSection(sourceId: groupId, leafId: skill.id)
+            detailNoteSection(sourceId: skill.memberSourceId ?? groupId, leafId: skill.id)
             securityReviewSection(groupId: groupId, leafId: skill.id)
             VStack(alignment: .leading, spacing: 10) {
                 ScrollView(.horizontal, showsIndicators: false) {
@@ -967,7 +1000,11 @@ struct DetailScreen: View {
                             } else {
                                 let isLiveSource = container.viewModel?.isLiveLocalSource == true
                                 VStack(alignment: .leading, spacing: 8) {
-                                    detailDocumentContent(document: resolvedDocument)
+                                    detailDocumentContent(
+                                        sourceId: skill.memberSourceId ?? groupId,
+                                        leafId: skill.id,
+                                        document: resolvedDocument
+                                    )
                                     if isLiveSource {
                                         HStack(spacing: 8) {
                                             Text(t("detail.live.readonly_notice"))
@@ -1030,8 +1067,12 @@ struct DetailScreen: View {
     }
 
     private func detailNoteSection(sourceId: String, leafId: String? = nil) -> some View {
-        let key = leafId.map { "skill:\(sourceId)\u{0}\($0)" } ?? "source:\(sourceId)"
+        let key = DetailScreenContainer.privateNoteKey(sourceId: sourceId, leafId: leafId)
         let persistedNote = container.privateNote(sourceId: sourceId, leafId: leafId)
+        let noteSource = container.privateNoteSource(sourceId: sourceId, leafId: leafId)
+        let isDrafting = container.isDraftingNote(sourceId: sourceId, leafId: leafId)
+        let isFillingMissing = leafId == nil && container.isFillingMissingNotes(sourceId: sourceId)
+        let showsAIActions = container.hasAIModelsSupport && (leafId != nil || container.viewModel?.isAggregatedGroup != true)
         return DetailResizableNoteSection(
             noteKey: key,
             title: t(leafId == nil ? "detail.note.group_title" : "detail.note.skill_title"),
@@ -1039,6 +1080,17 @@ struct DetailScreen: View {
             saveTitle: t("detail.note.save"),
             savedTitle: t("configuration.status.saved"),
             persistedText: persistedNote,
+            noteSource: noteSource,
+            aiSourceBadgeTitle: t("detail.ai.note.source_ai"),
+            aiDraftTitle: persistedNote.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                ? t("detail.ai.note.draft")
+                : t("detail.ai.note.regenerate"),
+            aiDraftingTitle: t("detail.ai.note.drafting"),
+            aiFillMissingTitle: t("detail.ai.note.fill_missing"),
+            aiFillingTitle: t("detail.ai.note.filling"),
+            cancelTitle: t("detail.ai.translate.cancel"),
+            isDraftingWithAI: isDrafting,
+            isFillingMissingNotes: isFillingMissing,
             draft: Binding(
                 get: {
                     if noteKey != key { return persistedNote }
@@ -1064,7 +1116,26 @@ struct DetailScreen: View {
                     noteDraft = normalized
                 }
                 return saved
-            }
+            },
+            onDraftWithAI: showsAIActions ? { hasUnsavedDraft, currentDraft in
+                Task {
+                    await container.draftPrivateNote(
+                        sourceId: sourceId,
+                        leafId: leafId,
+                        hasUnsavedDraft: hasUnsavedDraft,
+                        unsavedDraftText: hasUnsavedDraft ? currentDraft : nil
+                    )
+                }
+            } : nil,
+            onCancelDraftWithAI: showsAIActions ? {
+                container.cancelPrivateNoteDraft(sourceId: sourceId, leafId: leafId)
+            } : nil,
+            onFillMissingNotes: (showsAIActions && leafId == nil) ? {
+                Task { await container.fillMissingGroupNotes(sourceId: sourceId) }
+            } : nil,
+            onCancelFillMissingNotes: (showsAIActions && leafId == nil) ? {
+                container.cancelFillMissingGroupNotes(sourceId: sourceId)
+            } : nil
         )
     }
 
@@ -1167,14 +1238,14 @@ struct DetailScreen: View {
                 .buttonStyle(.plain)
             }
 
-            if container.onRenameGroup != nil, let sourceId {
+            if container.onRenameGroup != nil, let sourceId, detail?.isAuthorGroup != true {
                 detailHeaderIconButton(systemName: "pencil", help: t("group_card.action.rename")) {
                     container.onRenameGroup?(sourceId, title, originalDisplayName)
                 }
             }
 
             detailHeaderIconButton(actionIcon: .update,
-                help: detail?.isVirtualGroup == true
+                help: detail?.isAggregatedGroup == true
                     ? t("virtual_group.action.update_linked_sources")
                     : t("group_card.action.update"),
                 isUpdating: isUpdating
@@ -1278,7 +1349,9 @@ struct DetailScreen: View {
 
     private func detailHeaderMetadataRow(stats: GroupCardStats, skillCount: Int?) -> some View {
         HStack(spacing: 10) {
-            if container.viewModel?.isVirtualGroup == true {
+            if container.viewModel?.isAuthorGroup == true {
+                detailPillBadge(t("home.grouping.author_badge"), color: AppTheme.brand(for: accent, in: theme))
+            } else if container.viewModel?.isVirtualGroup == true {
                 detailPillBadge(t("virtual_group.badge"), color: AppTheme.brand(for: accent, in: theme))
             } else if container.viewModel?.isLegacyFrozenCollection == true {
                 detailPillBadge(t("virtual_group.legacy.badge"), color: AppTheme.statusWarning(for: theme))
@@ -1579,7 +1652,11 @@ struct DetailScreen: View {
                     renderCacheKey: selectedDocument.renderCacheKey
                 ) {
                     detailContentCard {
-                        detailDocumentContent(document: resolvedDocument)
+                        detailDocumentContent(
+                            sourceId: groupId,
+                            leafId: nil,
+                            document: resolvedDocument
+                        )
                     }
                 } else {
                     detailContentCard {
@@ -1628,6 +1705,13 @@ struct DetailScreen: View {
                         let isPartial = target.selectionState == .partial
                         let isFullyOn = target.selectionState == .all
                         let isActive = target.selectionState != .none
+                        let enabledPillFill = theme == .dark
+                            ? Color(red: 38.0 / 255.0, green: 38.0 / 255.0, blue: 43.0 / 255.0)
+                            : Color.white
+                        let enabledPillBorder = theme == .dark
+                            ? Color.white.opacity(0.14)
+                            : Color.black.opacity(0.11)
+                        let offOpacity: Double = theme == .dark ? 0.42 : 0.35
                         Button {
                             Task {
                                 await container.setTargetEnabled(
@@ -1639,28 +1723,37 @@ struct DetailScreen: View {
                             }
                         } label: {
                             HStack(spacing: 8) {
-                                let foreground = agentIconForeground(isEnabled: isActive)
+                                let foreground = agentIconForeground(isEnabled: true)
                                 if let asset = AgentIconLibrary.renderAsset(
                                     for: target.id,
                                     foreground: foreground,
+                                    isEnabled: isActive,
+                                    theme: theme,
                                     cropToVisibleBounds: true
                                 ) {
                                     Image(nsImage: asset.image)
                                         .renderingMode(asset.usesTemplateRendering ? .template : .original)
                                         .resizable()
+                                        .interpolation(.high)
                                         .scaledToFit()
                                         .foregroundStyle(Color(nsColor: foreground))
+                                        .opacity(isFullyOn ? 1.0 : (isPartial ? 0.85 : offOpacity))
                                         .frame(width: detailAgentIconSize, height: detailAgentIconSize)
                                 } else {
                                     Text(target.shortLabel.uppercased())
                                         .font(.system(size: 11, weight: .bold, design: .monospaced))
                                         .foregroundStyle(AppTheme.textPrimary(for: theme))
+                                        .opacity(isActive ? 1.0 : offOpacity)
                                         .frame(width: detailAgentIconSize, height: detailAgentIconSize)
                                 }
 
                                 Text(target.label)
-                                    .font(.system(size: 11, weight: .semibold))
-                                    .foregroundStyle(AppTheme.textPrimary(for: theme))
+                                    .font(.system(size: 11, weight: isFullyOn ? .semibold : .medium))
+                                    .foregroundStyle(
+                                        isActive
+                                            ? AppTheme.textPrimary(for: theme)
+                                            : AppTheme.textMuted(for: theme)
+                                    )
                                     .lineLimit(1)
 
                                 if isPartial {
@@ -1669,25 +1762,28 @@ struct DetailScreen: View {
                                         .frame(width: 6, height: 6)
                                 }
                             }
-                            .padding(.horizontal, 14)
+                            .padding(.horizontal, 12)
                             .frame(height: detailAgentItemHeight)
-                            .background(
-                                isFullyOn
-                                    ? AppTheme.brand(for: accent, in: theme).opacity(0.18)
-                                    : (isPartial
-                                        ? AppTheme.statusWarning(for: theme).opacity(theme == .dark ? 0.22 : 0.16)
-                                        : AppTheme.documentBlock(for: theme))
-                            )
-                            .clipShape(RoundedRectangle(cornerRadius: 10))
+                            .background(isActive ? enabledPillFill : Color.clear)
+                            .clipShape(RoundedRectangle(cornerRadius: 9))
                             .overlay {
                                 if isPartial {
-                                    RoundedRectangle(cornerRadius: 10)
+                                    RoundedRectangle(cornerRadius: 9)
                                         .stroke(
-                                            AppTheme.statusWarning(for: theme).opacity(0.55),
+                                            AppTheme.statusWarning(for: theme).opacity(0.62),
                                             style: StrokeStyle(lineWidth: 1, dash: [3, 2])
                                         )
+                                } else if isFullyOn {
+                                    RoundedRectangle(cornerRadius: 9)
+                                        .stroke(enabledPillBorder, lineWidth: 0.8)
                                 }
                             }
+                            .shadow(
+                                color: isActive ? Color.black.opacity(theme == .dark ? 0.28 : 0.06) : .clear,
+                                radius: 1.5,
+                                x: 0,
+                                y: 1
+                            )
                         }
                         .buttonStyle(.plain)
                         .disabled(isConfigurationReadOnly)
@@ -1718,11 +1814,30 @@ struct DetailScreen: View {
     }
 
     private func detailTagRail(groupId: String) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text(t("common.section.tags"))
-                .font(.system(size: 10, weight: .semibold))
-                .foregroundStyle(AppTheme.textMuted(for: theme))
-                .textCase(.uppercase)
+        let candidates = container.tagSuggestionCandidates(for: groupId)
+        let selectedIds = container.selectedTagSuggestionIds(for: groupId)
+        let isSuggesting = container.isSuggestingTags(for: groupId)
+        let showsAISuggestButton = container.isTagSuggestionsEnabled && container.viewModel?.isAggregatedGroup != true
+
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .center, spacing: 8) {
+                Text(t("common.section.tags"))
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(AppTheme.textMuted(for: theme))
+                    .textCase(.uppercase)
+
+                Spacer(minLength: 8)
+
+                if showsAISuggestButton {
+                    aiActionPillButton(
+                        title: isSuggesting ? t("detail.ai.tags.suggesting") : t("detail.ai.tags.suggest"),
+                        isLoading: isSuggesting,
+                        isDisabled: isSuggesting
+                    ) {
+                        Task { await container.requestGroupTagSuggestions(sourceId: groupId) }
+                    }
+                }
+            }
 
             EditableGroupTagSection(
                 theme: theme,
@@ -1744,7 +1859,139 @@ struct DetailScreen: View {
                 },
                 onSelect: nil
             )
+
+            if !candidates.isEmpty {
+                detailTagSuggestionTray(
+                    groupId: groupId,
+                    candidates: candidates,
+                    selectedIds: selectedIds
+                )
+            }
         }
+    }
+
+    private func detailTagSuggestionTray(
+        groupId: String,
+        candidates: [AiTagSuggestionItem],
+        selectedIds: Set<String>
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Image(systemName: "sparkles")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(AppTheme.aiAccentForeground(for: accent, in: theme))
+                Text(t("detail.ai.tags.candidates_title"))
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(AppTheme.textPrimary(for: theme))
+                Spacer(minLength: 8)
+                Button(t("detail.ai.tags.dismiss")) {
+                    container.dismissTagSuggestions(sourceId: groupId)
+                }
+                .buttonStyle(.plain)
+                .font(.system(size: 10.5, weight: .medium))
+                .foregroundStyle(AppTheme.textMuted(for: theme))
+
+                Button {
+                    _ = container.applySelectedTagSuggestions(sourceId: groupId, locale: locale)
+                } label: {
+                    Text(t("detail.ai.tags.apply"))
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(AppTheme.pageBackground(for: theme))
+                        .padding(.horizontal, 9)
+                        .frame(height: 22)
+                        .background(AppTheme.aiAccentForeground(for: accent, in: theme))
+                        .clipShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .disabled(selectedIds.isEmpty)
+                .opacity(selectedIds.isEmpty ? 0.45 : 1)
+            }
+
+            WrappingHStack(horizontalSpacing: 6, verticalSpacing: 6) {
+                ForEach(candidates) { candidate in
+                    let isSelected = selectedIds.contains(candidate.id)
+                    let tagColor = AppTheme.brand(for: candidate.accent, in: theme)
+                    Button {
+                        container.toggleTagSuggestionSelection(sourceId: groupId, suggestionId: candidate.id)
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(isSelected ? tagColor : AppTheme.textMuted(for: theme))
+                            Text("#\(candidate.title)")
+                                .font(.system(size: 11.5, weight: .medium))
+                                .foregroundStyle(isSelected ? tagColor : AppTheme.textMuted(for: theme))
+                                .lineLimit(1)
+                        }
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 4)
+                        .background(
+                            Capsule()
+                                .fill(
+                                    isSelected
+                                        ? tagColor.opacity(theme == .dark ? 0.22 : 0.13)
+                                        : AppTheme.pageBackground(for: theme)
+                                )
+                        )
+                        .overlay {
+                            Capsule()
+                                .stroke(
+                                    isSelected
+                                        ? tagColor.opacity(theme == .dark ? 0.50 : 0.34)
+                                        : AppTheme.cardBorder(for: theme),
+                                    lineWidth: 0.7
+                                )
+                        }
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(AppTheme.aiAccentBackground(for: accent, in: theme).opacity(0.65))
+        .clipShape(RoundedRectangle(cornerRadius: 10))
+        .overlay {
+            RoundedRectangle(cornerRadius: 10)
+                .stroke(AppTheme.aiAccentBorder(for: accent, in: theme), lineWidth: 0.6)
+        }
+    }
+
+    private func aiActionPillButton(
+        title: String,
+        systemName: String = "sparkles",
+        isLoading: Bool = false,
+        isDisabled: Bool = false,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            HStack(spacing: 4) {
+                if isLoading {
+                    ProgressView()
+                        .controlSize(.mini)
+                        .scaleEffect(0.75)
+                        .frame(width: 11, height: 11)
+                } else {
+                    Image(systemName: systemName)
+                        .font(.system(size: 10, weight: .semibold))
+                }
+                Text(title)
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .lineLimit(1)
+            }
+            .foregroundStyle(AppTheme.aiAccentForeground(for: accent, in: theme))
+            .padding(.horizontal, 8)
+            .frame(height: 22)
+            .background(AppTheme.aiAccentBackground(for: accent, in: theme))
+            .clipShape(Capsule())
+            .overlay {
+                Capsule()
+                    .stroke(AppTheme.aiAccentBorder(for: accent, in: theme), lineWidth: 0.6)
+            }
+        }
+        .buttonStyle(.plain)
+        .disabled(isDisabled)
+        .opacity(isDisabled && !isLoading ? 0.5 : 1)
     }
 
     private func detailGroupDocumentsLoadingPlaceholder() -> some View {
@@ -1883,17 +2130,184 @@ struct DetailScreen: View {
     }
 
     @ViewBuilder
-    private func detailDocumentContent(document: DetailViewModel.DocumentTab) -> some View {
-        if document.isMarkdown || document.isYAML {
-            MarkdownDocumentView(model: .init(document: document), theme: theme)
-                .equatable()
-                .frame(maxWidth: .infinity, alignment: .leading)
-        } else {
-            Text(document.content)
-                .font(.system(size: 11, weight: .regular, design: .monospaced))
-                .foregroundStyle(AppTheme.textPrimary(for: theme))
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .textSelection(.enabled)
+    private func detailDocumentContent(
+        sourceId: String,
+        leafId: String?,
+        document: DetailViewModel.DocumentTab
+    ) -> some View {
+        let canTranslate = container.hasAIModelsSupport && DetailScreenContainer.isTranslatableDocument(document)
+        let translation = canTranslate ? container.translationResult(sourceId: sourceId, document: document) : nil
+        let isShowingTranslation = canTranslate && container.isShowingTranslation(documentId: document.id) && translation != nil
+        let isTranslating = canTranslate && container.isTranslatingDocument(documentId: document.id)
+
+        VStack(alignment: .leading, spacing: 10) {
+            if canTranslate {
+                detailDocumentTranslationBar(
+                    sourceId: sourceId,
+                    leafId: leafId,
+                    document: document,
+                    translation: translation,
+                    isShowingTranslation: isShowingTranslation,
+                    isTranslating: isTranslating
+                )
+            }
+
+            if isShowingTranslation, let translation {
+                let parsedTranslation = DetailDocumentParser.parseTranslatedDocument(
+                    translation.translatedContent,
+                    fallbackMetadata: document.metadata
+                )
+                let translatedDocument = DetailViewModel.DocumentTab(
+                    id: document.id,
+                    title: document.title,
+                    path: document.isMarkdown ? document.path : "\(document.path).md",
+                    metadata: parsedTranslation.metadata,
+                    content: parsedTranslation.body,
+                    renderCacheKey: "\(document.renderCacheKey)::ai-translation::\(translation.targetLanguage)::\(translation.contentHash)::\(screenState.translationRenderRevision)",
+                    externalURL: document.externalURL,
+                    isLoaded: true,
+                    isEditable: false,
+                    readOnlyReason: nil,
+                    contentHash: translation.contentHash
+                )
+                MarkdownDocumentView(model: .init(document: translatedDocument), theme: theme)
+                    .equatable()
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            } else if document.isMarkdown || document.isYAML {
+                MarkdownDocumentView(model: .init(document: document), theme: theme)
+                    .equatable()
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                Text(document.content)
+                    .font(.system(size: 11, weight: .regular, design: .monospaced))
+                    .foregroundStyle(AppTheme.textPrimary(for: theme))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .textSelection(.enabled)
+            }
+        }
+    }
+
+    private func detailDocumentTranslationBar(
+        sourceId: String,
+        leafId: String?,
+        document: DetailViewModel.DocumentTab,
+        translation: AiDocumentTranslationResult?,
+        isShowingTranslation: Bool,
+        isTranslating: Bool
+    ) -> some View {
+        HStack(spacing: 8) {
+            if isShowingTranslation, let translation {
+                HStack(spacing: 5) {
+                    Image(systemName: "sparkles")
+                        .font(.system(size: 9.5, weight: .semibold))
+                    Text(t("detail.ai.translate.provenance", translation.modelId))
+                        .font(.system(size: 10.5, weight: .medium))
+                        .lineLimit(1)
+                    if translation.fromCache {
+                        Text("· \(t("detail.ai.translate.cached"))")
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(AppTheme.textMuted(for: theme))
+                    }
+                }
+                .foregroundStyle(AppTheme.aiAccentForeground(for: accent, in: theme))
+                .padding(.horizontal, 8)
+                .frame(height: 22)
+                .background(AppTheme.aiAccentBackground(for: accent, in: theme))
+                .clipShape(Capsule())
+                .overlay {
+                    Capsule()
+                        .stroke(AppTheme.aiAccentBorder(for: accent, in: theme), lineWidth: 0.6)
+                }
+            }
+
+            Spacer(minLength: 8)
+
+            if isTranslating {
+                HStack(spacing: 6) {
+                    ProgressView()
+                        .controlSize(.mini)
+                        .scaleEffect(0.78)
+                    Text(t("detail.ai.translate.translating"))
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(AppTheme.aiAccentForeground(for: accent, in: theme))
+                    Button {
+                        container.cancelDocumentTranslation(documentId: document.id)
+                    } label: {
+                        Text(t("detail.ai.translate.cancel"))
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(AppTheme.textPrimary(for: theme))
+                            .padding(.horizontal, 8)
+                            .frame(height: 22)
+                            .background(AppTheme.pageBackground(for: theme))
+                            .clipShape(Capsule())
+                            .overlay {
+                                Capsule()
+                                    .stroke(AppTheme.cardBorder(for: theme), lineWidth: 0.6)
+                            }
+                    }
+                    .buttonStyle(.plain)
+                }
+            } else if isShowingTranslation {
+                Button {
+                    Task {
+                        await container.retranslateDocument(
+                            sourceId: sourceId,
+                            leafId: leafId,
+                            document: document
+                        )
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "arrow.clockwise")
+                            .font(.system(size: 9.5, weight: .semibold))
+                        Text(t("detail.ai.translate.retranslate"))
+                            .font(.system(size: 10.5, weight: .medium))
+                    }
+                    .foregroundStyle(AppTheme.textPrimary(for: theme))
+                    .padding(.horizontal, 8)
+                    .frame(height: 22)
+                    .background(AppTheme.pageBackground(for: theme))
+                    .clipShape(Capsule())
+                    .overlay {
+                        Capsule()
+                            .stroke(AppTheme.cardBorder(for: theme), lineWidth: 0.6)
+                    }
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    Task {
+                        await container.toggleOrTranslateDocument(
+                            sourceId: sourceId,
+                            leafId: leafId,
+                            document: document
+                        )
+                    }
+                } label: {
+                    Text(t("detail.ai.translate.original"))
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(AppTheme.aiAccentForeground(for: accent, in: theme))
+                        .padding(.horizontal, 9)
+                        .frame(height: 22)
+                        .background(AppTheme.aiAccentBackground(for: accent, in: theme))
+                        .clipShape(Capsule())
+                        .overlay {
+                            Capsule()
+                                .stroke(AppTheme.aiAccentBorder(for: accent, in: theme), lineWidth: 0.6)
+                        }
+                }
+                .buttonStyle(.plain)
+            } else {
+                aiActionPillButton(title: t("detail.ai.translate.button")) {
+                    Task {
+                        await container.toggleOrTranslateDocument(
+                            sourceId: sourceId,
+                            leafId: leafId,
+                            document: document
+                        )
+                    }
+                }
+            }
         }
     }
 
@@ -2607,11 +3021,24 @@ private struct DetailResizableNoteSection: View {
     let saveTitle: String
     let savedTitle: String
     let persistedText: String
+    let noteSource: String?
+    let aiSourceBadgeTitle: String
+    let aiDraftTitle: String
+    let aiDraftingTitle: String
+    let aiFillMissingTitle: String
+    let aiFillingTitle: String
+    let cancelTitle: String
+    let isDraftingWithAI: Bool
+    let isFillingMissingNotes: Bool
     @Binding var draft: String
     let theme: DesktopThemeMode
     let accent: DesktopAccentColor
     let onSyncKey: () -> Void
     let onSave: (String) -> Bool
+    let onDraftWithAI: ((Bool, String) -> Void)?
+    let onCancelDraftWithAI: (() -> Void)?
+    let onFillMissingNotes: (() -> Void)?
+    let onCancelFillMissingNotes: (() -> Void)?
 
     @State private var editorHeight: CGFloat = 76
     @State private var dragStartHeight: CGFloat?
@@ -2632,6 +3059,24 @@ private struct DetailResizableNoteSection: View {
                     .font(.system(size: 10, weight: .semibold))
                     .foregroundStyle(AppTheme.textMuted(for: theme))
                     .textCase(.uppercase)
+
+                if noteSource == "ai" {
+                    HStack(spacing: 3) {
+                        Image(systemName: "sparkles")
+                            .font(.system(size: 8.5, weight: .semibold))
+                        Text(aiSourceBadgeTitle)
+                            .font(.system(size: 9, weight: .semibold))
+                    }
+                    .foregroundStyle(AppTheme.aiAccentForeground(for: accent, in: theme))
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 1)
+                    .background(AppTheme.aiAccentBackground(for: accent, in: theme))
+                    .clipShape(Capsule())
+                    .overlay {
+                        Capsule()
+                            .stroke(AppTheme.aiAccentBorder(for: accent, in: theme), lineWidth: 0.5)
+                    }
+                }
 
                 Spacer(minLength: 8)
 
@@ -2659,6 +3104,30 @@ private struct DetailResizableNoteSection: View {
                     }
                     .foregroundStyle(AppTheme.statusSuccess(for: theme))
                     .transition(.opacity)
+                }
+
+                if let onFillMissingNotes {
+                    noteAIButton(
+                        title: isFillingMissingNotes ? aiFillingTitle : aiFillMissingTitle,
+                        isLoading: isFillingMissingNotes,
+                        isDisabled: isFillingMissingNotes || isDraftingWithAI,
+                        action: onFillMissingNotes
+                    )
+                    if isFillingMissingNotes, let onCancelFillMissingNotes {
+                        noteAICancelButton(action: onCancelFillMissingNotes)
+                    }
+                }
+
+                if let onDraftWithAI {
+                    noteAIButton(
+                        title: isDraftingWithAI ? aiDraftingTitle : aiDraftTitle,
+                        isLoading: isDraftingWithAI,
+                        isDisabled: isDraftingWithAI || isFillingMissingNotes,
+                        action: { onDraftWithAI(isDirty, draft) }
+                    )
+                    if isDraftingWithAI, let onCancelDraftWithAI {
+                        noteAICancelButton(action: onCancelDraftWithAI)
+                    }
                 }
             }
             .frame(minHeight: 20)
@@ -2729,10 +3198,68 @@ private struct DetailResizableNoteSection: View {
             justSaved = false
             onSyncKey()
         }
+        .onChange(of: persistedText) { _, newValue in
+            if draft != newValue {
+                draft = newValue
+            }
+        }
         .onDisappear {
             savedFeedbackTask?.cancel()
             updateResizeCursor(active: false)
         }
+    }
+
+    private func noteAIButton(
+        title: String,
+        isLoading: Bool,
+        isDisabled: Bool,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            HStack(spacing: 4) {
+                if isLoading {
+                    ProgressView()
+                        .controlSize(.mini)
+                        .scaleEffect(0.72)
+                        .frame(width: 10, height: 10)
+                } else {
+                    Image(systemName: "sparkles")
+                        .font(.system(size: 9.5, weight: .semibold))
+                }
+                Text(title)
+                    .font(.system(size: 10, weight: .semibold))
+                    .lineLimit(1)
+            }
+            .foregroundStyle(AppTheme.aiAccentForeground(for: accent, in: theme))
+            .padding(.horizontal, 7)
+            .frame(height: 20)
+            .background(AppTheme.aiAccentBackground(for: accent, in: theme))
+            .clipShape(Capsule())
+            .overlay {
+                Capsule()
+                    .stroke(AppTheme.aiAccentBorder(for: accent, in: theme), lineWidth: 0.6)
+            }
+        }
+        .buttonStyle(.plain)
+        .disabled(isDisabled)
+        .opacity(isDisabled && !isLoading ? 0.5 : 1)
+    }
+
+    private func noteAICancelButton(action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(cancelTitle)
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(AppTheme.textPrimary(for: theme))
+                .padding(.horizontal, 7)
+                .frame(height: 20)
+                .background(AppTheme.pageBackground(for: theme))
+                .clipShape(Capsule())
+                .overlay {
+                    Capsule()
+                        .stroke(AppTheme.cardBorder(for: theme), lineWidth: 0.6)
+                }
+        }
+        .buttonStyle(.plain)
     }
 
     private func showSavedFeedback() {

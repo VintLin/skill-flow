@@ -32,6 +32,15 @@ final class BridgeProtocolCatalogTests: XCTestCase {
             "update",
             "relocate-local-source",
             "reconcile-portable-sync-bundle",
+            "ai-fetch-provider-models",
+            "ai-test-provider-connection",
+            "ai-test-provider-model",
+            "ai-draft-skill-note",
+            "ai-draft-group-note",
+            "ai-fill-missing-group-notes",
+            "ai-translate-document",
+            "ai-suggest-group-tags",
+            "convert-local-sources-to-git",
         ])
     }
 

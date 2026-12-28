@@ -779,7 +779,10 @@ export class SourceCheckoutService {
       sourceId,
       checkoutPath,
       displayName,
-      useLocalWorkspaceScan ? { scanMode: "local-workspace" } : { scanMode: "remote" },
+      {
+        scanMode: useLocalWorkspaceScan ? "local-workspace" : "remote",
+        ...(requestedPath ? { requestedPath } : {}),
+      },
     );
     const requestedMatches = this.findRequestedLeafs(scanned.leafs, requestedPath);
     const metadataWarnings = scanned.leafs.flatMap((leaf) =>

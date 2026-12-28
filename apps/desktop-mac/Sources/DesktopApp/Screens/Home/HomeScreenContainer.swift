@@ -23,6 +23,8 @@ final class HomeScreenContainer {
 
     private let state: DesktopAppState
     private let groupTagController: GroupTagController
+    private let workspaceMemoryStore: DesktopWorkspaceMemoryStore
+    private var persistViewPreferencesTask: Task<Void, Never>?
     private var visibleCardsCacheKey: VisibleCardsCacheKey?
     private var cachedVisibleCards: [GroupCardModel] = []
     let viewModel: HomeViewModel
@@ -38,11 +40,17 @@ final class HomeScreenContainer {
         groupTagController: GroupTagController,
         settingsViewModel: SettingsViewModel,
         importContainer: ImportScreenContainer,
-        detailContainer: DetailScreenContainer
+        detailContainer: DetailScreenContainer,
+        workspaceMemoryStore: DesktopWorkspaceMemoryStore = .makeShared()
     ) {
         self.state = state
         self.groupTagController = groupTagController
-        self.viewModel = HomeViewModel(state: state)
+        self.workspaceMemoryStore = workspaceMemoryStore
+        let storedPrefs = workspaceMemoryStore.loadViewPreferences()
+        state.view.homeLayout = storedPrefs.homeLayout
+        state.view.homeGroupingMode = storedPrefs.homeGroupingMode
+        state.view.collapsedAuthorKeys = Set(storedPrefs.collapsedAuthorKeys.map { $0.lowercased() })
+        self.viewModel = HomeViewModel(state: state, workspaceMemoryStore: workspaceMemoryStore)
         self.mainViewModel = mainViewModel
         self.settingsViewModel = settingsViewModel
         self.importContainer = importContainer
@@ -183,6 +191,345 @@ final class HomeScreenContainer {
             )
         }
         return keys
+    }
+
+    var homeGroupingMode: HomeGroupingMode {
+        state.view.homeGroupingMode
+    }
+
+    var collapsedAuthorKeys: Set<String> {
+        state.view.collapsedAuthorKeys
+    }
+
+    func setHomeGroupingMode(_ mode: HomeGroupingMode) {
+        guard state.view.homeGroupingMode != mode else { return }
+        state.view.homeGroupingMode = mode
+        persistViewPreferencesUpdate { preferences in
+            preferences.homeGroupingMode = mode
+        }
+    }
+
+    func toggleAuthorSectionCollapsed(_ authorKey: String) {
+        let normalized = AuthorGroupingResolver.normalizedAuthorKey(authorKey)
+        if state.view.collapsedAuthorKeys.contains(normalized) {
+            state.view.collapsedAuthorKeys.remove(normalized)
+        } else {
+            state.view.collapsedAuthorKeys.insert(normalized)
+        }
+        let updatedKeys = Array(state.view.collapsedAuthorKeys).sorted()
+        persistViewPreferencesUpdate { preferences in
+            preferences.collapsedAuthorKeys = updatedKeys
+        }
+    }
+
+    func reloadViewPreferences() {
+        let storedPrefs = workspaceMemoryStore.loadViewPreferences()
+        state.view.homeLayout = storedPrefs.homeLayout
+        state.view.lastAgentViewId = storedPrefs.lastAgentViewId
+        state.view.collapsedMatrixGroupIds = Set(storedPrefs.collapsedMatrixGroupIds)
+        state.view.homeGroupingMode = storedPrefs.homeGroupingMode
+        state.view.collapsedAuthorKeys = Set(
+            storedPrefs.collapsedAuthorKeys.map { AuthorGroupingResolver.normalizedAuthorKey($0) }
+        )
+    }
+
+    func flushPendingViewPreferencesPersistence() async {
+        await persistViewPreferencesTask?.value
+    }
+
+    private func persistViewPreferencesUpdate(_ transform: @escaping @Sendable (inout DesktopViewPreferences) -> Void) {
+        let store = workspaceMemoryStore
+        let previous = persistViewPreferencesTask
+        persistViewPreferencesTask = Task.detached(priority: .utility) {
+            await previous?.value
+            store.updateViewPreferences(transform)
+        }
+    }
+
+    /// Aggregates repo cards sharing the same author into a single GroupCardModel per author
+    /// containing all of that author's skills. Sources without a resolved author, virtual groups,
+    /// and legacy frozen collections remain standalone repo/group cards.
+    static func authorGroupedCards(
+        from cards: [GroupCardModel],
+        locale: Locale = .current
+    ) -> [GroupCardModel] {
+        enum BucketEntry {
+            case author(String)
+            case passthrough(GroupCardModel)
+        }
+
+        var authorBuckets: [String: (handle: String, members: [GroupCardModel])] = [:]
+        var orderedEntries: [BucketEntry] = []
+
+        for card in cards {
+            if card.isVirtualGroup || card.isLegacyFrozenCollection {
+                orderedEntries.append(.passthrough(card))
+                continue
+            }
+            if let rawAuthor = card.resolvedAuthor,
+               let handle = AuthorGroupingResolver.normalizedAuthorHandle(rawAuthor) {
+                let key = AuthorGroupingResolver.normalizedAuthorKey(handle)
+                if var existing = authorBuckets[key] {
+                    existing.members.append(card)
+                    authorBuckets[key] = existing
+                } else {
+                    authorBuckets[key] = (handle: handle, members: [card])
+                    orderedEntries.append(.author(key))
+                }
+            } else {
+                orderedEntries.append(.passthrough(card))
+            }
+        }
+
+        var result: [GroupCardModel] = []
+        result.reserveCapacity(orderedEntries.count)
+
+        for entry in orderedEntries {
+            switch entry {
+            case .passthrough(let card):
+                result.append(card)
+            case .author(let key):
+                guard let bucket = authorBuckets[key], !bucket.members.isEmpty else { continue }
+                result.append(makeAuthorGroupCard(handle: bucket.handle, members: bucket.members, locale: locale))
+            }
+        }
+
+        // Keep pinned cards first while preserving relative order within pinned and unpinned sets.
+        let pinned = result.filter(\.isPinned)
+        let unpinned = result.filter { !$0.isPinned }
+        return pinned + unpinned
+    }
+
+    private static func makeAuthorGroupCard(
+        handle: String,
+        members: [GroupCardModel],
+        locale: Locale
+    ) -> GroupCardModel {
+        let showsSkillSourceTitles = members.count > 1
+        var combinedSkills: [GroupCardSkill] = []
+        combinedSkills.reserveCapacity(members.reduce(0) { $0 + $1.skills.count })
+        for member in members {
+            for skill in member.skills {
+                combinedSkills.append(
+                    GroupCardSkill(
+                        id: skill.id,
+                        label: skill.label,
+                        description: skill.description,
+                        isEnabled: skill.isEnabled,
+                        sourceId: skill.sourceId ?? member.id,
+                        sourceTitle: showsSkillSourceTitles ? (skill.sourceTitle ?? member.title) : skill.sourceTitle,
+                        highlightQuery: skill.highlightQuery,
+                        privateNote: skill.privateNote
+                    )
+                )
+            }
+        }
+
+        let enabledSkillCount = combinedSkills.filter(\.isEnabled).count
+        let skillSelection: SelectionState
+        if combinedSkills.isEmpty || enabledSkillCount == 0 {
+            skillSelection = .empty
+        } else if enabledSkillCount == combinedSkills.count {
+            skillSelection = .full
+        } else {
+            skillSelection = .partial
+        }
+
+        let controllableMembers = members.filter { !$0.isExternalOwnership }
+        let targetTemplates = controllableMembers.first?.targets ?? []
+        let aggregatedTargets: [GroupCardTarget] = targetTemplates.map { template in
+            let states = controllableMembers.map { member -> TargetSelectionTriState in
+                member.targets.first(where: { $0.id == template.id })?.selectionState ?? .none
+            }
+            let resolvedState: TargetSelectionTriState
+            if states.allSatisfy({ $0 == .all }) {
+                resolvedState = .all
+            } else if states.allSatisfy({ $0 == .none }) {
+                resolvedState = .none
+            } else {
+                resolvedState = .partial
+            }
+            return GroupCardTarget(
+                id: template.id,
+                label: template.label,
+                shortLabel: template.shortLabel,
+                isEnabled: resolvedState != .none,
+                selectionState: resolvedState
+            )
+        }
+
+        let targetSelection: SelectionState
+        if aggregatedTargets.isEmpty {
+            targetSelection = .empty
+        } else {
+            let allCount = aggregatedTargets.filter { $0.selectionState == .all }.count
+            let partialCount = aggregatedTargets.filter { $0.selectionState == .partial }.count
+            if allCount == aggregatedTargets.count {
+                targetSelection = .full
+            } else if allCount == 0 && partialCount == 0 {
+                targetSelection = .empty
+            } else {
+                targetSelection = .partial
+            }
+        }
+
+        let health: String
+        if members.contains(where: { $0.health.uppercased() == "ERROR" }) {
+            health = "ERROR"
+        } else if members.contains(where: { $0.health.uppercased() == "WARNING" }) {
+            health = "WARNING"
+        } else {
+            health = members.first?.health ?? "HEALTHY"
+        }
+
+        let saveState: SaveState
+        if let saving = members.first(where: { $0.saveState.phase == .saving }) {
+            saveState = saving.saveState
+        } else if let failed = members.first(where: { $0.saveState.phase == .failed }) {
+            saveState = failed.saveState
+        } else if let saved = members.first(where: { $0.saveState.phase == .saved }) {
+            saveState = saved.saveState
+        } else {
+            saveState = SaveState(phase: .idle, detail: nil)
+        }
+
+        let downloadCounts = members.compactMap(\.stats.downloadCount)
+        let starCounts = members.compactMap(\.stats.starCount)
+        let ownerSlug = handle.hasPrefix("@") ? String(handle.dropFirst()) : handle
+        let allGitHub = members.allSatisfy {
+            ($0.stats.githubURL?.lowercased().contains("github.com") == true)
+                || $0.sourceLocator.lowercased().contains("github.com")
+        }
+        let githubURL: String? = members.count == 1
+            ? members[0].stats.githubURL
+            : (allGitHub && !ownerSlug.isEmpty ? "https://github.com/\(ownerSlug)" : nil)
+
+        let byline: String = members.count == 1
+            ? members[0].title
+            : L10n.string("home.grouping.author_counts", locale: locale, arguments: [members.count, combinedSkills.count])
+
+        let isExternalOnly = controllableMembers.isEmpty && members.allSatisfy(\.isExternalOwnership)
+
+        return GroupCardModel(
+            id: AuthorGroupingResolver.authorGroupId(for: handle),
+            title: handle,
+            showsRecentlyUpdatedIndicator: members.contains(where: \.showsRecentlyUpdatedIndicator),
+            originalDisplayName: handle,
+            byline: byline,
+            headerMetaLine: isExternalOnly ? members.first?.headerMetaLine : nil,
+            groupPath: members.count == 1 ? members[0].groupPath : nil,
+            sourceKind: "author-group",
+            sourceLocator: members.count == 1 ? members[0].sourceLocator : "author://\(ownerSlug)",
+            isPinned: members.contains(where: \.isPinned),
+            health: health,
+            warningCount: members.reduce(0) { $0 + $1.warningCount },
+            errorCount: members.reduce(0) { $0 + $1.errorCount },
+            updateStatus: members.first(where: { $0.updateStatus != nil })?.updateStatus,
+            skillSelection: skillSelection,
+            targetSelection: targetSelection,
+            stats: GroupCardStats(
+                downloadCount: downloadCounts.isEmpty ? nil : downloadCounts.reduce(0, +),
+                starCount: starCounts.isEmpty ? nil : starCounts.reduce(0, +),
+                githubURL: githubURL,
+                localPath: members.count == 1 ? members[0].stats.localPath : nil
+            ),
+            skillsLoading: members.contains(where: \.skillsLoading),
+            targetsLoading: members.contains(where: \.targetsLoading),
+            skills: combinedSkills,
+            targets: aggregatedTargets,
+            saveState: saveState,
+            privateNote: members.count == 1 ? members[0].privateNote : nil,
+            resolvedAuthor: handle,
+            memberSourceIds: members.map(\.id),
+            localMode: members.count == 1 ? members[0].localMode : nil,
+            availability: members.count == 1 ? members[0].availability : nil,
+            duplicateLeafs: members.flatMap(\.duplicateLeafs),
+            virtualGroupMeta: nil,
+            movedOutLeafCount: members.reduce(0) { $0 + $1.movedOutLeafCount },
+            movedOutGroups: [],
+            legacyFrozenCollection: false,
+            isExternalOwnership: isExternalOnly
+        )
+    }
+
+    static func authorGroupedSections(
+        from cards: [GroupCardModel],
+        collapsedAuthorKeys: Set<String>
+    ) -> [HomeAuthorSection] {
+        let normalizedCollapsed = Set(collapsedAuthorKeys.map { AuthorGroupingResolver.normalizedAuthorKey($0) })
+        var pinnedCards: [GroupCardModel] = []
+        var authorBuckets: [String: (display: String, cards: [GroupCardModel])] = [:]
+        var authorOrder: [String] = []
+        var standaloneCards: [GroupCardModel] = []
+
+        for card in cards {
+            if card.isPinned {
+                pinnedCards.append(card)
+                continue
+            }
+            if card.isVirtualGroup || card.isLegacyFrozenCollection {
+                standaloneCards.append(card)
+                continue
+            }
+            if let author = card.resolvedAuthor,
+               let normalizedDisplay = AuthorGroupingResolver.normalizedAuthorHandle(author) {
+                let key = AuthorGroupingResolver.normalizedAuthorKey(normalizedDisplay)
+                if var existing = authorBuckets[key] {
+                    existing.cards.append(card)
+                    authorBuckets[key] = existing
+                } else {
+                    authorBuckets[key] = (normalizedDisplay, [card])
+                    authorOrder.append(key)
+                }
+            } else {
+                standaloneCards.append(card)
+            }
+        }
+
+        var sections: [HomeAuthorSection] = []
+        if !pinnedCards.isEmpty {
+            sections.append(
+                HomeAuthorSection(
+                    id: "section:pinned",
+                    kind: .pinned,
+                    authorHandle: nil,
+                    cards: pinnedCards,
+                    isCollapsed: false
+                )
+            )
+        }
+
+        let sortedAuthorKeys = authorOrder.sorted { lhs, rhs in
+            let leftDisplay = authorBuckets[lhs]?.display ?? lhs
+            let rightDisplay = authorBuckets[rhs]?.display ?? rhs
+            return leftDisplay.localizedCaseInsensitiveCompare(rightDisplay) == .orderedAscending
+        }
+        for key in sortedAuthorKeys {
+            guard let bucket = authorBuckets[key] else { continue }
+            sections.append(
+                HomeAuthorSection(
+                    id: "author:\(key)",
+                    kind: .author(key),
+                    authorHandle: bucket.display,
+                    cards: bucket.cards,
+                    isCollapsed: normalizedCollapsed.contains(key)
+                )
+            )
+        }
+
+        if !standaloneCards.isEmpty {
+            sections.append(
+                HomeAuthorSection(
+                    id: "section:standalone",
+                    kind: .standalone,
+                    authorHandle: nil,
+                    cards: standaloneCards,
+                    isCollapsed: false
+                )
+            )
+        }
+
+        return sections
     }
 
     func groupTags(for sourceId: String, locale: Locale) -> [GroupTagDisplayItem] {
@@ -372,6 +719,18 @@ final class HomeScreenContainer {
         groupTagController.hasTags(forSourceId: sourceId, locale: locale)
     }
 
+    func canAddTag(forSourceIds sourceIds: [String], locale: Locale) -> Bool {
+        groupTagController.canAddTag(forSourceIds: sourceIds, locale: locale)
+    }
+
+    func tagSuggestions(forSourceIds memberSourceIds: [String], locale: Locale) -> [GroupTagDisplayItem] {
+        groupTagController.tagSuggestions(
+            sourceIds: mainViewModel.sourceIds,
+            forMemberSourceIds: memberSourceIds,
+            locale: locale
+        )
+    }
+
     func addCustomTag(_ title: String, accent: DesktopAccentColor?, toSourceId sourceId: String, locale: Locale) -> GroupTagMutationResult {
         let result = groupTagController.addCustomTag(title, accent: accent, toSourceId: sourceId, locale: locale)
         if let message = result.toastMessage(locale: locale) {
@@ -380,14 +739,27 @@ final class HomeScreenContainer {
         return result
     }
 
-    func addCustomTag(_ title: String, toSourceIds sourceIds: [String], locale: Locale) {
-        for sourceId in sourceIds {
-            _ = addCustomTag(title, accent: nil, toSourceId: sourceId, locale: locale)
+    func addCustomTag(_ title: String, accent: DesktopAccentColor?, toSourceIds sourceIds: [String], locale: Locale) -> GroupTagMutationResult {
+        let result = groupTagController.addCustomTag(title, accent: accent, toSourceIds: sourceIds, locale: locale)
+        if let message = result.toastMessage(locale: locale) {
+            mainViewModel.presentToast(message: message)
         }
+        return result
+    }
+
+    func addCustomTag(_ title: String, toSourceIds sourceIds: [String], locale: Locale) {
+        _ = addCustomTag(title, accent: nil, toSourceIds: sourceIds, locale: locale)
     }
 
     func removeCustomTag(_ tagID: String, fromSourceId sourceId: String, locale: Locale) {
         let result = groupTagController.removeCustomTag(tagID, fromSourceId: sourceId, locale: locale)
+        if let message = result.toastMessage(locale: locale) {
+            mainViewModel.presentToast(message: message)
+        }
+    }
+
+    func removeCustomTag(_ tagID: String, fromSourceIds sourceIds: [String], locale: Locale) {
+        let result = groupTagController.removeCustomTag(tagID, fromSourceIds: sourceIds, locale: locale)
         if let message = result.toastMessage(locale: locale) {
             mainViewModel.presentToast(message: message)
         }

@@ -305,14 +305,23 @@ struct EditableGroupTagSection: View {
     }
 
     private func tagTextLabel(_ item: GroupTagDisplayItem) -> some View {
-        Text("#\(item.title)")
-            .font(.system(size: fontSize, weight: .regular))
-            .foregroundStyle(AppTheme.brand(for: item.accent, in: theme))
+        let tagColor = AppTheme.brand(for: item.accent, in: theme)
+        return Text("#\(item.title)")
+            .font(.system(size: fontSize, weight: .medium))
+            .foregroundStyle(tagColor)
             .lineLimit(1)
             .fixedSize(horizontal: true, vertical: false)
             .padding(.horizontal, GroupCardTagMetrics.horizontalPadding)
             .padding(.vertical, GroupCardTagMetrics.verticalPadding)
-            .contentShape(Rectangle())
+            .background(
+                Capsule()
+                    .fill(tagColor.opacity(theme == .dark ? 0.20 : 0.11))
+            )
+            .overlay {
+                Capsule()
+                    .stroke(tagColor.opacity(theme == .dark ? 0.36 : 0.22), lineWidth: 0.6)
+            }
+            .contentShape(Capsule())
     }
 
     private func tagPill(_ item: GroupTagDisplayItem, showsDeleteControl: Bool) -> some View {

@@ -8,6 +8,11 @@ struct SettingsView: View {
     @State private var isTargetingAgentListEnd = false
     @State private var draggingAgentTargetId: String?
     @State private var isUpdateDetailPresented = false
+    @State private var isAddAIProviderPresented = false
+    @State private var selectedAIProviderId: String?
+    @State private var pendingAIProviderIdToOpen: String?
+    @State private var isAIProcessingStepsExpanded = false
+    @State private var aiModelActionError: String?
     @Bindable var viewModel: SettingsViewModel
 
     var theme: DesktopThemeMode = .light
@@ -20,6 +25,11 @@ struct SettingsView: View {
     private enum DropdownKind: Hashable {
         case accent
         case language
+        case aiDefaultModel
+        case aiSummaryModel
+        case aiTranslationModel
+        case aiTagsModel
+        case aiTargetLanguage
         case skillUpdateInterval
     }
 
@@ -133,6 +143,33 @@ struct SettingsView: View {
         }
     }
 
+    private var aiTargetLanguageOptions: [DropdownOption] {
+        AiTargetLanguageOption.allCases.map { option in
+            DropdownOption(
+                id: option.rawValue,
+                title: t("settings.option.ai_language.\(option.rawValue)"),
+                swatch: nil
+            )
+        }
+    }
+
+    private var aiModelsSectionZIndex: Double {
+        switch openDropdown {
+        case .aiDefaultModel, .aiSummaryModel, .aiTranslationModel, .aiTagsModel, .aiTargetLanguage:
+            return 20
+        default:
+            return 0
+        }
+    }
+
+    private var selectedAIProvider: AiProviderView? {
+        guard let selectedAIProviderId,
+              let aiModels = viewModel.aiModels else {
+            return nil
+        }
+        return aiModels.snapshot.providers.first(where: { $0.id == selectedAIProviderId })
+    }
+
     private var skillSourceUpdatesSectionZIndex: Double {
         openDropdown == .skillUpdateInterval ? 20 : 0
     }
@@ -149,9 +186,67 @@ struct SettingsView: View {
     var body: some View {
         customContent
             .task { await viewModel.updater.check(trigger: .settingsOpened) }
+            .task { await viewModel.aiModels?.loadSnapshot() }
+            .onAppear {
+                consumePendingAIModelsSheetPresentation()
+            }
+            .onChange(of: viewModel.shouldPresentAIModelsSheet) { _, shouldPresent in
+                if shouldPresent {
+                    consumePendingAIModelsSheetPresentation()
+                }
+            }
             .sheet(isPresented: $isUpdateDetailPresented) {
                 DesktopUpdateDetailView(viewModel: viewModel, theme: theme, onClose: { isUpdateDetailPresented = false })
                     .environment(\.locale, locale)
+            }
+            .sheet(
+                isPresented: $isAddAIProviderPresented,
+                onDismiss: {
+                    if let pendingId = pendingAIProviderIdToOpen {
+                        pendingAIProviderIdToOpen = nil
+                        selectedAIProviderId = pendingId
+                    }
+                }
+            ) {
+                if let aiModels = viewModel.aiModels {
+                    AIAddProviderSheet(
+                        viewModel: aiModels,
+                        theme: theme,
+                        accent: currentAccent,
+                        isEmbedded: false,
+                        onDismiss: { isAddAIProviderPresented = false },
+                        onSelectProvider: { providerId in
+                            pendingAIProviderIdToOpen = providerId
+                            isAddAIProviderPresented = false
+                        }
+                    )
+                    .frame(minWidth: 640, minHeight: 520)
+                    .environment(\.locale, locale)
+                }
+            }
+            .sheet(isPresented: Binding(
+                get: { selectedAIProvider != nil },
+                set: { presented in
+                    if !presented {
+                        selectedAIProviderId = nil
+                    }
+                }
+            )) {
+                if let aiModels = viewModel.aiModels, let provider = selectedAIProvider {
+                    AIProviderDetailView(
+                        viewModel: aiModels,
+                        provider: provider,
+                        preset: aiModels.snapshot.preset(for: provider.presetId),
+                        theme: theme,
+                        accent: currentAccent,
+                        isEmbedded: false,
+                        presentationStyle: .modalSheet,
+                        onBack: { selectedAIProviderId = nil },
+                        onDeleted: { selectedAIProviderId = nil }
+                    )
+                    .frame(minWidth: 680, minHeight: 560)
+                    .environment(\.locale, locale)
+                }
             }
     }
 
@@ -161,7 +256,7 @@ struct SettingsView: View {
                 settingsSection(
                     title: t("settings.section.appearance_display"),
                     rows: {
-                        settingsRow(title: t("settings.row.theme.title"), description: t("settings.row.theme.description")) {
+                        settingsRow(title: t("settings.row.theme.title")) {
                             SkillFlowSegmentedControl(
                                 selection: $viewModel.themeModeRawValue,
                                 options: [
@@ -177,7 +272,6 @@ struct SettingsView: View {
 
                         settingsRow(
                             title: t("settings.row.accent.title"),
-                            description: t("settings.row.accent.description"),
                             elevated: openDropdown == .accent
                         ) {
                             dropdownControl(
@@ -192,7 +286,6 @@ struct SettingsView: View {
 
                         settingsRow(
                             title: t("settings.row.language.title"),
-                            description: t("settings.row.language.description"),
                             elevated: openDropdown == .language
                         ) {
                             dropdownControl(
@@ -205,7 +298,7 @@ struct SettingsView: View {
                             )
                         }
 
-                        settingsRow(title: t("settings.row.home_card_density.title"), description: t("settings.row.home_card_density.description")) {
+                        settingsRow(title: t("settings.row.home_card_density.title")) {
                             SkillFlowSegmentedControl(
                                 selection: $viewModel.homeCardDensityRawValue,
                                 options: [
@@ -219,7 +312,7 @@ struct SettingsView: View {
                             .frame(width: controlColumnWidth)
                         }
 
-                        settingsRow(title: t("settings.row.menu_card_density.title"), description: t("settings.row.menu_card_density.description")) {
+                        settingsRow(title: t("settings.row.menu_card_density.title")) {
                             SkillFlowSegmentedControl(
                                 selection: $viewModel.menuCardDensityRawValue,
                                 options: [
@@ -238,11 +331,18 @@ struct SettingsView: View {
 
                 settingsSection(
                     title: t("settings.section.agent_display"),
-                    description: t("settings.section.agent_display.description"),
                     rows: {
                         agentDisplayRows
                     }
                 )
+
+                settingsSection(
+                    title: t("settings.section.ai_models"),
+                    rows: {
+                        aiModelsSectionRows
+                    }
+                )
+                .zIndex(aiModelsSectionZIndex)
 
                 settingsSection(
                     title: t("settings.section.skill_sync_updates"),
@@ -292,7 +392,6 @@ struct SettingsView: View {
 
                             settingsRow(
                                 title: t("settings.row.skill_updates.interval.title"),
-                                description: t("settings.row.skill_updates.interval.description"),
                                 elevated: openDropdown == .skillUpdateInterval
                             ) {
                                 dropdownControl(
@@ -511,7 +610,7 @@ struct SettingsView: View {
                             .foregroundStyle(AppTheme.textMuted(for: theme))
                         }
 
-                        settingsRow(title: t("settings.row.launch_at_login.title"), description: t("settings.row.launch_at_login.description")) {
+                        settingsRow(title: t("settings.row.launch_at_login.title")) {
                             Toggle(t("settings.row.launch_at_login.title"), isOn: $viewModel.autoLaunch)
                                 .toggleStyle(SkillFlowSwitchToggleStyle(theme: theme, accent: currentAccent))
                         }
@@ -535,8 +634,549 @@ struct SettingsView: View {
         .environment(\.colorScheme, colorScheme)
     }
 
+    private func consumePendingAIModelsSheetPresentation() {
+        guard viewModel.shouldPresentAIModelsSheet else { return }
+        viewModel.shouldPresentAIModelsSheet = false
+        if viewModel.aiModels != nil {
+            isAddAIProviderPresented = true
+        }
+    }
+
     private func t(_ key: String, _ arguments: CVarArg...) -> String {
         L10n.string(key, locale: locale, arguments: arguments)
+    }
+
+    @ViewBuilder
+    private var aiModelsSectionRows: some View {
+        let aiModels = viewModel.aiModels
+        let bindings = aiModels?.snapshot.settings.featureBindings ?? AiFeatureBindings()
+        let enabledModelOptions = aiModels?.snapshot.enabledModelOptions ?? []
+        let selectedLanguageValue = aiModels?.targetLanguageSettingValue ?? AiTargetLanguageOption.followUI.rawValue
+
+        if let errorMessage = aiModelActionError ?? aiModels?.lastError {
+            HStack(spacing: 8) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(AppTheme.statusError(for: theme))
+                Text(errorMessage)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(AppTheme.textPrimary(for: theme))
+                    .lineLimit(2)
+                Spacer(minLength: 8)
+                Button {
+                    aiModelActionError = nil
+                    aiModels?.lastError = nil
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(AppTheme.textMuted(for: theme))
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7)
+            .background(AppTheme.statusError(for: theme).opacity(theme == .dark ? 0.16 : 0.10))
+            .clipShape(RoundedRectangle(cornerRadius: 8))
+        }
+
+        // 1. Default Model (always visible, uniform settingsRow height)
+        settingsRow(
+            title: t("ai.models.default_model"),
+            description: t("ai.models.default_model.description"),
+            elevated: openDropdown == .aiDefaultModel
+        ) {
+            aiModelDropdownControl(
+                kind: .aiDefaultModel,
+                selectedRef: bindings.defaultModelId,
+                emptyLabel: t("ai.models.none_selected"),
+                allowClearToUseDefault: false,
+                options: enabledModelOptions,
+                isDisabled: aiModels == nil
+            ) { ref in
+                performAIModelMutation {
+                    try await aiModels?.updateSettings(defaultModelId: .some(ref))
+                }
+            }
+        }
+
+        // 2. Processing Steps (uniform row height, right chevron only, click to expand/collapse)
+        Button {
+            withAnimation(.easeInOut(duration: 0.16)) {
+                if isAIProcessingStepsExpanded,
+                   openDropdown == .aiSummaryModel || openDropdown == .aiTranslationModel || openDropdown == .aiTagsModel {
+                    openDropdown = nil
+                }
+                isAIProcessingStepsExpanded.toggle()
+            }
+        } label: {
+            HStack(alignment: .center, spacing: 16) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(t("ai.models.feature_overrides.title"))
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(AppTheme.textPrimary(for: theme))
+                    Text(t("ai.models.feature_overrides.description"))
+                        .font(.system(size: 11, weight: .regular))
+                        .foregroundStyle(AppTheme.textMuted(for: theme))
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+                Image(systemName: isAIProcessingStepsExpanded ? "chevron.up" : "chevron.down")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(AppTheme.textMuted(for: theme))
+                    .frame(width: 28, height: 28)
+                    .padding(.trailing, 2)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+
+        if isAIProcessingStepsExpanded {
+            VStack(alignment: .leading, spacing: 10) {
+                settingsRow(
+                    title: t("ai.models.feature.summary"),
+                    elevated: openDropdown == .aiSummaryModel
+                ) {
+                    aiModelDropdownControl(
+                        kind: .aiSummaryModel,
+                        selectedRef: bindings.summaryModelId,
+                        emptyLabel: t("ai.models.use_default"),
+                        allowClearToUseDefault: true,
+                        options: enabledModelOptions,
+                        isDisabled: aiModels == nil
+                    ) { ref in
+                        performAIModelMutation {
+                            try await aiModels?.updateSettings(summaryModelId: .some(ref))
+                        }
+                    }
+                }
+
+                settingsRow(
+                    title: t("ai.models.feature.translation"),
+                    elevated: openDropdown == .aiTranslationModel
+                ) {
+                    aiModelDropdownControl(
+                        kind: .aiTranslationModel,
+                        selectedRef: bindings.translationModelId,
+                        emptyLabel: t("ai.models.use_default"),
+                        allowClearToUseDefault: true,
+                        options: enabledModelOptions,
+                        isDisabled: aiModels == nil
+                    ) { ref in
+                        performAIModelMutation {
+                            try await aiModels?.updateSettings(translationModelId: .some(ref))
+                        }
+                    }
+                }
+
+                settingsRow(
+                    title: t("ai.models.feature.tags"),
+                    elevated: openDropdown == .aiTagsModel
+                ) {
+                    aiModelDropdownControl(
+                        kind: .aiTagsModel,
+                        selectedRef: bindings.tagsModelId,
+                        emptyLabel: t("ai.models.use_default"),
+                        allowClearToUseDefault: true,
+                        options: enabledModelOptions,
+                        isDisabled: aiModels == nil
+                    ) { ref in
+                        performAIModelMutation {
+                            try await aiModels?.updateSettings(tagsModelId: .some(ref))
+                        }
+                    }
+                }
+            }
+            .padding(.leading, 14)
+            .overlay(alignment: .leading) {
+                Rectangle()
+                    .fill(AppTheme.cardBorder(for: theme))
+                    .frame(width: 1.5)
+                    .padding(.vertical, 2)
+            }
+            .zIndex(
+                (openDropdown == .aiSummaryModel || openDropdown == .aiTranslationModel || openDropdown == .aiTagsModel)
+                    ? 25
+                    : 0
+            )
+        }
+
+        // 3. Target Language
+        settingsRow(
+            title: t("settings.row.ai_target_language.title"),
+            description: t("settings.row.ai_target_language.description"),
+            elevated: openDropdown == .aiTargetLanguage
+        ) {
+            dropdownControl(
+                kind: .aiTargetLanguage,
+                selectionTitle: t("settings.option.ai_language.\(selectedLanguageValue)"),
+                selectionSwatch: nil,
+                options: aiTargetLanguageOptions,
+                selectedId: selectedLanguageValue,
+                onSelect: { selected in
+                    guard let aiModels else { return }
+                    Task {
+                        try? await aiModels.updateSettings(targetLanguage: .some(selected))
+                    }
+                }
+            )
+            .disabled(aiModels == nil)
+            .opacity(aiModels == nil ? 0.5 : 1)
+        }
+
+        // 4. Auto-draft Notes on Import
+        settingsRow(
+            title: t("settings.row.ai_auto_notes.title"),
+            description: t("settings.row.ai_auto_notes.description")
+        ) {
+            Toggle(t("settings.row.ai_auto_notes.title"), isOn: Binding(
+                get: { aiModels?.autoDraftNotesOnImport ?? false },
+                set: { enabled in
+                    guard let aiModels else { return }
+                    Task {
+                        try? await aiModels.updateSettings(autoDraftNotesOnImport: enabled)
+                    }
+                }
+            ))
+            .toggleStyle(SkillFlowSwitchToggleStyle(theme: theme, accent: currentAccent))
+            .disabled(aiModels == nil)
+            .opacity(aiModels == nil ? 0.5 : 1)
+        }
+
+        // 5. AI Tag Suggestions
+        settingsRow(
+            title: t("settings.row.ai_tag_suggestions.title"),
+            description: t("settings.row.ai_tag_suggestions.description")
+        ) {
+            Toggle(t("settings.row.ai_tag_suggestions.title"), isOn: Binding(
+                get: { aiModels?.enableTagSuggestions ?? false },
+                set: { enabled in
+                    guard let aiModels else { return }
+                    Task {
+                        try? await aiModels.updateSettings(enableTagSuggestions: enabled)
+                    }
+                }
+            ))
+            .toggleStyle(SkillFlowSwitchToggleStyle(theme: theme, accent: currentAccent))
+            .disabled(aiModels == nil)
+            .opacity(aiModels == nil ? 0.5 : 1)
+        }
+
+        // 6. Providers List (below AI Tag Suggestions; single row when empty; modal sheet on add/open)
+        if let aiModels {
+            Divider()
+                .overlay(AppTheme.cardBorder(for: theme))
+
+            aiProvidersListSection(aiModels: aiModels)
+        }
+    }
+
+    @ViewBuilder
+    private func aiProvidersListSection(aiModels: AIModelsViewModel) -> some View {
+        let providers = aiModels.snapshot.providers
+        if providers.isEmpty {
+            HStack(alignment: .center, spacing: 10) {
+                Text(t("ai.models.providers.title"))
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(AppTheme.textPrimary(for: theme))
+
+                Text(t("ai.models.empty.title"))
+                    .font(.system(size: 12))
+                    .foregroundStyle(AppTheme.textMuted(for: theme))
+                    .lineLimit(1)
+
+                if aiModels.isLoading {
+                    ProgressView()
+                        .controlSize(.mini)
+                }
+
+                Spacer(minLength: 8)
+
+                addAIProviderButton
+            }
+            .frame(minHeight: Self.actionControlHeight)
+        } else {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(alignment: .center, spacing: 10) {
+                    Text(t("ai.models.providers.title"))
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(AppTheme.textPrimary(for: theme))
+
+                    if aiModels.isLoading {
+                        ProgressView()
+                            .controlSize(.mini)
+                    }
+
+                    Spacer(minLength: 8)
+
+                    addAIProviderButton
+                }
+
+                VStack(spacing: 8) {
+                    ForEach(providers) { provider in
+                        AIProviderRow(
+                            provider: provider,
+                            theme: theme,
+                            accent: currentAccent,
+                            locale: locale,
+                            isEmbedded: true,
+                            onOpen: {
+                                openDropdown = nil
+                                selectedAIProviderId = provider.id
+                            },
+                            onToggle: { enabled in
+                                performAIModelMutation {
+                                    try await aiModels.toggleProvider(providerId: provider.id, enabled: enabled)
+                                }
+                            }
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private var addAIProviderButton: some View {
+        Button {
+            openDropdown = nil
+            isAddAIProviderPresented = true
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: "plus")
+                    .font(.system(size: 11, weight: .bold))
+                Text(t("ai.models.add_provider"))
+                    .font(.system(size: 12, weight: .semibold))
+            }
+            .foregroundStyle(AppTheme.textPrimary(for: theme))
+            .padding(.horizontal, 11)
+            .frame(height: 30)
+            .background(Self.controlBackground(for: .pageBackground, theme: theme))
+            .clipShape(RoundedRectangle(cornerRadius: 8))
+            .overlay {
+                RoundedRectangle(cornerRadius: 8)
+                    .stroke(AppTheme.cardBorder(for: theme), lineWidth: 0.5)
+            }
+        }
+        .buttonStyle(.plain)
+        .desktopMotionButton(kind: .primary, theme: theme, accent: currentAccent, isEnabled: true)
+    }
+
+    @ViewBuilder
+    private func aiModelDropdownControl(
+        kind: DropdownKind,
+        selectedRef: String?,
+        emptyLabel: String,
+        allowClearToUseDefault: Bool,
+        options: [AiEnabledModelOption],
+        isDisabled: Bool,
+        onSelect: @escaping (String?) -> Void
+    ) -> some View {
+        let trimmedSelected = selectedRef?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let activeOption = trimmedSelected.flatMap { ref in
+            options.first(where: { $0.ref == ref })
+        }
+        let isUnset = trimmedSelected == nil || trimmedSelected?.isEmpty == true
+        let displayTitle: String = {
+            if let activeOption {
+                return activeOption.modelId
+            }
+            if let trimmedSelected, !trimmedSelected.isEmpty {
+                return trimmedSelected
+            }
+            return emptyLabel
+        }()
+        let menuWidth: CGFloat = 276
+
+        Button {
+            openDropdown = openDropdown == kind ? nil : kind
+        } label: {
+            HStack(spacing: 7) {
+                if let activeOption {
+                    ProviderIconView(
+                        iconKey: activeOption.providerIcon,
+                        presetId: activeOption.presetId,
+                        size: 14,
+                        theme: theme
+                    )
+                }
+
+                Text(displayTitle)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(isUnset ? AppTheme.textMuted(for: theme) : AppTheme.textPrimary(for: theme))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+
+                if activeOption?.needsApiKey == true {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(AppTheme.statusWarning(for: theme))
+                        .help(t("ai.models.status.needs_config"))
+                }
+
+                Spacer(minLength: 6)
+
+                Image(systemName: openDropdown == kind ? "chevron.up" : "chevron.down")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(AppTheme.textMuted(for: theme))
+            }
+            .padding(.horizontal, 10)
+            .frame(width: dropdownControlWidth, height: Self.actionControlHeight, alignment: .leading)
+            .background(Self.controlBackground(for: .pageBackground, theme: theme))
+            .clipShape(RoundedRectangle(cornerRadius: 8))
+            .overlay {
+                RoundedRectangle(cornerRadius: 8)
+                    .stroke(AppTheme.cardBorder(for: theme), lineWidth: 0.5)
+            }
+        }
+        .buttonStyle(.plain)
+        .disabled(isDisabled)
+        .opacity(isDisabled ? 0.5 : 1)
+        .desktopMotionButton(
+            kind: .primary,
+            theme: theme,
+            accent: currentAccent,
+            isEnabled: !isDisabled,
+            isActive: openDropdown == kind
+        )
+        .overlay(alignment: .topTrailing) {
+            if openDropdown == kind {
+                VStack(alignment: .leading, spacing: 4) {
+                    if allowClearToUseDefault {
+                        Button {
+                            onSelect(nil)
+                            openDropdown = nil
+                        } label: {
+                            HStack(spacing: 8) {
+                                Text(emptyLabel)
+                                    .font(.system(size: 12, weight: .medium))
+                                    .foregroundStyle(AppTheme.textPrimary(for: theme))
+                                    .lineLimit(1)
+
+                                Spacer(minLength: 8)
+
+                                if isUnset {
+                                    Image(systemName: "checkmark")
+                                        .font(.system(size: 10, weight: .bold))
+                                        .foregroundStyle(AppTheme.brand(for: currentAccent, in: theme))
+                                }
+                            }
+                            .padding(.horizontal, 10)
+                            .frame(width: menuWidth, height: 30, alignment: .leading)
+                            .background(isUnset ? AppTheme.toolbarButtonBackground(for: theme) : Color.clear)
+                            .clipShape(RoundedRectangle(cornerRadius: 7))
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+
+                        if !options.isEmpty {
+                            Divider()
+                                .overlay(AppTheme.cardBorder(for: theme))
+                                .padding(.horizontal, 4)
+                        }
+                    }
+
+                    if options.isEmpty && !allowClearToUseDefault {
+                        Text(t("ai.models.none_selected"))
+                            .font(.system(size: 12))
+                            .foregroundStyle(AppTheme.textMuted(for: theme))
+                            .padding(.horizontal, 10)
+                            .frame(width: menuWidth, height: 30, alignment: .leading)
+                    } else if !options.isEmpty {
+                        if options.count > 7 {
+                            ScrollView(.vertical, showsIndicators: true) {
+                                aiModelDropdownOptionsList(
+                                    options: options,
+                                    selectedRef: trimmedSelected,
+                                    menuWidth: menuWidth,
+                                    onSelect: onSelect
+                                )
+                            }
+                            .frame(height: 240)
+                        } else {
+                            aiModelDropdownOptionsList(
+                                options: options,
+                                selectedRef: trimmedSelected,
+                                menuWidth: menuWidth,
+                                onSelect: onSelect
+                            )
+                        }
+                    }
+                }
+                .padding(6)
+                .background(Self.controlBackground(for: .pageBackground, theme: theme))
+                .clipShape(RoundedRectangle(cornerRadius: 10))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 10)
+                        .stroke(AppTheme.cardBorder(for: theme), lineWidth: 0.5)
+                }
+                .shadow(color: AppTheme.softShadow(for: theme), radius: 12, y: 6)
+                .offset(y: 38)
+            }
+        }
+        .frame(width: dropdownControlWidth, alignment: .trailing)
+        .zIndex(openDropdown == kind ? 10 : 0)
+    }
+
+    private func aiModelDropdownOptionsList(
+        options: [AiEnabledModelOption],
+        selectedRef: String?,
+        menuWidth: CGFloat,
+        onSelect: @escaping (String?) -> Void
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            ForEach(options) { option in
+                let isSelected = option.ref == selectedRef
+                Button {
+                    onSelect(option.ref)
+                    openDropdown = nil
+                } label: {
+                    HStack(spacing: 8) {
+                        ProviderIconView(
+                            iconKey: option.providerIcon,
+                            presetId: option.presetId,
+                            size: 14,
+                            theme: theme
+                        )
+
+                        Text(option.displayLabel)
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(AppTheme.textPrimary(for: theme))
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+
+                        Spacer(minLength: 8)
+
+                        if option.needsApiKey {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .font(.system(size: 9.5, weight: .semibold))
+                                .foregroundStyle(AppTheme.statusWarning(for: theme))
+                        }
+
+                        if isSelected {
+                            Image(systemName: "checkmark")
+                                .font(.system(size: 10, weight: .bold))
+                                .foregroundStyle(AppTheme.brand(for: currentAccent, in: theme))
+                        }
+                    }
+                    .padding(.horizontal, 10)
+                    .frame(width: menuWidth, height: 30, alignment: .leading)
+                    .background(isSelected ? AppTheme.toolbarButtonBackground(for: theme) : Color.clear)
+                    .clipShape(RoundedRectangle(cornerRadius: 7))
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+
+    private func performAIModelMutation(_ operation: @escaping @MainActor () async throws -> Void) {
+        Task {
+            do {
+                try await operation()
+                aiModelActionError = nil
+            } catch {
+                aiModelActionError = error.localizedDescription
+            }
+        }
     }
 
     private var updatePhase: UpdatePhase {
@@ -810,7 +1450,7 @@ struct SettingsView: View {
 
     private func settingsRow<Control: View>(
         title: String,
-        description: String,
+        description: String? = nil,
         elevated: Bool = false,
         controlWidth: CGFloat? = nil,
         @ViewBuilder control: () -> Control
@@ -820,9 +1460,11 @@ struct SettingsView: View {
                 Text(title)
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(AppTheme.textPrimary(for: theme))
-                Text(description)
-                    .font(.system(size: 11, weight: .regular))
-                    .foregroundStyle(AppTheme.textMuted(for: theme))
+                if let description, !description.isEmpty {
+                    Text(description)
+                        .font(.system(size: 11, weight: .regular))
+                        .foregroundStyle(AppTheme.textMuted(for: theme))
+                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
 
@@ -832,6 +1474,7 @@ struct SettingsView: View {
             }
             .frame(width: controlWidth ?? controlColumnWidth, alignment: .trailing)
         }
+        .frame(minHeight: Self.actionControlHeight)
         .zIndex(Self.rowZIndex(isElevated: elevated))
     }
 
@@ -853,8 +1496,7 @@ struct SettingsView: View {
                 .scaleEffect(isDragging ? 1.08 : 1)
                 .opacity(contentOpacity)
 
-            settingsAgentIcon(targetId: row.targetId, fallbackText: row.shortLabel)
-                .opacity(contentOpacity)
+            settingsAgentIcon(targetId: row.targetId, fallbackText: row.shortLabel, isEnabled: row.isVisible)
 
             VStack(alignment: .leading, spacing: 3) {
                 Text(row.title)
@@ -942,17 +1584,16 @@ struct SettingsView: View {
     }
 
     @ViewBuilder
-    private func settingsAgentIcon(targetId: String, fallbackText: String) -> some View {
-        let shape = RoundedRectangle(cornerRadius: 8)
+    private func settingsAgentIcon(targetId: String, fallbackText: String, isEnabled: Bool = true) -> some View {
         let foreground = AppTheme.textPrimary(for: theme)
+        let offOpacity: Double = theme == .dark ? 0.42 : 0.35
 
         ZStack {
-            shape
-                .fill(Self.controlBackground(for: .pageBackground, theme: theme))
-
             if let asset = AgentIconLibrary.renderAsset(
                 for: targetId,
                 foreground: NSColor(foreground),
+                isEnabled: isEnabled,
+                theme: theme,
                 cropToVisibleBounds: true
             ) {
                 Image(nsImage: asset.image)
@@ -961,24 +1602,21 @@ struct SettingsView: View {
                     .interpolation(.high)
                     .scaledToFit()
                     .foregroundStyle(foreground)
-                    .padding(6)
+                    .opacity(isEnabled ? 1.0 : offOpacity)
+                    .frame(width: 22, height: 22)
             } else {
                 Text(fallbackText)
                     .font(.system(size: 10, weight: .bold, design: .monospaced))
                     .foregroundStyle(foreground)
+                    .opacity(isEnabled ? 1.0 : offOpacity)
             }
         }
-        .frame(width: 28, height: 28)
-        .clipShape(shape)
-        .overlay {
-            shape
-                .stroke(AppTheme.cardBorder(for: theme), lineWidth: 0.5)
-        }
+        .frame(width: 26, height: 26)
     }
 
     private func settingsAgentDragPreview(row: SettingsViewModel.AgentDisplayRow) -> some View {
         HStack(spacing: 10) {
-            settingsAgentIcon(targetId: row.targetId, fallbackText: row.shortLabel)
+            settingsAgentIcon(targetId: row.targetId, fallbackText: row.shortLabel, isEnabled: row.isVisible)
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(row.title)

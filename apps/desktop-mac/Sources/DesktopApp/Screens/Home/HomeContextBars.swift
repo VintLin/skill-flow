@@ -62,6 +62,244 @@ struct ProjectEditorDraft: Equatable {
     }
 }
 
+struct HomeTagAgentToggleItem: Identifiable, Equatable, Sendable {
+    let id: String
+    let label: String
+    let state: TargetSelectionTriState
+    let enabledGroupCount: Int
+    let totalGroupCount: Int
+
+    var nextEnabledOnTap: Bool {
+        state != .all
+    }
+}
+
+enum HomeTagAgentBatchResolver {
+    nonisolated static func actionableSourceIds(
+        from visibleCards: [GroupCardModel],
+        taggedSourceIdSet: Set<String>,
+        isActionableSource: (String) -> Bool
+    ) -> [String] {
+        var result: [String] = []
+        var seen = Set<String>()
+        for card in visibleCards {
+            guard !card.isVirtualGroup, !card.isLegacyFrozenCollection else { continue }
+            let candidateIds = card.isAuthorGroup ? card.memberSourceIds : [card.id]
+            for sourceId in candidateIds {
+                guard taggedSourceIdSet.contains(sourceId),
+                      isActionableSource(sourceId),
+                      seen.insert(sourceId).inserted else {
+                    continue
+                }
+                result.append(sourceId)
+            }
+        }
+        return result
+    }
+
+    nonisolated static func toggleItems(
+        targetIds: [String],
+        sourceIds: [String],
+        labelForTarget: (String) -> String,
+        triStateForSourceTarget: (String, String) -> TargetSelectionTriState
+    ) -> [HomeTagAgentToggleItem] {
+        guard !sourceIds.isEmpty else { return [] }
+        return targetIds.map { targetId in
+            var allCount = 0
+            var anyEnabledCount = 0
+            for sourceId in sourceIds {
+                let state = triStateForSourceTarget(sourceId, targetId)
+                if state == .all {
+                    allCount += 1
+                    anyEnabledCount += 1
+                } else if state == .partial {
+                    anyEnabledCount += 1
+                }
+            }
+            let aggregateState: TargetSelectionTriState
+            if allCount == sourceIds.count {
+                aggregateState = .all
+            } else if anyEnabledCount == 0 {
+                aggregateState = .none
+            } else {
+                aggregateState = .partial
+            }
+            return HomeTagAgentToggleItem(
+                id: targetId,
+                label: labelForTarget(targetId),
+                state: aggregateState,
+                enabledGroupCount: anyEnabledCount,
+                totalGroupCount: sourceIds.count
+            )
+        }
+    }
+}
+
+struct HomeTagContextBar: View {
+    let tag: GroupTagDisplayItem
+    let actionableGroupCount: Int
+    let targets: [HomeTagAgentToggleItem]
+    let togglingTargetId: String?
+    let isDisabled: Bool
+    let theme: DesktopThemeMode
+    let accent: DesktopAccentColor
+    let locale: Locale
+    let onToggleTarget: (HomeTagAgentToggleItem) -> Void
+    let onClearFilter: () -> Void
+
+    private func t(_ key: String, _ arguments: CVarArg...) -> String {
+        L10n.string(key, locale: locale, arguments: arguments)
+    }
+
+    var body: some View {
+        let tagTint = AppTheme.brand(for: tag.accent, in: theme)
+
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .center, spacing: 8) {
+                HStack(spacing: 4) {
+                    Text("#")
+                        .font(.system(size: 12, weight: .bold))
+                        .foregroundStyle(tagTint)
+                    Text(tag.title)
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(AppTheme.textPrimary(for: theme))
+                        .lineLimit(1)
+                }
+                .padding(.horizontal, 9)
+                .padding(.vertical, 4)
+                .background(tagTint.opacity(theme == .dark ? 0.18 : 0.11))
+                .clipShape(Capsule())
+                .overlay {
+                    Capsule()
+                        .stroke(tagTint.opacity(theme == .dark ? 0.34 : 0.24), lineWidth: 0.6)
+                }
+
+                Text(t("home.tag_bar.group_count", actionableGroupCount))
+                    .font(.system(size: 11.5, weight: .regular))
+                    .foregroundStyle(AppTheme.textMuted(for: theme))
+
+                Spacer(minLength: 8)
+
+                Button(action: onClearFilter) {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(AppTheme.textMuted(for: theme))
+                        .frame(width: 26, height: 26)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help(t("home.tag_bar.clear_filter"))
+                .accessibilityLabel(t("home.tag_bar.clear_filter"))
+            }
+
+            if !targets.isEmpty {
+                WrappingHStack(horizontalSpacing: 7, verticalSpacing: 7) {
+                    ForEach(targets) { item in
+                        tagAgentTogglePill(item)
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .background(AppTheme.surface(for: theme))
+        .clipShape(RoundedRectangle(cornerRadius: 10))
+        .overlay {
+            RoundedRectangle(cornerRadius: 10)
+                .stroke(AppTheme.cardBorder(for: theme), lineWidth: 0.5)
+        }
+    }
+
+    private func tagAgentTogglePill(_ item: HomeTagAgentToggleItem) -> some View {
+        let isRunning = togglingTargetId == item.id
+        let isEnabled = item.state != .none
+        let isAll = item.state == .all
+        let brand = AppTheme.brand(for: accent, in: theme)
+        let foreground = isEnabled
+            ? AppTheme.textPrimary(for: theme)
+            : AppTheme.textMuted(for: theme)
+        let fillColor: Color = {
+            if isAll {
+                return brand.opacity(theme == .dark ? 0.18 : 0.10)
+            }
+            if item.state == .partial {
+                return brand.opacity(theme == .dark ? 0.10 : 0.05)
+            }
+            return AppTheme.pageBackground(for: theme)
+        }()
+        let borderColor: Color = {
+            if isAll {
+                return brand.opacity(theme == .dark ? 0.45 : 0.35)
+            }
+            if item.state == .partial {
+                return brand.opacity(theme == .dark ? 0.30 : 0.24)
+            }
+            return AppTheme.cardBorder(for: theme)
+        }()
+        let helpText = item.nextEnabledOnTap
+            ? t("home.tag_bar.agent_enable_help", tag.title, item.totalGroupCount, item.label)
+            : t("home.tag_bar.agent_disable_help", tag.title, item.totalGroupCount, item.label)
+
+        return Button {
+            onToggleTarget(item)
+        } label: {
+            HStack(spacing: 6) {
+                if let asset = AgentIconLibrary.renderAsset(
+                    for: item.id,
+                    foreground: NSColor(foreground),
+                    isEnabled: isEnabled,
+                    theme: theme,
+                    cropToVisibleBounds: true
+                ) {
+                    Image(nsImage: asset.image)
+                        .renderingMode(asset.usesTemplateRendering ? .template : .original)
+                        .resizable()
+                        .interpolation(.high)
+                        .scaledToFit()
+                        .foregroundStyle(foreground)
+                        .frame(width: 14, height: 14)
+                        .opacity(isEnabled ? 1.0 : 0.52)
+                } else {
+                    Text(String(item.label.prefix(2)).uppercased())
+                        .font(.system(size: 9, weight: .bold, design: .monospaced))
+                        .foregroundStyle(foreground)
+                        .frame(width: 14, height: 14)
+                }
+
+                Text(item.label)
+                    .font(.system(size: 12, weight: isEnabled ? .medium : .regular))
+                    .foregroundStyle(foreground)
+                    .lineLimit(1)
+
+                if isRunning {
+                    ProgressView()
+                        .controlSize(.mini)
+                        .scaleEffect(0.72)
+                } else if item.state == .partial {
+                    Text("\(item.enabledGroupCount)/\(item.totalGroupCount)")
+                        .font(.system(size: 10, weight: .medium, design: .monospaced))
+                        .foregroundStyle(brand)
+                } else if isAll {
+                    Image(systemName: "checkmark")
+                        .font(.system(size: 9.5, weight: .bold))
+                        .foregroundStyle(brand)
+                }
+            }
+            .padding(.horizontal, 9)
+            .frame(height: 28)
+            .background(fillColor)
+            .clipShape(RoundedRectangle(cornerRadius: 7))
+            .overlay {
+                RoundedRectangle(cornerRadius: 7)
+                    .stroke(borderColor, lineWidth: isAll ? 0.8 : 0.5)
+            }
+        }
+        .buttonStyle(.plain)
+        .disabled(isDisabled || togglingTargetId != nil)
+        .help(helpText)
+    }
+}
+
 struct HomeAgentContextBar: View {
     let agentId: String
     let agentLabel: String
@@ -311,20 +549,18 @@ struct AgentTileIconView: View {
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius)
         let foreground = isSelected
-            ? AppTheme.brand(for: accent, in: theme)
-            : AppTheme.textPrimary(for: theme).opacity(0.75)
-        let background = isSelected
-            ? AppTheme.brand(for: accent, in: theme).opacity(theme == .dark ? 0.24 : 0.14)
-            : AppTheme.pageBackground(for: theme)
-        let border = isSelected
-            ? AppTheme.brand(for: accent, in: theme).opacity(0.55)
-            : AppTheme.cardBorder(for: theme)
+            ? AppTheme.textPrimary(for: theme)
+            : AppTheme.textPrimary(for: theme).opacity(0.84)
 
         return ZStack {
-            shape.fill(background)
+            if isSelected {
+                shape.fill(AppTheme.surface(for: theme))
+            }
             if let asset = AgentIconLibrary.renderAsset(
                 for: agentId,
                 foreground: NSColor(foreground),
+                isEnabled: true,
+                theme: theme,
                 cropToVisibleBounds: true
             ) {
                 Image(nsImage: asset.image)
@@ -333,7 +569,7 @@ struct AgentTileIconView: View {
                     .interpolation(.high)
                     .scaledToFit()
                     .foregroundStyle(foreground)
-                    .padding(iconPadding)
+                    .padding(max(2, iconPadding - 1))
             } else {
                 Text(String(label.prefix(2)).uppercased())
                     .font(.system(size: max(9, size * 0.28), weight: .bold, design: .monospaced))
@@ -343,7 +579,9 @@ struct AgentTileIconView: View {
         .frame(width: size, height: size)
         .clipShape(shape)
         .overlay {
-            shape.stroke(border, lineWidth: isSelected ? 1.2 : 0.5)
+            if isSelected {
+                shape.stroke(AppTheme.cardStroke(for: theme), lineWidth: 0.8)
+            }
         }
     }
 }

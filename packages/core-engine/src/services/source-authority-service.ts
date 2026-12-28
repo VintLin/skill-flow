@@ -1289,6 +1289,7 @@ export class SourceAuthorityService {
       linkName: leaf.linkName,
       title: leaf.title ?? leaf.name ?? leaf.linkName,
       description: leaf.description ?? "",
+      ...(leaf.author ? { author: leaf.author } : {}),
       absolutePath,
       skillFilePath: path.join(absolutePath, "SKILL.md"),
       contentHash: await hashDirectory(contentPath, { symlinkPolicy: "preserve-safe" }),

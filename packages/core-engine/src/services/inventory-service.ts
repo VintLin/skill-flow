@@ -20,6 +20,7 @@ export type InventoryScanMode = "remote" | "local-workspace";
 export type InventoryScanOptions = {
   scanMode?: InventoryScanMode;
   maxDepth?: number;
+  requestedPath?: string;
 };
 
 type InventoryScan = {
@@ -42,6 +43,7 @@ type ParsedSkillFile =
       name: string;
       title: string;
       description: string;
+      author?: string;
       metadataWarnings: string[];
       metadataDiagnostics: ParsedSkillDiagnostic[];
     }
@@ -59,6 +61,30 @@ export class InventoryService {
   private static readonly IGNORED_DIRECTORIES = new Set([
     ".git",
     "node_modules",
+  ]);
+  private static readonly MONOREPO_WORKSPACE_ROOTS = [
+    "packages",
+    "libs",
+    "apps",
+    "plugins",
+    "crates",
+    "modules",
+    "extensions",
+    "services",
+  ] as const;
+  private static readonly MONOREPO_IGNORED_SUBDIRECTORIES = new Set([
+    ".git",
+    "node_modules",
+    "dist",
+    "build",
+    "target",
+    "out",
+    "coverage",
+    "test",
+    "tests",
+    "__tests__",
+    "fixtures",
+    "__fixtures__",
   ]);
   private static readonly PRIORITY_SKILL_DIRECTORIES = [
     "skills",
@@ -106,7 +132,7 @@ export class InventoryService {
     const scanWarnings: Warning[] = [];
     const skillFiles = scanMode === "local-workspace"
       ? await this.findLocalWorkspaceSkillFiles(checkoutPath, maxDepth, scanWarnings)
-      : await this.findSkillFiles(checkoutPath);
+      : await this.findSkillFiles(checkoutPath, options.requestedPath);
     const candidates: Array<LeafRecord & { dedupeKey: string }> = [];
     const invalidLeafs: InvalidLeafRecord[] = [];
     const duplicateLeafs: DuplicateLeafRecord[] = [];
@@ -162,6 +188,7 @@ export class InventoryService {
         linkName,
         title: parsed.title,
         description: parsed.description,
+        ...(parsed.author ? { author: parsed.author } : {}),
         relativePath,
         absolutePath: leafRoot,
         skillFilePath,
@@ -402,7 +429,7 @@ export class InventoryService {
     return stats?.isFile() ? skillFilePath : undefined;
   }
 
-  private async findSkillFiles(rootPath: string): Promise<string[]> {
+  private async findSkillFiles(rootPath: string, requestedPath?: string): Promise<string[]> {
     const discovered: string[] = [];
     const seen = new Set<string>();
 
@@ -418,11 +445,34 @@ export class InventoryService {
       await this.collectDirectChildSkillFiles(path.join(rootPath, relativePath), discovered, seen);
     }
 
-    if (discovered.length > 0) {
-      return discovered;
+    await this.collectMonorepoSkillFiles(rootPath, discovered, seen);
+
+    if (discovered.length === 0) {
+      await this.walkSkillTree(rootPath, discovered, seen, 0);
     }
 
-    await this.walkSkillTree(rootPath, discovered, seen, 0);
+    // When a monorepo subpath was explicitly requested (e.g. `libs/cua-driver/rust`),
+    // also scan within that subpath so top-level `skills/` does not shadow nested skills.
+    const normalizedRequested = requestedPath?.trim().replace(/^\.\/+/, "").replace(/\/+$/, "");
+    if (normalizedRequested && normalizedRequested !== ".") {
+      const scopedRoot = path.resolve(rootPath, normalizedRequested);
+      const realRoot = await fs.realpath(rootPath).catch(() => path.resolve(rootPath));
+      const realScoped = await fs.realpath(scopedRoot).catch(() => undefined);
+      const scopedStats = realScoped ? await fs.stat(realScoped).catch(() => undefined) : undefined;
+      if (
+        realScoped
+        && scopedStats?.isDirectory()
+        && (realScoped === realRoot || isPathInside(realRoot, realScoped))
+      ) {
+        const scopedFiles = await this.findSkillFiles(scopedRoot);
+        for (const file of scopedFiles) {
+          if (!seen.has(file)) {
+            seen.add(file);
+            discovered.push(file);
+          }
+        }
+      }
+    }
 
     return discovered;
   }
@@ -453,6 +503,75 @@ export class InventoryService {
       }
       seen.add(skillFilePath);
       discovered.push(skillFilePath);
+    }
+  }
+
+  private async collectMonorepoSkillFiles(
+    rootPath: string,
+    discovered: string[],
+    seen: Set<string>,
+  ): Promise<void> {
+    for (const workspaceRoot of InventoryService.MONOREPO_WORKSPACE_ROOTS) {
+      const containerPath = path.join(rootPath, workspaceRoot);
+      if (!(await pathExists(containerPath))) {
+        continue;
+      }
+      let packages;
+      try {
+        packages = await fs.readdir(containerPath, { withFileTypes: true });
+      } catch {
+        continue;
+      }
+      const pkgDirs = packages
+        .filter(
+          (entry) =>
+            entry.isDirectory()
+            && !entry.isSymbolicLink()
+            && !entry.name.startsWith(".")
+            && !InventoryService.MONOREPO_IGNORED_SUBDIRECTORIES.has(entry.name),
+        )
+        .sort((left, right) => left.name.localeCompare(right.name));
+
+      for (const pkg of pkgDirs) {
+        const pkgPath = path.join(containerPath, pkg.name);
+        await this.collectSkillsSubdirInPackage(pkgPath, discovered, seen, 1);
+      }
+    }
+  }
+
+  private async collectSkillsSubdirInPackage(
+    packagePath: string,
+    discovered: string[],
+    seen: Set<string>,
+    remainingNesting: number,
+  ): Promise<void> {
+    let entries;
+    try {
+      entries = await fs.readdir(packagePath, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    const subdirs = entries
+      .filter(
+        (entry) =>
+          entry.isDirectory()
+          && !entry.isSymbolicLink()
+          && !entry.name.startsWith(".")
+          && !InventoryService.MONOREPO_IGNORED_SUBDIRECTORIES.has(entry.name),
+      )
+      .sort((left, right) => left.name.localeCompare(right.name));
+
+    for (const entry of subdirs) {
+      if (entry.name.toLowerCase() === "skills") {
+        await this.collectDirectChildSkillFiles(path.join(packagePath, entry.name), discovered, seen);
+      } else if (remainingNesting > 0) {
+        await this.collectSkillsSubdirInPackage(
+          path.join(packagePath, entry.name),
+          discovered,
+          seen,
+          remainingNesting - 1,
+        );
+      }
     }
   }
 
@@ -573,6 +692,7 @@ export function parseSkillFile(
   const firstHeading = bodyLines.find((line) => line.trim().startsWith("# "));
   const rawName = (frontmatter.data.name ?? "").trim();
   const rawDescription = frontmatter.data.description ?? "";
+  const rawAuthor = (frontmatter.data.author ?? "").trim();
   const metadataWarnings: string[] = [];
   const metadataDiagnostics: ParsedSkillDiagnostic[] = [];
 
@@ -628,6 +748,7 @@ export function parseSkillFile(
     name: rawName,
     title,
     description: rawDescription.trim(),
+    ...(rawAuthor ? { author: rawAuthor } : {}),
     metadataWarnings,
     metadataDiagnostics,
   };

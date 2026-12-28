@@ -345,6 +345,7 @@ export class WorkflowService {
       linkName: leaf.linkName,
       title: leaf.title,
       description: leaf.description,
+      ...(leaf.author ? { author: leaf.author } : {}),
       relativePath: leaf.relativePath,
       absolutePath: leaf.absolutePath,
       skillFilePath: leaf.skillFilePath,

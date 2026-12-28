@@ -858,6 +858,7 @@ export type LeafSummaryRecord = {
   linkName: string;
   title: string;
   description: string;
+  author?: string;
   relativePath: RepoPath;
   absolutePath: string;
   skillFilePath: string;
@@ -1192,7 +1193,7 @@ export type LocalScanProvenance =
       tier: "L2-installer";
       label: string;
       upstreamLocator?: string;
-      installerKind?: "agents-skill-lock" | "clawhub" | "plugin-root";
+      installerKind?: "agents-skill-lock" | "clawhub" | "plugin-root" | "skill-doc-url" | "host-app";
       staleMetadata?: boolean;
     }
   | {
@@ -1500,6 +1501,7 @@ export type LeafRecord = {
   linkName: string;
   title: string;
   description: string;
+  author?: string;
   absolutePath: string;
   skillFilePath: string;
   contentHash: string;

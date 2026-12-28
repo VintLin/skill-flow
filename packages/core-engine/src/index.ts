@@ -1,3 +1,4 @@
+export * from "./services/ai-service.js";
 export * from "./services/deployment-applier.js";
 export * from "./services/deployment-planner.js";
 export * from "./services/doctor-service.js";

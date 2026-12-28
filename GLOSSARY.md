@@ -50,6 +50,26 @@ _Avoid_: silent update
 Restoring the previously installed app after an Install Attempt fails before the new app is confirmed healthy.
 _Avoid_: update retry
 
+**Model Provider**:
+A configured language model endpoint (remote OpenAI-compatible vendor, relay, local service, or custom endpoint) that supplies text models to Skill Flow.
+_Avoid_: AI engine, LLM backend
+
+**Private Note**:
+A user-owned note or summary attached to an **Installed Group** or Skill; may be drafted by a **Model Provider** when empty, while user edits are never overwritten silently.
+_Avoid_: separate AI summary, overwritten remark
+
+**Document Translation**:
+A cached target-language rendering of a Skill or Group Markdown document keyed by content hash and target language, toggleable alongside the original text.
+_Avoid_: localized source file, mutated doc
+
+**Tag Suggestion**:
+A candidate Group tag proposed by a **Model Provider** on explicit user request, preferring existing tags and requiring user confirmation before saving.
+_Avoid_: auto-tag, forced tag
+
+**Author Grouping**:
+A display-only Home view mode that organizes **Installed Groups** by resolved author handle, falling back to individual source grouping when no author is available, without changing underlying source boundaries.
+_Avoid_: author virtual group, merged repository
+
 ## Relationships
 
 - **Import Discovery** produces an **Import Draft**.
@@ -59,3 +79,6 @@ _Avoid_: update retry
 - An **Update Candidate** becomes a **Downloaded Update**, then **Ready to Install** after verification.
 - A **Ready to Install** update enters an **Install Attempt** only after explicit user confirmation.
 - A failed **Install Attempt** may trigger a **Rollback** while preserving the previous app version.
+- A **Model Provider** supplies text models for **Private Note** drafting, **Document Translation**, and **Tag Suggestion**.
+- A **Tag Suggestion** becomes a saved Group tag only after explicit user confirmation.
+- **Author Grouping** changes only how **Installed Groups** are visually organized on Home, preserving each source's independent identity and **Group Configuration**.

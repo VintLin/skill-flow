@@ -10,11 +10,14 @@ const GROUP_TAG_SCHEMA_VERSION = 3 as const;
 export const PRIVATE_NOTE_MAX_CODE_POINTS = 4_000;
 export const PRIVATE_NOTE_ABSENT_REVISION = "absent" as const;
 
+export type PrivateNoteSource = "user" | "ai";
+
 export type PrivateNoteSnapshot =
   | {
       exists: true;
       text: string;
       updatedAt: string;
+      source: PrivateNoteSource;
       revision: string;
     }
   | {
@@ -22,6 +25,18 @@ export type PrivateNoteSnapshot =
       text: null;
       updatedAt: null;
       revision: typeof PRIVATE_NOTE_ABSENT_REVISION;
+    };
+
+export type WriteAiNoteResult =
+  | {
+      written: true;
+      snapshot: Extract<PrivateNoteSnapshot, { exists: true }>;
+    }
+  | {
+      written: false;
+      existingText: string;
+      existingSource: PrivateNoteSource;
+      existingUpdatedAt: string;
     };
 
 export type CompareAndSetNoteAction = "create" | "update" | "clear" | "unchanged";
@@ -80,6 +95,7 @@ export function toPrivateNoteSnapshot(note?: PrivateNote): PrivateNoteSnapshot {
     exists: true,
     text: note.text,
     updatedAt: note.updatedAt,
+    source: note.source ?? "user",
     revision: computePrivateNoteRevision(note),
   };
 }
@@ -100,6 +116,7 @@ export type DesktopGroupTags = {
 export type PrivateNote = {
   text: string;
   updatedAt: string;
+  source?: PrivateNoteSource;
 };
 
 export type ExternalCandidateDisposition = {
@@ -118,6 +135,8 @@ export type SharedRootPresentation = {
 
 export type DesktopViewPreferences = {
   homeLayout: "cards" | "listMatrix";
+  homeGroupingMode?: "source" | "author";
+  collapsedAuthorKeys?: string[];
   lastAgentViewId?: string;
   collapsedMatrixGroupIds: string[];
   isHomeBulkSelectionMode: boolean;
@@ -237,7 +256,12 @@ export class DesktopWorkspaceStore {
     return file?.privateNotesByKey[key];
   }
 
-  async updateNote(key: string, text: string, updatedAt = new Date().toISOString()): Promise<DesktopWorkspaceFile> {
+  async updateNote(
+    key: string,
+    text: string,
+    updatedAt = new Date().toISOString(),
+    source: PrivateNoteSource = "user",
+  ): Promise<DesktopWorkspaceFile> {
     const normalizedKey = key.trim();
     if (!normalizedKey) throw new Error("Private note key cannot be empty.");
     const normalizedText = normalizePrivateNoteText(text);
@@ -249,16 +273,65 @@ export class DesktopWorkspaceStore {
       if (normalizedText.length === 0) {
         delete privateNotesByKey[normalizedKey];
       } else {
-        privateNotesByKey[normalizedKey] = { text: normalizedText, updatedAt };
+        privateNotesByKey[normalizedKey] = { text: normalizedText, updatedAt, source };
       }
       return { ...current, privateNotesByKey };
+    });
+  }
+
+  async writeAiNote(
+    key: string,
+    text: string,
+    options?: { force?: boolean; updatedAt?: string },
+  ): Promise<WriteAiNoteResult> {
+    const normalizedKey = key.trim();
+    if (!normalizedKey) throw new Error("Private note key cannot be empty.");
+    const normalizedText = normalizePrivateNoteText(text);
+    if (normalizedText.length === 0) {
+      throw new Error("AI drafted note text cannot be empty.");
+    }
+    if (countPrivateNoteCodePoints(normalizedText) > PRIVATE_NOTE_MAX_CODE_POINTS) {
+      throw new Error("Private notes are limited to 4,000 characters.");
+    }
+
+    return this.withLock(async () => {
+      const existingFile = await this.readExisting();
+      const existing = existingFile?.privateNotesByKey[normalizedKey];
+      if (existing && normalizePrivateNoteText(existing.text).length > 0 && !options?.force) {
+        return {
+          written: false,
+          existingText: existing.text,
+          existingSource: existing.source ?? "user",
+          existingUpdatedAt: existing.updatedAt,
+        };
+      }
+
+      const current = existingFile ?? createEmptyDesktopWorkspaceFile();
+      const nextNote: PrivateNote = {
+        text: normalizedText,
+        updatedAt: options?.updatedAt ?? new Date().toISOString(),
+        source: "ai",
+      };
+      const nextFile: DesktopWorkspaceFile = {
+        ...current,
+        privateNotesByKey: {
+          ...current.privateNotesByKey,
+          [normalizedKey]: nextNote,
+        },
+      };
+      validateDesktopWorkspaceFile(nextFile, this.filePath);
+      await writeJsonFile(this.filePath, nextFile);
+      return {
+        written: true,
+        snapshot: toPrivateNoteSnapshot(nextNote) as Extract<PrivateNoteSnapshot, { exists: true }>,
+      };
     });
   }
 
   async compareAndSetNote(
     key: string,
     nextText: string | null,
-    options?: { expectedRevision?: string; updatedAt?: string },
+    options?: { expectedRevision?: string; updatedAt?: string; source?: PrivateNoteSource },
   ): Promise<CompareAndSetNoteResult> {
     const normalizedKey = key.trim();
     if (!normalizedKey) throw new Error("Private note key cannot be empty.");
@@ -311,6 +384,7 @@ export class DesktopWorkspaceStore {
       const nextNote: PrivateNote = {
         text: normalizedText,
         updatedAt: options?.updatedAt ?? new Date().toISOString(),
+        source: options?.source ?? "user",
       };
       const nextFile: DesktopWorkspaceFile = {
         ...current,
@@ -582,6 +656,9 @@ function validateDesktopWorkspaceFile(
     if (!key || !isRecord(note) || typeof note.text !== "string" || typeof note.updatedAt !== "string") {
       invalid(filePath, "private note entries are invalid");
     }
+    if (note.source !== undefined && note.source !== "user" && note.source !== "ai") {
+      invalid(filePath, "private note source must be 'user' or 'ai'");
+    }
     if ([...(note.text as string)].length > 4_000) {
       invalid(filePath, "private note text exceeds 4,000 characters");
     }
@@ -626,6 +703,12 @@ function normalizeViewPreferences(value: unknown): DesktopViewPreferences {
   }
   return {
     homeLayout: value.homeLayout === "listMatrix" ? "listMatrix" : "cards",
+    ...(value.homeGroupingMode === "source" || value.homeGroupingMode === "author"
+      ? { homeGroupingMode: value.homeGroupingMode }
+      : {}),
+    ...(Array.isArray(value.collapsedAuthorKeys)
+      ? { collapsedAuthorKeys: value.collapsedAuthorKeys.filter((id): id is string => typeof id === "string") }
+      : {}),
     ...(typeof value.lastAgentViewId === "string" && value.lastAgentViewId.length > 0
       ? { lastAgentViewId: value.lastAgentViewId }
       : {}),
@@ -640,6 +723,19 @@ function validateViewPreferences(value: unknown, filePath: string): asserts valu
   if (!isRecord(value)) invalid(filePath, "viewPreferences must be an object");
   if (value.homeLayout !== "cards" && value.homeLayout !== "listMatrix") {
     invalid(filePath, "viewPreferences.homeLayout is unsupported");
+  }
+  if (
+    value.homeGroupingMode !== undefined
+    && value.homeGroupingMode !== "source"
+    && value.homeGroupingMode !== "author"
+  ) {
+    invalid(filePath, "viewPreferences.homeGroupingMode is unsupported");
+  }
+  if (
+    value.collapsedAuthorKeys !== undefined
+    && (!Array.isArray(value.collapsedAuthorKeys) || !value.collapsedAuthorKeys.every((id) => typeof id === "string"))
+  ) {
+    invalid(filePath, "viewPreferences.collapsedAuthorKeys must be an array of strings");
   }
   if (value.lastAgentViewId !== undefined && typeof value.lastAgentViewId !== "string") {
     invalid(filePath, "viewPreferences.lastAgentViewId must be a string");

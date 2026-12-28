@@ -6,6 +6,7 @@ import Observation
 final class HomeViewModel {
     private let state: DesktopAppState
     private let workspaceMemoryStore: DesktopWorkspaceMemoryStore
+    @ObservationIgnored private var persistViewPreferencesTask: Task<Void, Never>?
 
     init(state: DesktopAppState, workspaceMemoryStore: DesktopWorkspaceMemoryStore = .makeShared()) {
         self.state = state
@@ -14,6 +15,8 @@ final class HomeViewModel {
         state.view.homeLayout = preferences.homeLayout
         state.view.lastAgentViewId = preferences.lastAgentViewId
         state.view.collapsedMatrixGroupIds = Set(preferences.collapsedMatrixGroupIds)
+        state.view.homeGroupingMode = preferences.homeGroupingMode
+        state.view.collapsedAuthorKeys = Set(preferences.collapsedAuthorKeys.map { $0.lowercased() })
         state.view.isHomeBulkSelectionMode = false
     }
 
@@ -29,14 +32,11 @@ final class HomeViewModel {
         get { state.view.homeLayout }
         set {
             state.view.homeLayout = newValue
-            workspaceMemoryStore.saveViewPreferences(
-                DesktopViewPreferences(
-                    homeLayout: newValue,
-                    lastAgentViewId: state.view.lastAgentViewId,
-                    collapsedMatrixGroupIds: Array(state.view.collapsedMatrixGroupIds),
-                    isHomeBulkSelectionMode: false
-                )
-            )
+            let lastAgentViewId = state.view.lastAgentViewId
+            persistViewPreferencesUpdate { preferences in
+                preferences.homeLayout = newValue
+                preferences.lastAgentViewId = lastAgentViewId
+            }
         }
     }
 
@@ -54,14 +54,25 @@ final class HomeViewModel {
         get { state.view.collapsedMatrixGroupIds }
         set {
             state.view.collapsedMatrixGroupIds = newValue
-            workspaceMemoryStore.saveViewPreferences(
-                DesktopViewPreferences(
-                    homeLayout: state.view.homeLayout,
-                    lastAgentViewId: state.view.lastAgentViewId,
-                    collapsedMatrixGroupIds: Array(newValue),
-                    isHomeBulkSelectionMode: false
-                )
-            )
+            let updatedGroupIds = Array(newValue)
+            let lastAgentViewId = state.view.lastAgentViewId
+            persistViewPreferencesUpdate { preferences in
+                preferences.collapsedMatrixGroupIds = updatedGroupIds
+                preferences.lastAgentViewId = lastAgentViewId
+            }
+        }
+    }
+
+    func flushPendingViewPreferencesPersistence() async {
+        await persistViewPreferencesTask?.value
+    }
+
+    private func persistViewPreferencesUpdate(_ transform: @escaping @Sendable (inout DesktopViewPreferences) -> Void) {
+        let store = workspaceMemoryStore
+        let previous = persistViewPreferencesTask
+        persistViewPreferencesTask = Task.detached(priority: .utility) {
+            await previous?.value
+            store.updateViewPreferences(transform)
         }
     }
 

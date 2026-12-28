@@ -49,11 +49,17 @@ When adding, removing, or renaming a bridge command:
 5. Update `BridgeCommand.usesExtendedNetworkTimeout` when the command should use the extended desktop helper timeout.
 6. Run the TypeScript protocol tests, CLI bridge tests, and Swift bridge catalog tests.
 
+### Model Provider & AI Workflows Bridge Surface
+
+Bridge 1.0 includes the `ai-*` command group (authoritative command names live in `BRIDGE_COMMAND_NAMES` and `bridge-command-catalog.json`) covering Model Provider CRUD, preset/region selection, API key lifecycle (`set`, `clear`, and explicit-only `reveal`), model discovery and selection, connection/model diagnostics, AI feature settings, Private Note drafting (`draft-skill-note`, `draft-group-note`, `fill-missing-group-notes`), Document Translation, and Tag Suggestion.
+
+Non-secret snapshot responses expose only `apiKeyConfigured` and masked `apiKeyHint`; raw keys are never included in snapshots, errors, logs, or portable bundles and are returned only via explicit reveal. Private Note drafting passes the complete, untruncated `SKILL.md` to the active Model Provider and returns `needs-confirmation` instead of silently overwriting an existing non-empty note unless `force: true` is passed. Tag Suggestion returns candidate tags excluding tags already applied to the target Installed Group and never persists tags until explicit user confirmation.
+
 ### Portable sync and live local sources
 
 Bridge 1.0 accepts optional `localMode` (`live` or `copy`) for preview, preparation, commit and direct import. Collection restore accepts optional boolean `force`. Relocation takes `sourceId` and `newPath` and returns the refreshed workspace. Reconciliation takes `remoteFiles` and optional boolean `dryRun`. Only a changed apply includes the workspace. Relocation and reconciliation use the extended helper timeout.
 
-The export and reconcile maps contain UTF-8 JSON strings keyed by relative file names. The desktop coordinator owns iCloud Drive access. CLI exchange uses dedicated local directories. A preview performs no writes. An apply archives a local notice before an explicit tombstone removal, retains bindings for unavailable sources and agents, and advances the local baseline only after successful local writes. Private notes, external sources, project state and checkout contents stay local.
+The export and reconcile maps contain UTF-8 JSON strings keyed by relative file names. The desktop coordinator owns iCloud Drive access. CLI exchange uses dedicated local directories. A preview performs no writes. An apply archives a local notice before an explicit tombstone removal, retains bindings for unavailable sources and agents, and advances the local baseline only after successful local writes. `preferences.json` carries portable `homeGroupingMode` (`"source"` or `"author"`) and non-secret `aiConfig` (Model Provider endpoints, enabled/custom models, feature model bindings, target language, and AI feature toggles) under strict field allowlists and endpoint URL safety validation. `secrets.json`, `cache/translations/`, `viewPreferences.collapsedAuthorKeys`, private notes, external sources, project state and checkout contents stay local.
 
 ## State Files
 
@@ -63,7 +69,10 @@ The export and reconcile maps contain UTF-8 JSON strings keyed by relative file 
 | `manifest.json` | User intent: sources, selected skills, enabled targets, display state. |
 | `lock.json` | Resolved state: inventory snapshots, projections, source metadata. |
 | `preferences.json` | Local preferences, target overrides, desktop-facing settings. |
-| `desktop.json` | Local workspace organization: Agent visibility, Group Tags, view preferences, external candidate dispositions, and private notes (`privateNotesByKey`). |
+| `desktop.json` | Local workspace organization: Agent visibility, Group Tags, view preferences (`homeLayout`, `homeGroupingMode`, machine-local `collapsedAuthorKeys`), external candidate dispositions, and private notes (`privateNotesByKey`, with per-note `source: "user" \| "ai"` provenance). |
+| `ai.json` | Non-secret Model Provider definitions (strict `http:`/`https:` endpoints without embedded credentials or secret query params), model catalogs, global/per-feature model bindings, target language, and AI feature flags. Validated with strict field allowlists; forbidden secret keys (case-insensitive) are rejected fail-closed. |
+| `secrets.json` | Local-only (`0o600`) provider API key storage under `.secrets.lock` using atomic `0o600` writes. Never synced across machines or returned in state snapshots. Malformed JSON or unsupported schema fails closed and backs up the corrupt file to `secrets.json.corrupt.<timestamp>.bak` (`0o600`). |
+| `cache/translations/` | Local-only cached Document Translations keyed by SHA-256 content hash and normalized target language; automatically invalidated when source Markdown changes. |
 | `recovery/active.json` | Internal compensation journal for one interrupted managed Update or final Import; not authority and never resumed as queued work. |
 
 ### Source Private Notes CLI Contract

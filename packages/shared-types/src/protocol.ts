@@ -58,6 +58,29 @@ export const BRIDGE_COMMAND_NAMES = [
   "export-portable-sync-bundle",
   "reconcile-portable-sync-bundle",
   "confirm-portable-sync-commit",
+  "ai-get-snapshot",
+  "ai-upsert-provider",
+  "ai-delete-provider",
+  "ai-set-provider-region",
+  "ai-toggle-provider",
+  "ai-set-api-key",
+  "ai-clear-api-key",
+  "ai-reveal-api-key",
+  "ai-fetch-provider-models",
+  "ai-toggle-provider-model",
+  "ai-add-custom-models",
+  "ai-select-all-models",
+  "ai-clear-all-models",
+  "ai-update-settings",
+  "ai-test-provider-connection",
+  "ai-test-provider-model",
+  "ai-draft-skill-note",
+  "ai-draft-group-note",
+  "ai-fill-missing-group-notes",
+  "ai-translate-document",
+  "ai-suggest-group-tags",
+  "detect-local-git-associations",
+  "convert-local-sources-to-git",
 ] as const;
 
 const BRIDGE_COMMAND_NAME_SET = new Set<string>(BRIDGE_COMMAND_NAMES);
@@ -129,12 +152,14 @@ export function parseAbsorbLocalScanSkill(payload: unknown) {
     throw new Error("targetIds must be an array of non-empty strings.");
   }
   if (commitStrategy !== undefined && commitStrategy !== "single-group" && commitStrategy !== "individual-sources-with-tag"
-    && commitStrategy !== "attach-existing") throw new Error("Invalid commitStrategy.");
+    && commitStrategy !== "attach-existing" && commitStrategy !== "cleanup-only") throw new Error("Invalid commitStrategy.");
   if (matchKind !== undefined && matchKind !== "exact" && matchKind !== "name-drift") throw new Error("Invalid matchKind.");
   for (const [field, value] of Object.entries({ matchedSourceId, autoTag, sourcePath })) {
     if (value !== undefined && (typeof value !== "string" || !value.trim())) throw new Error(field + " must be a non-empty string.");
   }
-  if (commitStrategy === "attach-existing" && !matchedSourceId) throw new Error("attach-existing requires matchedSourceId.");
+  if ((commitStrategy === "attach-existing" || commitStrategy === "cleanup-only") && !matchedSourceId) {
+    throw new Error(`${commitStrategy} requires matchedSourceId.`);
+  }
   return {
     candidateId, expectedContentHash, targetIds: targetIds as string[],
     ...(commitStrategy ? { commitStrategy } as const : {}),
@@ -257,6 +282,29 @@ export function parseBridgeRequest(input: unknown): BridgeRequest {
       break;
     case "portable-sync-status":
     case "export-portable-sync-bundle":
+    case "ai-get-snapshot":
+    case "ai-upsert-provider":
+    case "ai-delete-provider":
+    case "ai-set-provider-region":
+    case "ai-toggle-provider":
+    case "ai-set-api-key":
+    case "ai-clear-api-key":
+    case "ai-reveal-api-key":
+    case "ai-fetch-provider-models":
+    case "ai-toggle-provider-model":
+    case "ai-add-custom-models":
+    case "ai-select-all-models":
+    case "ai-clear-all-models":
+    case "ai-update-settings":
+    case "ai-test-provider-connection":
+    case "ai-test-provider-model":
+    case "ai-draft-skill-note":
+    case "ai-draft-group-note":
+    case "ai-fill-missing-group-notes":
+    case "ai-translate-document":
+    case "ai-suggest-group-tags":
+    case "detect-local-git-associations":
+    case "convert-local-sources-to-git":
       if (input.payload !== undefined && !payload) throw new Error("Expected a JSON object.");
       break;
   }

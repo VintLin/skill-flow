@@ -379,8 +379,34 @@ final class GroupTagController {
         homeSnapshot(sourceIds: sourceIds, locale: locale).suggestionsBySourceID[sourceId] ?? []
     }
 
+    func resolvedTags(forSourceIds sourceIds: [String], locale: Locale) -> [GroupTagDisplayItem] {
+        var seenIds = Set<String>()
+        var combined: [GroupTagDisplayItem] = []
+        for sourceId in sourceIds {
+            for item in resolvedTags(forSourceId: sourceId, locale: locale) {
+                if seenIds.insert(item.id).inserted {
+                    combined.append(item)
+                }
+            }
+        }
+        return combined
+    }
+
+    func tagSuggestions(sourceIds allSourceIds: [String], forMemberSourceIds memberSourceIds: [String], locale: Locale) -> [GroupTagDisplayItem] {
+        let available = homeSnapshot(sourceIds: allSourceIds, locale: locale).availableTags
+        guard !memberSourceIds.isEmpty else { return available }
+        let tagsPerMember = memberSourceIds.map { Set(resolvedTags(forSourceId: $0, locale: locale).map(\.id)) }
+        return available.filter { candidate in
+            !tagsPerMember.allSatisfy { $0.contains(candidate.id) }
+        }
+    }
+
     func canAddTag(forSourceId sourceId: String, locale: Locale) -> Bool {
         resolvedTags(forSourceId: sourceId, locale: locale).count < Self.maximumTagCount
+    }
+
+    func canAddTag(forSourceIds sourceIds: [String], locale: Locale) -> Bool {
+        sourceIds.contains { canAddTag(forSourceId: $0, locale: locale) }
     }
 
     func hasTags(forSourceId sourceId: String, locale: Locale) -> Bool {
@@ -425,6 +451,71 @@ final class GroupTagController {
         return .added
     }
 
+    func addCustomTag(
+        _ rawTitle: String,
+        accent: DesktopAccentColor?,
+        toSourceIds sourceIds: [String],
+        locale: Locale
+    ) -> GroupTagMutationResult {
+        let uniqueIds = Array(NSOrderedSet(array: sourceIds).compactMap { $0 as? String })
+        guard !uniqueIds.isEmpty else { return .notFound }
+
+        let normalized = Self.normalizedTagInput(rawTitle, locale: locale)
+        guard !normalized.title.isEmpty else {
+            return .empty
+        }
+
+        let resolvedAccent = accent ?? randomAccent()
+        let candidateIdentities = Self.tagIdentities(
+            forTitle: normalized.title,
+            tagId: normalized.tagId
+        )
+
+        // Materialize all member entries up front so `savedTagPreferences` reloads
+        // cannot overwrite earlier in-memory batch mutations before we save.
+        let initialEntries: [(key: String, tags: [GroupTagPreference])] = uniqueIds.map { sourceId in
+            (groupKey(forSourceId: sourceId), savedTagPreferences(forSourceId: sourceId, locale: locale))
+        }
+
+        var addedCount = 0
+        var duplicateCount = 0
+        var limitReachedCount = 0
+
+        for entry in initialEntries {
+            var current = entry.tags
+            let existingIdentities = Set(current.flatMap(Self.tagIdentities))
+            if !existingIdentities.isDisjoint(with: candidateIdentities) {
+                duplicateCount += 1
+                continue
+            }
+            if current.count >= Self.maximumTagCount {
+                limitReachedCount += 1
+                continue
+            }
+            current.append(
+                GroupTagPreference(
+                    title: normalized.title,
+                    accentRawValue: resolvedAccent.rawValue,
+                    tagId: normalized.tagId
+                )
+            )
+            state.groupTags.tagCollection.tagsByGroupKey[entry.key] = Array(current.prefix(Self.maximumTagCount))
+            addedCount += 1
+        }
+
+        if addedCount > 0 {
+            store.saveTagCollection(state.groupTags.tagCollection)
+            return .added
+        }
+        if duplicateCount == uniqueIds.count {
+            return .duplicate
+        }
+        if limitReachedCount > 0 {
+            return .limitReached
+        }
+        return .duplicate
+    }
+
     func removeCustomTag(_ tagID: String, fromSourceId sourceId: String, locale: Locale) -> GroupTagMutationResult {
         let key = groupKey(forSourceId: sourceId)
         let current = savedTagPreferences(forSourceId: sourceId, locale: locale)
@@ -435,6 +526,29 @@ final class GroupTagController {
         }
 
         state.groupTags.tagCollection.tagsByGroupKey[key] = next
+        store.saveTagCollection(state.groupTags.tagCollection)
+        return .removed
+    }
+
+    func removeCustomTag(_ tagID: String, fromSourceIds sourceIds: [String], locale: Locale) -> GroupTagMutationResult {
+        let uniqueIds = Array(NSOrderedSet(array: sourceIds).compactMap { $0 as? String })
+        guard !uniqueIds.isEmpty else { return .notFound }
+
+        let initialEntries: [(key: String, tags: [GroupTagPreference])] = uniqueIds.map { sourceId in
+            (groupKey(forSourceId: sourceId), savedTagPreferences(forSourceId: sourceId, locale: locale))
+        }
+
+        var removedCount = 0
+        for entry in initialEntries {
+            let next = entry.tags.filter { Self.tagKey(for: $0) != tagID }
+            guard next.count != entry.tags.count else { continue }
+            state.groupTags.tagCollection.tagsByGroupKey[entry.key] = next
+            removedCount += 1
+        }
+
+        guard removedCount > 0 else {
+            return .notFound
+        }
         store.saveTagCollection(state.groupTags.tagCollection)
         return .removed
     }

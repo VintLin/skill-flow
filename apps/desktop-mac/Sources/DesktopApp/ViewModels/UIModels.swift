@@ -507,6 +507,7 @@ struct GroupCardSkill: Identifiable, Equatable {
     let label: String
     let description: String
     let isEnabled: Bool
+    let sourceId: String?
     let sourceTitle: String?
     let highlightQuery: String?
     let privateNote: String?
@@ -516,6 +517,7 @@ struct GroupCardSkill: Identifiable, Equatable {
         label: String,
         description: String,
         isEnabled: Bool,
+        sourceId: String? = nil,
         sourceTitle: String? = nil,
         highlightQuery: String? = nil,
         privateNote: String? = nil
@@ -524,6 +526,7 @@ struct GroupCardSkill: Identifiable, Equatable {
         self.label = label
         self.description = description
         self.isEnabled = isEnabled
+        self.sourceId = sourceId
         self.sourceTitle = sourceTitle
         self.highlightQuery = highlightQuery
         self.privateNote = privateNote
@@ -583,6 +586,8 @@ struct GroupCardModel: Identifiable, Equatable {
     let targets: [GroupCardTarget]
     let saveState: SaveState
     let privateNote: String?
+    let resolvedAuthor: String?
+    let memberSourceIds: [String]
     let localMode: String?
     let availability: String?
     let duplicateLeafs: [DuplicateLeafPayload]
@@ -616,6 +621,8 @@ struct GroupCardModel: Identifiable, Equatable {
         targets: [GroupCardTarget],
         saveState: SaveState,
         privateNote: String? = nil,
+        resolvedAuthor: String? = nil,
+        memberSourceIds: [String] = [],
         localMode: String? = nil,
         availability: String? = nil,
         duplicateLeafs: [DuplicateLeafPayload] = [],
@@ -648,6 +655,8 @@ struct GroupCardModel: Identifiable, Equatable {
         self.targets = targets
         self.saveState = saveState
         self.privateNote = privateNote
+        self.resolvedAuthor = resolvedAuthor
+        self.memberSourceIds = memberSourceIds
         self.localMode = localMode
         self.availability = availability
         self.duplicateLeafs = duplicateLeafs
@@ -670,12 +679,20 @@ struct GroupCardModel: Identifiable, Equatable {
         sourceKind.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "virtual-group"
     }
 
+    var isAuthorGroup: Bool {
+        sourceKind.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "author-group"
+    }
+
+    var effectiveSourceIds: [String] {
+        memberSourceIds.isEmpty ? [id] : memberSourceIds
+    }
+
     var isLegacyFrozenCollection: Bool {
         legacyFrozenCollection || sourceKind.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "collection"
     }
 
     var canJoinVirtualGroup: Bool {
-        !isVirtualGroup && !isLegacyFrozenCollection && !isExternalOwnership
+        !isVirtualGroup && !isAuthorGroup && !isLegacyFrozenCollection && !isExternalOwnership
     }
 
     var hasCustomDisplayName: Bool {
@@ -685,6 +702,171 @@ struct GroupCardModel: Identifiable, Equatable {
     private static func normalizedDisplayName(_ value: String) -> String {
         value.trimmingCharacters(in: .whitespacesAndNewlines)
     }
+}
+
+enum AuthorGroupingResolver {
+    nonisolated private static let gitOwnerRegexes: [NSRegularExpression] = [
+        #"github\.com/([^/\s]+)/"#,
+        #"git@github\.com:([^/\s]+)/"#,
+        #"gitlab\.com/([^/\s]+)/"#,
+        #"git@gitlab\.com:([^/\s]+)/"#,
+        #"bitbucket\.org/([^/\s]+)/"#,
+        #"git@bitbucket\.org:([^/\s]+)/"#,
+        #"clawhub/([^/\s]+)/"#,
+    ].compactMap { try? NSRegularExpression(pattern: $0) }
+
+    nonisolated private static let ownerTokenRegex: NSRegularExpression? = try? NSRegularExpression(
+        pattern: #"^[A-Za-z0-9][A-Za-z0-9._-]*$"#
+    )
+
+    nonisolated static func resolveAuthor(
+        sourceKind: String,
+        sourceLocator: String,
+        canonicalRepo: String? = nil,
+        snapshotOwnerSlug: String?,
+        metadataOwnerHandle: String?,
+        leafAuthors: [String?]
+    ) -> String? {
+        let normalizedKind = sourceKind.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if normalizedKind == "virtual-group" || normalizedKind == "collection" {
+            return nil
+        }
+
+        if let slug = normalizedAuthorHandle(snapshotOwnerSlug) {
+            return slug
+        }
+        if let owner = normalizedAuthorHandle(metadataOwnerHandle) {
+            return owner
+        }
+        if let canonicalRepo,
+           let canonicalOwner = gitOwnerHandle(from: canonicalRepo, sourceKind: "git") {
+            return canonicalOwner
+        }
+        if let gitOwner = gitOwnerHandle(from: sourceLocator, sourceKind: normalizedKind) {
+            return gitOwner
+        }
+
+        let cleanedLeafAuthors = leafAuthors
+            .compactMap { normalizedAuthorHandle($0) }
+        guard !cleanedLeafAuthors.isEmpty else {
+            return nil
+        }
+
+        // Pick the most frequent frontmatter author (deterministic alphabetical tie-break).
+        var countsByLower: [String: (display: String, count: Int)] = [:]
+        for author in cleanedLeafAuthors {
+            let key = author.lowercased()
+            if var existing = countsByLower[key] {
+                existing.count += 1
+                countsByLower[key] = existing
+            } else {
+                countsByLower[key] = (author, 1)
+            }
+        }
+        return countsByLower.values
+            .sorted { lhs, rhs in
+                if lhs.count != rhs.count { return lhs.count > rhs.count }
+                return lhs.display.localizedCaseInsensitiveCompare(rhs.display) == .orderedAscending
+            }
+            .first?
+            .display
+    }
+
+    nonisolated static let authorGroupIdPrefix = "author-group:"
+
+    nonisolated static func authorGroupId(for authorHandleOrKey: String) -> String {
+        "\(authorGroupIdPrefix)\(normalizedAuthorKey(authorHandleOrKey))"
+    }
+
+    nonisolated static func authorKey(fromAuthorGroupId id: String) -> String? {
+        let trimmed = id.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.hasPrefix(authorGroupIdPrefix) else { return nil }
+        let suffix = String(trimmed.dropFirst(authorGroupIdPrefix.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+        return suffix.isEmpty ? nil : suffix.lowercased()
+    }
+
+    nonisolated static func normalizedAuthorKey(_ author: String) -> String {
+        author.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
+
+    nonisolated static func normalizedAuthorHandle(_ raw: String?) -> String? {
+        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+            return nil
+        }
+        let cleaned = trimmed.hasPrefix("@") ? String(trimmed.dropFirst()).trimmingCharacters(in: .whitespacesAndNewlines) : trimmed
+        guard !cleaned.isEmpty else {
+            return nil
+        }
+        return "@\(cleaned)"
+    }
+
+    nonisolated static func gitOwnerHandle(from locator: String, sourceKind: String = "git") -> String? {
+        let trimmed = locator.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let nsRange = NSRange(trimmed.startIndex..<trimmed.endIndex, in: trimmed)
+        for regex in gitOwnerRegexes {
+            if let match = regex.firstMatch(in: trimmed, range: nsRange),
+               match.numberOfRanges > 1,
+               let range = Range(match.range(at: 1), in: trimmed) {
+                return normalizedAuthorHandle(String(trimmed[range]))
+            }
+        }
+
+        // Support shorthand git locators such as `vintlin/vint-draw`, `vercel-labs/skills`,
+        // `github:owner/repo`, or `owner/repo/subpath`, while never matching local filesystem paths.
+        let normalizedKind = sourceKind.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard normalizedKind != "local" else { return nil }
+
+        var candidate = trimmed
+        let lower = candidate.lowercased()
+        if lower.hasPrefix("github:") {
+            candidate = String(candidate.dropFirst("github:".count))
+        } else if lower.hasPrefix("gitlab:") {
+            candidate = String(candidate.dropFirst("gitlab:".count))
+        } else if lower.hasPrefix("bitbucket:") {
+            candidate = String(candidate.dropFirst("bitbucket:".count))
+        }
+
+        guard !candidate.hasPrefix("/"),
+              !candidate.hasPrefix("~"),
+              !candidate.hasPrefix("."),
+              !candidate.contains("://"),
+              !candidate.contains("\\"),
+              !candidate.contains(" "),
+              !candidate.contains(":") else {
+            return nil
+        }
+
+        let parts = candidate.split(separator: "/", omittingEmptySubsequences: false)
+        guard parts.count >= 2 else { return nil }
+        let owner = String(parts[0])
+        let repo = String(parts[1])
+        guard !owner.isEmpty, !repo.isEmpty else { return nil }
+        if let regex = ownerTokenRegex {
+            let ownerRange = NSRange(owner.startIndex..<owner.endIndex, in: owner)
+            guard regex.firstMatch(in: owner, range: ownerRange) != nil else {
+                return nil
+            }
+        }
+        return normalizedAuthorHandle(owner)
+    }
+}
+
+struct HomeAuthorSection: Identifiable, Equatable {
+    enum Kind: Equatable {
+        case pinned
+        case author(String)
+        case standalone
+    }
+
+    let id: String
+    let kind: Kind
+    let authorHandle: String?
+    let cards: [GroupCardModel]
+    let isCollapsed: Bool
+
+    var repositoryCount: Int { cards.count }
+    var skillCount: Int { cards.reduce(0) { $0 + $1.skills.count } }
 }
 
 struct DetailSkill: Identifiable, Equatable, Sendable {
@@ -1162,9 +1344,29 @@ enum LocalImportMode: String, CaseIterable, Identifiable, Equatable, Sendable {
 
 enum LocalScanTakeoverMode: String, CaseIterable, Identifiable, Equatable, Sendable {
     case absorb
+    case gitRepository
     case observe
 
     var id: String { rawValue }
+
+    nonisolated static func resolvableGitLocator(from provenance: LocalScanProvenancePayload?) -> String? {
+        guard let provenance else { return nil }
+        let candidates = [provenance.upstreamLocator, provenance.remoteUrl]
+        for raw in candidates {
+            guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+                continue
+            }
+            let lower = trimmed.lowercased()
+            if lower.hasPrefix("clawhub:") || trimmed.hasPrefix("/") || trimmed.hasPrefix("./") || trimmed.hasPrefix("../") || trimmed.hasPrefix("~") {
+                continue
+            }
+            if lower.contains("github.com/") || lower.contains("gitlab.com/") || lower.contains("bitbucket.org/")
+                || lower.hasPrefix("git@") || AuthorGroupingResolver.gitOwnerHandle(from: trimmed, sourceKind: "git") != nil {
+                return trimmed
+            }
+        }
+        return nil
+    }
 }
 
 enum DetailSkillFilterMode: String, CaseIterable, Identifiable, Equatable, Sendable {

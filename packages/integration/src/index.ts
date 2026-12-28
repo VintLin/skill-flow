@@ -11,6 +11,7 @@ export * from "./utils/fs.js";
 export * from "./utils/git.js";
 export * from "./utils/github-catalog.js";
 export * from "./utils/naming.js";
+export * from "./utils/openai-client.js";
 export * from "./utils/result.js";
 export * from "./utils/skills-directory.js";
 export * from "./utils/source-details.js";
