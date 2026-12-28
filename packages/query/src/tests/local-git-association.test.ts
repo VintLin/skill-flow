@@ -59,18 +59,26 @@ describe("local-to-git provenance detection and conversion", () => {
   let fakeHome: string;
   let previousStateRoot: string | undefined;
   let previousHome: string | undefined;
+  let previousCodexTarget: string | undefined;
+  let previousClaudeTarget: string | undefined;
 
   beforeEach(async () => {
     sandboxRoot = await fs.mkdtemp(path.join(os.tmpdir(), "sf-local-git-assoc-"));
     stateRoot = path.join(sandboxRoot, "state");
     fakeHome = path.join(sandboxRoot, "home");
+    const codexTarget = path.join(fakeHome, ".codex", "skills");
+    const claudeTarget = path.join(fakeHome, ".claude", "skills");
     await fs.mkdir(stateRoot, { recursive: true });
-    await fs.mkdir(path.join(fakeHome, ".codex", "skills"), { recursive: true });
-    await fs.mkdir(path.join(fakeHome, ".claude", "skills"), { recursive: true });
+    await fs.mkdir(codexTarget, { recursive: true });
+    await fs.mkdir(claudeTarget, { recursive: true });
     previousStateRoot = process.env.SKILL_FLOW_STATE_ROOT;
     previousHome = process.env.HOME;
+    previousCodexTarget = process.env.SKILL_FLOW_TARGET_CODEX;
+    previousClaudeTarget = process.env.SKILL_FLOW_TARGET_CLAUDE_CODE;
     process.env.SKILL_FLOW_STATE_ROOT = stateRoot;
     process.env.HOME = fakeHome;
+    process.env.SKILL_FLOW_TARGET_CODEX = codexTarget;
+    process.env.SKILL_FLOW_TARGET_CLAUDE_CODE = claudeTarget;
   });
 
   afterEach(async () => {
@@ -78,6 +86,10 @@ describe("local-to-git provenance detection and conversion", () => {
     else process.env.SKILL_FLOW_STATE_ROOT = previousStateRoot;
     if (previousHome === undefined) delete process.env.HOME;
     else process.env.HOME = previousHome;
+    if (previousCodexTarget === undefined) delete process.env.SKILL_FLOW_TARGET_CODEX;
+    else process.env.SKILL_FLOW_TARGET_CODEX = previousCodexTarget;
+    if (previousClaudeTarget === undefined) delete process.env.SKILL_FLOW_TARGET_CLAUDE_CODE;
+    else process.env.SKILL_FLOW_TARGET_CLAUDE_CODE = previousClaudeTarget;
     await fs.rm(sandboxRoot, { recursive: true, force: true });
   });
 
