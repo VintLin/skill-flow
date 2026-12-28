@@ -4,6 +4,19 @@ All notable changes to `skill-flow` will be documented in this file.
 
 ## Unreleased
 
+## v1.10.1 - 2026-12-28
+
+### Fixed
+
+- **Major Home Screen Performance & Idle CPU Fix**:
+  - Eliminated offscreen CoreAnimation `.shadow()` render passes across Home `SharedGroupCard`s and individual Agent icon chips (moving subtle card elevation to the analytical flat background `RoundedRectangle` and removing per-chip shadows).
+  - Removed per-chip `.onHover` tracking areas, per-chip `.zIndex` forced backing layers, and `SharedHorizontalFadeScroll` / `onGeometryChange` wrappers from `GroupCardAgentHandRow`, capping visible Agent slots to the card's viewport and adding a 90ms hover-intent delay so vertical scrolling across large libraries triggers zero accidental fan-out animations.
+  - Stopped `skillsCardRow` from eagerly materializing all skills (e.g., 185+ skills in large repos) on pointer hover, switching to progressive +16 expansion triggered only by genuine horizontal wheel/trackpad scrolling; cached `authorGroupedCards` and removed per-render ID-string joining in `MainView`.
+- **30x Faster Local Agent Scan & Multi-Skill Repo Corroboration**:
+  - Replaced full-directory hashing across all installed Git checkouts in `buildInstalledGitCheckoutLeafIndex` with parallel directory-name indexing (`InventoryService.findSkillFilePaths`) and lazy on-hit hashing, cutting `scanLocalImportGroups` latency from ~1.6s to ~60ms.
+  - Added secondary repo corroboration in `buildLocalScanGroups` so sibling unmanaged skills from the same repository (matching prefix, owner container/image path, brand domain, or shared multi-root footprint + brand token) merge into the same discovered Git repo group instead of splitting into separate local cards.
+  - Merged all byte-identical cross-root copies of a skill into `observedTargetPaths` during `absorbScannedCandidate` so importing, taking over, or cleaning up replaces/removes every duplicate copy across agent directories atomically.
+
 ## v1.10.0 - 2026-12-28
 
 ### Added
