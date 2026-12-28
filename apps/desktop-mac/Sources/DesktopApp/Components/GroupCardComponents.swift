@@ -757,8 +757,17 @@ struct SharedGroupCard: View {
             maxHeight: displayMode.isLocalDiscovery ? .infinity : nil,
             alignment: .topLeading
         )
-        .background(AppTheme.groupCardFill(for: theme))
         .clipShape(RoundedRectangle(cornerRadius: scale.cornerRadius))
+        .background {
+            RoundedRectangle(cornerRadius: scale.cornerRadius)
+                .fill(AppTheme.groupCardFill(for: theme))
+                .shadow(
+                    color: AppTheme.cardElevationShadow(for: theme),
+                    radius: theme == .dark ? 4 : 3,
+                    x: 0,
+                    y: 1
+                )
+        }
         .overlay {
             RoundedRectangle(cornerRadius: scale.cornerRadius)
                 .stroke(
@@ -768,12 +777,6 @@ struct SharedGroupCard: View {
                     lineWidth: selectionChecked == true ? 1.25 : 0.85
                 )
         }
-        .shadow(
-            color: AppTheme.cardElevationShadow(for: theme),
-            radius: theme == .dark ? 8 : 6,
-            x: 0,
-            y: 2
-        )
         .modifier(ConditionalSkillsCollapseAnimation(enabled: displayMode.supportsCollapsedSkills, value: skillsCollapsed))
         .desktopMotionCard(
             theme: theme,
@@ -1947,8 +1950,11 @@ struct SharedGroupCard: View {
                     }
                 )
             },
-            content: { isExpandedForScroll in
-                let renderedSkills = isExpandedForScroll ? card.skills : prefixSkills
+            content: { extraVisibleCount in
+                let targetCount = min(card.skills.count, prefixSkills.count + extraVisibleCount)
+                let renderedSkills = targetCount < card.skills.count
+                    ? Array(card.skills.prefix(targetCount))
+                    : card.skills
                 HStack(spacing: scale.rowSpacing) {
                     triStateSwitch(card.skillSelection, loading: false, action: onToggleAllSkills)
                     if card.skillsLoading {
@@ -2456,27 +2462,14 @@ struct SharedGroupCard: View {
             }
         }
         .overlay {
-            if presentation.isInStackedHand {
+            if presentation.isInStackedHand && presentation.isOverlapping {
                 // Magpie-style outer cutout ring in the card color cleanly separates stacked chips.
                 shape
                     .inset(by: -0.75)
-                    .stroke(
-                        presentation.isOverlapping ? cardFill : Color.clear,
-                        lineWidth: 1.5
-                    )
+                    .stroke(cardFill, lineWidth: 1.5)
                     .allowsHitTesting(false)
             }
         }
-        .shadow(
-            color: isOn
-                ? Color.black.opacity(theme == .dark ? (presentation.isHovered ? 0.34 : 0.28) : (presentation.isHovered ? 0.10 : 0.06))
-                : (presentation.isHovered && presentation.isOverlapping
-                    ? Color.black.opacity(theme == .dark ? 0.20 : 0.06)
-                    : .clear),
-            radius: presentation.isHovered ? 2.0 : 1.5,
-            x: 0,
-            y: 1
-        )
         .overlay(alignment: .topTrailing) {
             if isPartial {
                 Circle()
@@ -3379,7 +3372,7 @@ struct SharedHorizontalFadeScroll<Content: View>: View {
     var enablesHorizontalWheelScroll: Bool = false
     var onOverflowChanged: ((Bool) -> Void)? = nil
     var onContainerWidthChanged: ((CGFloat) -> Void)? = nil
-    var onScrollInteractionChanged: ((Bool) -> Void)? = nil
+    var onScrollExpandRequested: (() -> Void)? = nil
     @ViewBuilder let content: () -> Content
 
     @State private var metrics = StripOverflowMetrics()
@@ -3457,14 +3450,12 @@ struct SharedHorizontalFadeScroll<Content: View>: View {
             .onHover { hovering in
                 guard enablesHorizontalWheelScroll else { return }
                 isHovered = hovering
-                onScrollInteractionChanged?(hovering || scrollOffset > 0.5)
                 updateWheelMonitor()
             }
             .onChange(of: enablesHorizontalWheelScroll) { _, enabled in
                 if !enabled {
                     isHovered = false
                     wheelMonitor.stop()
-                    onScrollInteractionChanged?(false)
                 }
             }
             .onDisappear {
@@ -3481,12 +3472,13 @@ struct SharedHorizontalFadeScroll<Content: View>: View {
             contentWidth: metrics.contentWidth,
             containerWidth: metrics.containerWidth
         )
-        if abs(maxScrollOffset - nextMax) > 0.25 {
-            maxScrollOffset = nextMax
-        }
-        if scrollOffset > nextMax {
-            scrollOffset = nextMax
-            onScrollInteractionChanged?(isHovered || scrollOffset > 0.5)
+        if enablesHorizontalWheelScroll {
+            if abs(maxScrollOffset - nextMax) > 0.25 {
+                maxScrollOffset = nextMax
+            }
+            if scrollOffset > nextMax {
+                scrollOffset = nextMax
+            }
         }
         onOverflowChanged?(nextMax > 0.5)
     }
@@ -3503,6 +3495,10 @@ struct SharedHorizontalFadeScroll<Content: View>: View {
             ) else {
                 return false
             }
+            // Progressively reveal hidden items only when the user actually swipes horizontally near the trailing edge.
+            if deltaX < 0, (maxScrollOffset - scrollOffset) < 160 {
+                onScrollExpandRequested?()
+            }
             let nextOffset = HorizontalStripScrollMath.clampedOffset(
                 current: scrollOffset,
                 deltaX: deltaX,
@@ -3512,10 +3508,9 @@ struct SharedHorizontalFadeScroll<Content: View>: View {
             let didMove = abs(nextOffset - scrollOffset) > 0.01
             if didMove {
                 scrollOffset = nextOffset
-                onScrollInteractionChanged?(isHovered || scrollOffset > 0.5)
             }
             // Consume horizontal wheel events over overflowing strips so sideways swipe stays local.
-            return maxScrollOffset > 0.5
+            return maxScrollOffset > 0.5 || deltaX < 0
         }
     }
 }
@@ -3569,8 +3564,8 @@ struct AgentHandLayout: Equatable {
         let fannedWidth = CGFloat(count) * chipSize + gaps * fanSpacing
         let isOverflowing = stackedWidth > availableHandWidth + 0.5
         let minPitch = max(1, chipSize + minStackSpacing)
-        let visibleBudget = max(0, availableHandWidth + 160 - chipSize)
-        let maxVisibleCount = min(count, max(1, Int(ceil(visibleBudget / minPitch)) + 2))
+        let visibleBudget = max(0, availableHandWidth + 24 - chipSize)
+        let maxVisibleCount = min(count, max(1, Int(ceil(visibleBudget / minPitch)) + 1))
 
         return AgentHandLayout(
             stackSpacing: stackSpacing,
@@ -3613,15 +3608,11 @@ private struct GroupCardAgentHandRow<Header: View, LeadingControl: View, Loading
     @ViewBuilder let loadingContent: () -> LoadingContent
     @ViewBuilder let chipContent: (GroupCardTarget, TargetChipPresentation) -> ChipContent
 
-    @State private var measuredContainerWidth: CGFloat?
-    @State private var measuredOverflow: Bool?
     @State private var isHandHovered = false
-    @State private var isPointerInHandStrip = false
-    @State private var hoveredTargetId: String?
-    @State private var collapseTask: Task<Void, Never>?
+    @State private var hoverIntentTask: Task<Void, Never>?
 
     private var effectiveContainerWidth: CGFloat {
-        measuredContainerWidth ?? (scale == .menu ? 344 : 304)
+        scale == .menu ? 344 : 304
     }
 
     private var availableHandWidth: CGFloat {
@@ -3653,7 +3644,7 @@ private struct GroupCardAgentHandRow<Header: View, LeadingControl: View, Loading
     }
 
     private var effectiveOverflow: Bool {
-        hasHiddenItems || (measuredOverflow ?? handLayout.isOverflowing)
+        hasHiddenItems || handLayout.isOverflowing
     }
 
     private var activeSpacing: CGFloat {
@@ -3670,114 +3661,85 @@ private struct GroupCardAgentHandRow<Header: View, LeadingControl: View, Loading
                 header(effectiveOverflow)
             }
 
-            SharedHorizontalFadeScroll(
-                height: scale.targetScrollerHeight,
-                fadeWidth: scale.fadeWidth,
-                fill: fill,
-                contentPadding: scale.cardInset,
-                showsTrailingFade: effectiveOverflow,
-                onOverflowChanged: { isOverflowing in
-                    let current = measuredOverflow ?? handLayout.isOverflowing
-                    if current != isOverflowing {
-                        measuredOverflow = isOverflowing
-                    }
-                },
-                onContainerWidthChanged: { newWidth in
-                    let roundedWidth = floor(newWidth)
-                    guard roundedWidth > 0, measuredContainerWidth != roundedWidth else {
-                        return
-                    }
-                    measuredContainerWidth = roundedWidth
+            HStack(spacing: 0) {
+                if !isReadOnly {
+                    leadingControl()
+                    Spacer()
+                        .frame(width: handLeadingGap)
                 }
-            ) {
-                HStack(spacing: 0) {
-                    if !isReadOnly {
-                        leadingControl()
-                        Spacer()
-                            .frame(width: handLeadingGap)
-                    }
 
-                    if isLoading {
-                        loadingContent()
-                    } else {
-                        let lastIndex = visibleTargets.count - 1
-                        HStack(spacing: activeSpacing) {
-                            ForEach(Array(visibleTargets.enumerated()), id: \.element.id) { index, target in
-                                let isChipHovered = hoveredTargetId == target.id
-                                let presentation = TargetChipPresentation(
-                                    isInStackedHand: visibleTargets.count > 1,
-                                    isOverlapping: isCurrentlyOverlapping,
-                                    isLastInHand: index == lastIndex,
-                                    isHovered: isChipHovered
-                                )
-                                chipContent(target, presentation)
-                                    .zIndex(isChipHovered ? 100 : Double(index))
-                                    .onHover { hovering in
-                                        handleChipHover(targetId: target.id, hovering: hovering)
-                                    }
-                            }
-                        }
-                        .animation(
-                            reduceMotion ? nil : .timingCurve(0.23, 1, 0.32, 1, duration: 0.16),
-                            value: isHandHovered
-                        )
-                        .contentShape(Rectangle())
-                        .onHover { hovering in
-                            handleStripHover(hovering)
+                if isLoading {
+                    loadingContent()
+                } else {
+                    let lastIndex = visibleTargets.count - 1
+                    HStack(spacing: activeSpacing) {
+                        ForEach(Array(visibleTargets.enumerated()), id: \.element.id) { index, target in
+                            let presentation = TargetChipPresentation(
+                                isInStackedHand: visibleTargets.count > 1,
+                                isOverlapping: isCurrentlyOverlapping,
+                                isLastInHand: index == lastIndex,
+                                isHovered: false
+                            )
+                            chipContent(target, presentation)
                         }
                     }
+                    .animation(
+                        reduceMotion ? nil : .timingCurve(0.23, 1, 0.32, 1, duration: 0.16),
+                        value: isHandHovered
+                    )
+                    .contentShape(Rectangle())
+                    .onHover { hovering in
+                        handleStripHover(hovering)
+                    }
+                }
+            }
+            .padding(.horizontal, scale.cardInset)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(height: scale.targetScrollerHeight)
+            .clipped()
+            .overlay(alignment: .trailing) {
+                if effectiveOverflow {
+                    LinearGradient(
+                        stops: [
+                            .init(color: fill.opacity(0), location: 0),
+                            .init(color: fill, location: 0.6),
+                            .init(color: fill, location: 1)
+                        ],
+                        startPoint: .leading,
+                        endPoint: .trailing
+                    )
+                    .frame(width: scale.fadeWidth)
+                    .allowsHitTesting(false)
                 }
             }
             .opacity(isBusy ? 0.68 : 1.0)
             .allowsHitTesting(!isBusy)
         }
         .onDisappear {
-            collapseTask?.cancel()
-            collapseTask = nil
+            hoverIntentTask?.cancel()
+            hoverIntentTask = nil
             isHandHovered = false
-            isPointerInHandStrip = false
-            hoveredTargetId = nil
         }
     }
 
     private func handleStripHover(_ hovering: Bool) {
-        isPointerInHandStrip = hovering
+        hoverIntentTask?.cancel()
+        hoverIntentTask = nil
         if hovering {
-            collapseTask?.cancel()
-            collapseTask = nil
-            if !isHandHovered {
+            guard !isHandHovered else { return }
+            hoverIntentTask = Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(90))
+                guard !Task.isCancelled else { return }
                 isHandHovered = true
+                hoverIntentTask = nil
             }
-        } else {
-            scheduleCollapseIfNeeded()
-        }
-    }
-
-    private func handleChipHover(targetId: String, hovering: Bool) {
-        if hovering {
-            collapseTask?.cancel()
-            collapseTask = nil
-            hoveredTargetId = targetId
-            if !isHandHovered {
-                isHandHovered = true
-            }
-        } else if hoveredTargetId == targetId {
-            hoveredTargetId = nil
-            scheduleCollapseIfNeeded()
-        }
-    }
-
-    private func scheduleCollapseIfNeeded() {
-        collapseTask?.cancel()
-        collapseTask = Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(80))
-            guard !Task.isCancelled else {
-                return
-            }
-            if !isPointerInHandStrip && hoveredTargetId == nil {
+        } else if isHandHovered {
+            hoverIntentTask = Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(80))
+                guard !Task.isCancelled else { return }
                 isHandHovered = false
+                hoverIntentTask = nil
             }
-            collapseTask = nil
         }
     }
 }
@@ -3794,13 +3756,13 @@ private struct GroupCardOverflowRow<Header: View, RowContent: View>: View {
     let isBusy: Bool
     var enablesHorizontalWheelScroll: Bool = false
     @ViewBuilder let header: (Bool) -> Header
-    @ViewBuilder let content: (Bool) -> RowContent
+    @ViewBuilder let content: (Int) -> RowContent
 
     @State private var measuredOverflow: Bool?
-    @State private var isExpandedForScroll = false
+    @State private var extraVisibleCount = 0
 
     private var effectiveOverflow: Bool {
-        (!isExpandedForScroll && hasHiddenItems) || (measuredOverflow ?? estimatedOverflow)
+        (extraVisibleCount == 0 && hasHiddenItems) || (measuredOverflow ?? estimatedOverflow)
     }
 
     var body: some View {
@@ -3822,14 +3784,12 @@ private struct GroupCardOverflowRow<Header: View, RowContent: View>: View {
                         measuredOverflow = isOverflowing
                     }
                 },
-                onScrollInteractionChanged: { active in
-                    let shouldExpand = active && (hasHiddenItems || effectiveOverflow)
-                    if isExpandedForScroll != shouldExpand {
-                        isExpandedForScroll = shouldExpand
-                    }
+                onScrollExpandRequested: {
+                    guard hasHiddenItems || effectiveOverflow else { return }
+                    extraVisibleCount += 16
                 },
                 content: {
-                    content(isExpandedForScroll)
+                    content(extraVisibleCount)
                 }
             )
             .opacity(isBusy ? 0.68 : 1.0)

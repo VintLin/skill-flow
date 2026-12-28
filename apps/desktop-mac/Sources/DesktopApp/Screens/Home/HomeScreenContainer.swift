@@ -21,12 +21,22 @@ final class HomeScreenContainer {
         let pinnedSourceIds: [String]
     }
 
+    private struct AuthorGroupedCardsCacheKey: Equatable {
+        let groupCardsRevision: UInt64
+        let cardCount: Int
+        let firstCardId: String?
+        let lastCardId: String?
+        let localeIdentifier: String
+    }
+
     private let state: DesktopAppState
     private let groupTagController: GroupTagController
     private let workspaceMemoryStore: DesktopWorkspaceMemoryStore
     private var persistViewPreferencesTask: Task<Void, Never>?
     private var visibleCardsCacheKey: VisibleCardsCacheKey?
     private var cachedVisibleCards: [GroupCardModel] = []
+    private var authorGroupedCardsCacheKey: AuthorGroupedCardsCacheKey?
+    private var cachedAuthorGroupedCards: [GroupCardModel] = []
     let viewModel: HomeViewModel
     let mainViewModel: MainViewModel
     let settingsViewModel: SettingsViewModel
@@ -244,6 +254,26 @@ final class HomeScreenContainer {
             await previous?.value
             store.updateViewPreferences(transform)
         }
+    }
+
+    func cachedAuthorGroupedCards(
+        from cards: [GroupCardModel],
+        locale: Locale
+    ) -> [GroupCardModel] {
+        let cacheKey = AuthorGroupedCardsCacheKey(
+            groupCardsRevision: mainViewModel.groupCardsCacheRevision,
+            cardCount: cards.count,
+            firstCardId: cards.first?.id,
+            lastCardId: cards.last?.id,
+            localeIdentifier: locale.identifier
+        )
+        if authorGroupedCardsCacheKey == cacheKey {
+            return cachedAuthorGroupedCards
+        }
+        let grouped = Self.authorGroupedCards(from: cards, locale: locale)
+        authorGroupedCardsCacheKey = cacheKey
+        cachedAuthorGroupedCards = grouped
+        return grouped
     }
 
     /// Aggregates repo cards sharing the same author into a single GroupCardModel per author

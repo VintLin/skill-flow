@@ -2048,7 +2048,7 @@ struct MainView: View {
                 }
             } else {
                 let displayedCards = homeContainer.homeGroupingMode == .author
-                    ? HomeScreenContainer.authorGroupedCards(from: groupCards, locale: locale)
+                    ? homeContainer.cachedAuthorGroupedCards(from: groupCards, locale: locale)
                     : groupCards
                 HStack {
                     Spacer(minLength: 0)
@@ -2058,7 +2058,7 @@ struct MainView: View {
                         homeTagSnapshot: homeTagSnapshot,
                         isSidebarVisible: isSidebarVisible
                     )
-                    .task(id: groupCards.map(\.id).joined(separator: "|")) {
+                    .task(id: viewModel.groupCardsCacheRevision) {
                         guard homeViewModel.currentRoute == .home else {
                             return
                         }

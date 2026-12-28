@@ -2618,6 +2618,29 @@ export class SkillFlowApp {
         return fail({ code: "CANDIDATE_STALE", message: "The installed skill match changed. Scan again and retry." });
       }
     }
+    const candidateNameKey = (candidate.title || candidate.displayName).trim().toLowerCase();
+    const siblingIdenticalCandidates = candidates.filter((item) =>
+      item.contentHash === candidate.contentHash
+      && (item.title || item.displayName).trim().toLowerCase() === candidateNameKey,
+    );
+    const mergedObservedTargets = new Map<string, {
+      target: DeploymentTargetId;
+      rootPath: string;
+      targetPath: string;
+    }>();
+    for (const sibling of siblingIdenticalCandidates) {
+      for (const observed of sibling.observedTargets) {
+        const key = `${observed.target}\n${path.resolve(observed.targetPath)}`;
+        if (!mergedObservedTargets.has(key)) {
+          mergedObservedTargets.set(key, {
+            target: observed.target,
+            rootPath: observed.rootPath,
+            targetPath: observed.targetPath,
+          });
+        }
+      }
+    }
+
     return this.absorbLocalScanSkillImpl({
       mode: cleanupOnly
         ? "cleanup-only"
@@ -2634,11 +2657,7 @@ export class SkillFlowApp {
         skillPath: candidate.path,
         expectedContentHash: input.expectedContentHash,
         displayName: candidate.displayName,
-        observedTargetPaths: candidate.observedTargets.map(({ target, rootPath, targetPath }) => ({
-          target,
-          rootPath,
-          targetPath,
-        })),
+        observedTargetPaths: [...mergedObservedTargets.values()],
       }],
       targetIds: cleanupOnly ? [] : input.targetIds,
       ...(strategyByTarget ? { strategyByTarget } : {}),
@@ -4752,10 +4771,7 @@ export class SkillFlowApp {
     };
 
     const buckets = new Map<string, GroupBucket>();
-    let lazyCheckoutLeafIndex: Promise<{
-      byHash: Map<string, Set<string>>;
-      byName: Map<string, Set<string>>;
-    }> | undefined;
+    let lazyCheckoutLeafIndex: Promise<Map<string, Array<{ sourceId: string; leafDir: string }>>> | undefined;
     const getCheckoutLeafIndex = () => {
       if (!lazyCheckoutLeafIndex) {
         lazyCheckoutLeafIndex = this.buildInstalledGitCheckoutLeafIndex(manifest, lockFile);
@@ -5007,7 +5023,7 @@ export class SkillFlowApp {
       // L4.5: Lazy monorepo checkout fallback — if an already-installed Git checkout on disk
       // contains this skill (e.g. monorepo `libs/*/skills/` not yet in cached lockFile), match it to that Group.
       if (lockFile) {
-        const checkoutMatch = this.matchSkillAgainstLeafIndex(skill, await getCheckoutLeafIndex());
+        const checkoutMatch = await this.matchSkillAgainstCheckoutIndex(skill, await getCheckoutLeafIndex());
         if (checkoutMatch) {
           const installedSource = manifest.sources.find((source) => source.id === checkoutMatch.matchedSourceId);
           const groupTitle = installedSource?.displayName ?? checkoutMatch.matchedSourceId;
@@ -5063,7 +5079,116 @@ export class SkillFlowApp {
       );
     }
 
+    // Pass 2: Corroborate remaining L5-unsorted skills against Git repo buckets already discovered
+    // in this scan (e.g., `cua-sandboxes`, `cua-spaces`, `cua-volume`, `gui-automation`, `supercomputer`
+    // merging into `trycua/cua` when `cua-driver` established the `trycua/cua` bucket).
+    await this.corroborateUnsortedBucketsWithDiscoveredGitRepos(buckets);
+
     return [...buckets.values()].map((bucket) => this.finalizeLocalScanGroup(bucket));
+  }
+
+  private async corroborateUnsortedBucketsWithDiscoveredGitRepos(
+    buckets: Map<string, {
+      id: string;
+      title: string;
+      provenance?: LocalScanProvenance;
+      commitStrategy?: LocalScanCommitStrategy;
+      autoTag?: string;
+      rootPath?: string;
+      alreadyManagedGroup?: boolean;
+      entries: Array<{
+        skill: LocalSkillScanResult;
+        matchKind?: "exact" | "name-drift";
+        matchedSourceId?: string;
+        alreadyManaged: boolean;
+      }>;
+    }>,
+  ): Promise<void> {
+    type DiscoveredGitBucket = {
+      bucketKey: string;
+      ownerLower: string;
+      repoLower: string;
+      parentRootSignature: string;
+      parentRootCount: number;
+    };
+
+    const escapeRegex = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const parentRootsForEntries = (
+      entries: Array<{ skill: LocalSkillScanResult }>,
+    ): { signature: string; count: number } => {
+      const roots = [...new Set(entries.map((entry) => path.dirname(path.resolve(entry.skill.path))))].sort();
+      return { signature: roots.join("\n"), count: roots.length };
+    };
+
+    const gitBuckets: DiscoveredGitBucket[] = [];
+    for (const [bucketKey, bucket] of buckets.entries()) {
+      if (bucketKey.startsWith("l5-skill:") || bucketKey.startsWith("managed:")) continue;
+      let rawLocator: string | undefined;
+      if (bucket.provenance?.tier === "L2-installer") {
+        rawLocator = bucket.provenance.upstreamLocator ?? bucket.provenance.label;
+      } else if (bucket.provenance?.tier === "L3-git-root") {
+        rawLocator = bucket.provenance.remoteUrl;
+      }
+      const identity = normalizeGitRepoIdentity(rawLocator);
+      if (!identity) continue;
+      const rootInfo = parentRootsForEntries(bucket.entries);
+      gitBuckets.push({
+        bucketKey,
+        ownerLower: identity.owner.toLowerCase(),
+        repoLower: identity.repo.toLowerCase(),
+        parentRootSignature: rootInfo.signature,
+        parentRootCount: rootInfo.count,
+      });
+    }
+
+    if (gitBuckets.length === 0) {
+      return;
+    }
+
+    const l5Keys = [...buckets.keys()].filter((key) => key.startsWith("l5-skill:"));
+    for (const l5Key of l5Keys) {
+      const l5Bucket = buckets.get(l5Key);
+      if (!l5Bucket || l5Bucket.entries.length === 0) continue;
+      const representative = l5Bucket.entries[0]!.skill;
+      const skillSlug = slugify(representative.title || representative.displayName || path.basename(representative.path));
+      const l5RootInfo = parentRootsForEntries(l5Bucket.entries);
+
+      const skillDocText = await fs
+        .readFile(path.join(representative.path, "SKILL.md"), "utf8")
+        .then((raw) => raw.slice(0, 8192).toLowerCase())
+        .catch(() => "");
+
+      const matchedGitKeys: string[] = [];
+      for (const gitBucket of gitBuckets) {
+        const repo = gitBucket.repoLower;
+        const owner = gitBucket.ownerLower;
+
+        const prefixMatch = repo.length >= 3 && skillSlug.startsWith(`${repo}-`);
+        const ownerPathMatch = owner.length >= 3 && skillDocText.includes(`${owner}/`);
+        const brandDomainRegex = new RegExp(
+          `https?://(?:www\\.)?(?:${[repo, owner].filter((token) => token.length >= 3).map(escapeRegex).join("|")})\\.(?:ai|dev|io|com|org|sh)(?:[/"'\\s)]|$)`,
+          "i",
+        );
+        const brandDomainMatch = (repo.length >= 3 || owner.length >= 3) && brandDomainRegex.test(skillDocText);
+        const sharedMultiRootWithBrandWord =
+          repo.length >= 3
+          && l5RootInfo.count >= 2
+          && l5RootInfo.signature === gitBucket.parentRootSignature
+          && new RegExp(`\\b${escapeRegex(repo)}\\b`, "i").test(skillDocText);
+
+        if (prefixMatch || ownerPathMatch || brandDomainMatch || sharedMultiRootWithBrandWord) {
+          matchedGitKeys.push(gitBucket.bucketKey);
+        }
+      }
+
+      if (matchedGitKeys.length === 1) {
+        const targetBucket = buckets.get(matchedGitKeys[0]!);
+        if (targetBucket) {
+          targetBucket.entries.push(...l5Bucket.entries);
+          buckets.delete(l5Key);
+        }
+      }
+    }
   }
 
   private findInstalledGitSourceByCanonicalRepo(
@@ -5135,84 +5260,84 @@ export class SkillFlowApp {
     }
 
     const checkoutIndex = await this.buildInstalledGitCheckoutLeafIndex(manifest, lockFile);
-    return this.matchSkillAgainstLeafIndex(skill, checkoutIndex);
+    return this.matchSkillAgainstCheckoutIndex(skill, checkoutIndex);
   }
 
   private async buildInstalledGitCheckoutLeafIndex(
     manifest: ManifestFile,
     lockFile: LockFile | undefined,
-  ): Promise<{
-    byHash: Map<string, Set<string>>;
-    byName: Map<string, Set<string>>;
-  }> {
-    const byHash = new Map<string, Set<string>>();
-    const byName = new Map<string, Set<string>>();
+  ): Promise<Map<string, Array<{ sourceId: string; leafDir: string }>>> {
+    const byDirName = new Map<string, Array<{ sourceId: string; leafDir: string }>>();
     if (!lockFile) {
-      return { byHash, byName };
+      return byDirName;
     }
-    const add = (map: Map<string, Set<string>>, key: string | undefined, sourceId: string) => {
-      const normalized = key?.trim().toLowerCase();
-      if (!normalized) return;
-      const set = map.get(normalized) ?? new Set<string>();
-      set.add(sourceId);
-      map.set(normalized, set);
-    };
-    const addHash = (key: string | undefined, sourceId: string) => {
-      if (!key) return;
-      const set = byHash.get(key) ?? new Set<string>();
-      set.add(sourceId);
-      byHash.set(key, set);
-    };
 
-    for (const source of manifest.sources) {
-      if (source.kind !== "git" || source.ownership === "external") continue;
+    const eligibleSources = manifest.sources.filter((source) => {
+      if (source.kind !== "git" || source.ownership === "external") return false;
       const lock = lockFile.sources[source.id];
-      if (!lock || lock.ownership === "external" || !lock.localPath) continue;
-      if (!(await pathExists(lock.localPath))) continue;
-      const scanned = await this.inventoryService.scanSource(
-        source.id,
-        lock.localPath,
-        source.displayName || source.id,
-        source.requestedPath ? { requestedPath: source.requestedPath } : {},
-      ).catch(() => undefined);
-      if (!scanned) continue;
-      for (const leaf of scanned.leafs) {
-        if (!leaf.valid) continue;
-        addHash(leaf.contentHash, source.id);
-        add(byName, leaf.linkName, source.id);
-        add(byName, leaf.name, source.id);
-        add(byName, leaf.title, source.id);
-      }
-    }
-    return { byHash, byName };
+      return Boolean(lock && lock.ownership !== "external" && lock.localPath);
+    });
+
+    await Promise.all(
+      eligibleSources.map(async (source) => {
+        const localPath = lockFile.sources[source.id]!.localPath;
+        if (!(await pathExists(localPath))) return;
+        const skillFiles = await this.inventoryService
+          .findSkillFilePaths(localPath, source.requestedPath)
+          .catch(() => [] as string[]);
+        for (const skillFilePath of skillFiles) {
+          const leafDir = path.dirname(skillFilePath);
+          const dirName = (
+            path.resolve(leafDir) === path.resolve(localPath)
+              ? (source.displayName || source.id)
+              : path.basename(leafDir)
+          ).trim().toLowerCase();
+          if (!dirName) continue;
+          const entries = byDirName.get(dirName) ?? [];
+          entries.push({ sourceId: source.id, leafDir });
+          byDirName.set(dirName, entries);
+        }
+      }),
+    );
+
+    return byDirName;
   }
 
-  private matchSkillAgainstLeafIndex(
+  private async matchSkillAgainstCheckoutIndex(
     skill: LocalSkillScanResult,
-    index: { byHash: Map<string, Set<string>>; byName: Map<string, Set<string>> },
-  ): { matchedSourceId: string; matchKind: "exact" | "name-drift" } | undefined {
-    const exactMatches = new Set<string>(
-      skill.contentHash ? [...(index.byHash.get(skill.contentHash) ?? [])] : [],
-    );
-    if (exactMatches.size === 1) {
-      return { matchedSourceId: [...exactMatches][0]!, matchKind: "exact" };
-    }
-    if (exactMatches.size > 1) {
-      return undefined;
-    }
-
-    const nameMatches = new Set<string>();
+    byDirName: Map<string, Array<{ sourceId: string; leafDir: string }>>,
+  ): Promise<{ matchedSourceId: string; matchKind: "exact" | "name-drift" } | undefined> {
+    const matchedBySource = new Map<string, string[]>();
     for (const candidateName of [skill.displayName, skill.title, path.basename(skill.path)]) {
       const normalized = candidateName?.trim().toLowerCase();
       if (!normalized) continue;
-      for (const sourceId of index.byName.get(normalized) ?? []) {
-        nameMatches.add(sourceId);
+      for (const entry of byDirName.get(normalized) ?? []) {
+        const dirs = matchedBySource.get(entry.sourceId) ?? [];
+        if (!dirs.includes(entry.leafDir)) {
+          dirs.push(entry.leafDir);
+        }
+        matchedBySource.set(entry.sourceId, dirs);
       }
     }
-    if (nameMatches.size === 1) {
-      return { matchedSourceId: [...nameMatches][0]!, matchKind: "name-drift" };
+
+    if (matchedBySource.size !== 1) {
+      return undefined;
     }
-    return undefined;
+
+    const firstEntry = matchedBySource.entries().next().value;
+    if (!firstEntry) {
+      return undefined;
+    }
+    const [matchedSourceId, leafDirs] = firstEntry;
+    if (skill.contentHash) {
+      for (const leafDir of leafDirs) {
+        const leafHash = await hashDirectory(leafDir, { symlinkPolicy: "preserve-safe" }).catch(() => undefined);
+        if (leafHash === skill.contentHash) {
+          return { matchedSourceId, matchKind: "exact" };
+        }
+      }
+    }
+    return { matchedSourceId, matchKind: "name-drift" };
   }
 
   private matchLocalScanInstalledSource(

@@ -715,4 +715,67 @@ describe.sequential("Phase 2C live source safety, local scan 5-step pipeline, an
     if (!rescan.ok) return;
     expect(rescan.data.localScanGroups.some((g) => g.id === "local:installed:vercel-labs-skills")).toBe(false);
   });
+
+  test("corroborates sibling unmanaged skills into discovered Git repo bucket and absorbs identical cross-root copies together", async () => {
+    const codexRoot = process.env.SKILL_FLOW_TARGET_CODEX!;
+    const cursorRoot = process.env.SKILL_FLOW_TARGET_CURSOR!;
+
+    // Skill 1 has explicit GitHub URL in README.md -> establishes `trycua/cua` bucket
+    const driverFiles = {
+      "SKILL.md": skillDoc("cua-driver", "Control desktop with Cua driver."),
+      "README.md": "See https://github.com/trycua/cua/tree/main/libs/cua-driver/rust for details.\n",
+    };
+    // Siblings only reference owner container, brand domain, prefix, or brand word across the same multi-root copies
+    const sandboxFiles = {
+      "SKILL.md": `${skillDoc("cua-sandboxes", "Manage Cua sandboxes.")}\nUse image ghcr.io/trycua/linux:24.04.\n`,
+    };
+    const guiFiles = {
+      "SKILL.md": `${skillDoc("gui-automation", "GUI automation.")}\nInstall via https://cua.ai/install.sh.\n`,
+    };
+    const supercomputerFiles = {
+      "SKILL.md": `${skillDoc("supercomputer", "Manage cloud VMs.")}\nRun cua spaces list.\n`,
+    };
+    // Unrelated local skill must stay separate
+    const unrelatedFiles = {
+      "SKILL.md": skillDoc("bilibili-subtitle-article", "Convert subtitles to markdown."),
+    };
+
+    for (const root of [codexRoot, cursorRoot]) {
+      await writeRepoFiles(path.join(root, "cua-driver"), driverFiles);
+      await writeRepoFiles(path.join(root, "cua-sandboxes"), sandboxFiles);
+      await writeRepoFiles(path.join(root, "gui-automation"), guiFiles);
+      await writeRepoFiles(path.join(root, "supercomputer"), supercomputerFiles);
+    }
+    await writeRepoFiles(path.join(codexRoot, "bilibili-subtitle-article"), unrelatedFiles);
+
+    const app = new SkillFlowApp();
+    const scanned = await app.scanLocalImportGroups(undefined, false);
+    expect(scanned.ok).toBe(true);
+    if (!scanned.ok) return;
+
+    const cuaGroup = scanned.data.localScanGroups.find((g) => g.title === "trycua/cua");
+    expect(cuaGroup).toBeDefined();
+    expect(cuaGroup!.skills.map((s) => s.id)).toEqual([
+      "cua-driver",
+      "cua-sandboxes",
+      "gui-automation",
+      "supercomputer",
+    ]);
+    // Unrelated skill remains its own standalone local card
+    expect(scanned.data.localScanGroups.some((g) => g.id === "local:skill:bilibili-subtitle-article")).toBe(true);
+    expect(scanned.data.localScanGroups).toHaveLength(2);
+
+    // Absorbing one skill variant replaces BOTH byte-identical copies in codexRoot AND cursorRoot
+    const driverVariant = cuaGroup!.skills.find((s) => s.id === "cua-driver")!.variants[0]!;
+    const absorbed = await app.absorbLocalScanSkill({
+      candidateId: driverVariant.candidateId,
+      expectedContentHash: driverVariant.contentHash,
+      targetIds: ["codex", "cursor"],
+      commitStrategy: "single-group",
+      sourcePath: driverVariant.path,
+    });
+    expect(absorbed.ok).toBe(true);
+    expect((await fs.lstat(path.join(codexRoot, "cua-driver"))).isSymbolicLink()).toBe(true);
+    expect((await fs.lstat(path.join(cursorRoot, "cua-driver"))).isSymbolicLink()).toBe(true);
+  });
 });

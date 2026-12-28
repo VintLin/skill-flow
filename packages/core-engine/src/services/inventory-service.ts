@@ -429,6 +429,10 @@ export class InventoryService {
     return stats?.isFile() ? skillFilePath : undefined;
   }
 
+  async findSkillFilePaths(checkoutPath: string, requestedPath?: string): Promise<string[]> {
+    return this.findSkillFiles(checkoutPath, requestedPath);
+  }
+
   private async findSkillFiles(rootPath: string, requestedPath?: string): Promise<string[]> {
     const discovered: string[] = [];
     const seen = new Set<string>();
