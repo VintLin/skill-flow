@@ -4,6 +4,25 @@ All notable changes to `skill-flow` will be documented in this file.
 
 ## Unreleased
 
+## v1.10.0 - 2026-12-28
+
+### Added
+
+- **AI Model Providers & Smart Assistance**: Added OpenAI-compatible AI model provider configuration in Settings (30+ built-in provider presets, custom endpoints, local API key storage strictly excluded from iCloud sync, model discovery, default & per-task model routing), AI private note drafting for Skills and Skill Groups (single and batch fill-missing), full-document translation on Detail pages (preserving full `SKILL.md` YAML frontmatter metadata and chunking long documents cleanly with disk cache), and opt-in AI tag suggestions for Skill Groups.
+- **Author Grouping Mode & Tag-Scoped Batch Agent Controls**: Added a `By Repository / By Author` grouping switcher in the Home toolbar that aggregates a creator's skills into one Author Group card (falling back to repository grouping when author metadata is unavailable), plus a Tag Context Bar with tri-state Agent pills to batch-enable or disable an Agent across all Groups under a Tag without disturbing individual Skill toggles.
+- **Local-to-Git Auto-Association & Monorepo Discovery**: Added 4-tier provenance detection (`.agents/.skill-lock.json`, local `.git` remote, installed Git match, and `SKILL.md`/`README` repository URLs) with rollback-safe conversion from local sources into standard Git Groups (preserving tags, private notes, pins, and per-leaf targets), and expanded `InventoryService` to discover monorepo package skill directories (`libs/*/skills`, `packages/*/skills`, etc.) alongside top-level `skills/`.
+- **Revamped Agent Scan ("Agent 已有")**: Split local agent discovery into two focused sections — **Overlaps** (with `Ignore`, `Clean Up` redundant external copies without enabling disabled agents, and `Take Over`) and **New** (auto-grouped by Git repo or lightweight macOS `.app` source hint, with checkbox batch selection).
+
+### Changed
+
+- **Full-Color Agent Icons & Overlapping Stack**: Replaced monochrome agent icons with visually normalized full-color brand icons, added desaturated inactive styling, and adopted an overlapping icon stack that expands smoothly on hover.
+- **Streamlined Settings & Detail Ergonomics**: Reordered Agent Management above AI Models in Settings, unified dropdown controls and modal sheet close actions, and simplified copy across Settings and Import local scan headers.
+
+### Fixed
+
+- Hardened `convertLocalSourcesToGit` with pre-uninstall checkout backups, GitLab/Bitbucket clone locator handling, and multi-skill leaf matching; hardened `cleanup-only` overlap removal with canonical `physicalEntryKey` managed-projection protection and target-root validation.
+- Fixed OpenAI response-body reading to stay under timeout/cancellation protection, prevented raw CLI arguments from being written to secret/config lock metadata, rejected duplicate/reserved `provider.id` in portable sync, and resolved Swift 6 strict-concurrency, sibling sheet presentation, wheel-monitor cleanup, and AI task cancellation race issues.
+
 ## v1.9.0 - 2026-12-28
 
 ### Added
