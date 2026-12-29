@@ -50,6 +50,7 @@ describe("bridge protocol", () => {
       "adopt-external-source",
       "migrate-external-skill",
       "absorb-local-scan-skill",
+      "resolve-local-scan-group",
       "configure-external-source",
       "external-status",
       "external-update",

@@ -31,6 +31,7 @@ export type OperationRecoveryServiceOptions = {
   stateStore: StateStore;
   cacheStore?: ImportPreparationCacheStore;
   resolveTargetRoots?: () => Promise<Map<DeploymentTargetId, string>>;
+  resolveTargetScanRoots?: () => Promise<Map<DeploymentTargetId, string[]>>;
 };
 
 export type RecoveryResult = {
@@ -42,6 +43,12 @@ export type RecoveryResult = {
 export type OperationRecoveryTransaction = {
   readonly checkoutBackupPath: string;
   prepareTargetMutations(actions: DeploymentAction[]): Promise<void>;
+  preparePathRemovalMutations(removals: Array<{
+    path: string;
+    sourceId: string;
+    target: DeploymentTargetId;
+    rootKind?: "primary" | "compatibility" | "shared";
+  }>): Promise<void>;
   prepareManagedSymlinkMutation(
     targetPath: string,
     sourcePath: string,
@@ -141,6 +148,7 @@ export class OperationRecoveryService {
       return {
         checkoutBackupPath: "",
         prepareTargetMutations: (actions) => this.prepareTargetMutations(transactionId, actions),
+        preparePathRemovalMutations: (removals) => this.preparePathRemovalMutations(transactionId, removals),
         prepareManagedSymlinkMutation: (targetPath, sourcePath, ownership) =>
           this.prepareManagedSymlinkMutation(transactionId, targetPath, sourcePath, ownership),
         prepareProjectFileMutations: (mutations) => this.prepareProjectFileMutations(transactionId, mutations),
@@ -187,6 +195,7 @@ export class OperationRecoveryService {
     return {
       checkoutBackupPath,
       prepareTargetMutations: (actions) => this.prepareTargetMutations(transactionId, actions),
+      preparePathRemovalMutations: (removals) => this.preparePathRemovalMutations(transactionId, removals),
       prepareManagedSymlinkMutation: (targetPath, sourcePath, ownership) =>
         this.prepareManagedSymlinkMutation(transactionId, targetPath, sourcePath, ownership),
       prepareProjectFileMutations: (mutations) => this.prepareProjectFileMutations(transactionId, mutations),
@@ -262,6 +271,59 @@ export class OperationRecoveryService {
           ],
         });
       }
+    }
+    await this.journalStore.write({
+      ...journal,
+      phase: "mutated",
+      targets: [...knownTargets.values()],
+    });
+  }
+
+  private async preparePathRemovalMutations(
+    transactionId: string,
+    removals: Array<{
+      path: string;
+      sourceId: string;
+      target: DeploymentTargetId;
+      rootKind?: "primary" | "compatibility" | "shared";
+    }>,
+  ): Promise<void> {
+    if (removals.length === 0) return;
+    const journal = await this.requireJournal(transactionId);
+    const knownTargets = new Map(journal.targets.map((target) => [path.resolve(target.path), target]));
+    for (const removal of removals) {
+      const resolved = path.resolve(removal.path);
+      let snapshot = knownTargets.get(resolved);
+      if (!snapshot) {
+        const draft = await this.snapshotTargetPath(
+          journal.transactionId,
+          `target-${knownTargets.size}`,
+          resolved,
+          {
+            role: "target",
+            sourceId: removal.sourceId,
+            target: removal.target,
+          },
+        );
+        snapshot = {
+          ...draft,
+          ...(removal.rootKind ? { rootKind: removal.rootKind } : {}),
+          mutationFingerprint: "missing",
+        };
+      }
+      if (snapshot.role !== "target" || snapshot.sourceId !== removal.sourceId) {
+        throw new Error(`Conflicting recovery ownership for removal target '${resolved}'.`);
+      }
+      knownTargets.set(resolved, {
+        ...snapshot,
+        ...(removal.rootKind ? { rootKind: removal.rootKind } : {}),
+        allowedMutationFingerprints: [
+          ...new Set([
+            ...(snapshot.allowedMutationFingerprints ?? [snapshot.mutationFingerprint]),
+            "missing",
+          ]),
+        ],
+      });
     }
     await this.journalStore.write({
       ...journal,
@@ -451,12 +513,25 @@ export class OperationRecoveryService {
     }
 
     if (journal.targets.length > 0) {
-      const targetRoots = await this.options.resolveTargetRoots?.();
-      if (!targetRoots) throw new Error("current target roots are unavailable");
+      const targetScanRoots = await this.options.resolveTargetScanRoots?.();
+      const targetPrimaryRoots = await this.options.resolveTargetRoots?.();
+      if (!targetScanRoots && !targetPrimaryRoots) {
+        throw new Error("current target roots are unavailable");
+      }
       for (const target of journal.targets) {
-        const currentRoot = target.target ? targetRoots.get(target.target) : undefined;
-        if (!currentRoot || !isPathInside(currentRoot, target.path)) {
-          throw new Error(`target '${target.path}' is outside the current root for '${target.target ?? "unknown"}'`);
+        const resolvedTargetPath = path.resolve(target.path);
+        const resolvedParent = path.dirname(resolvedTargetPath);
+        if (target.rootKind === "compatibility" || target.rootKind === "shared") {
+          const scanRoots = (target.target ? targetScanRoots?.get(target.target) : undefined) ?? [];
+          const matchedDirectChild = scanRoots.some((root) => path.resolve(root) === resolvedParent);
+          if (!matchedDirectChild) {
+            throw new Error(`target '${target.path}' is not a direct child of a valid ${target.rootKind} root for '${target.target ?? "unknown"}'`);
+          }
+        } else {
+          const primaryRoot = target.target ? targetPrimaryRoots?.get(target.target) : undefined;
+          if (!primaryRoot || !isPathInside(path.resolve(primaryRoot), resolvedTargetPath)) {
+            throw new Error(`target '${target.path}' is outside the current root for '${target.target ?? "unknown"}'`);
+          }
         }
         backupSnapshots.push(target);
       }

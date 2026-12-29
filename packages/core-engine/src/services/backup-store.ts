@@ -38,6 +38,27 @@ export class BackupStore {
   }
 
   async archive(input: BackupArchiveInput): Promise<BackupManifest> {
+    const stat = await fs.lstat(input.originalPath);
+    if (stat.isSymbolicLink()) {
+      throw new Error(`Refusing to archive symbolic link '${input.originalPath}'.`);
+    }
+
+    const currentHash = input.originalContentHash ?? await this.hashPath(input.originalPath, stat.isDirectory());
+    if (input.transactionId) {
+      const existingManifests = await this.list();
+      const resolvedOriginal = path.resolve(input.originalPath);
+      const existing = existingManifests.find((manifest) =>
+        manifest.transactionId === input.transactionId
+        && manifest.records.some((record) =>
+          path.resolve(record.originalPath) === resolvedOriginal
+          && (!currentHash || !record.originalContentHash || record.originalContentHash === currentHash),
+        ),
+      );
+      if (existing) {
+        return existing;
+      }
+    }
+
     const backupId = `backup_${Date.now()}_${crypto.randomUUID()}`;
     const backupPath = path.join(this.rootPath, backupId);
     const contentPath = path.join(
@@ -49,12 +70,6 @@ export class BackupStore {
     const manifestPath = path.join(backupPath, "manifest.json");
     const recordPath = contentPath;
 
-    const stat = await fs.lstat(input.originalPath);
-    if (stat.isSymbolicLink()) {
-      throw new Error(`Refusing to archive symbolic link '${input.originalPath}'.`);
-    }
-
-    const currentHash = input.originalContentHash ?? await this.hashPath(input.originalPath, stat.isDirectory());
     await ensureDir(path.dirname(contentPath));
     await fs.cp(input.originalPath, recordPath, { recursive: stat.isDirectory(), dereference: false });
     const archivedAt = new Date().toISOString();

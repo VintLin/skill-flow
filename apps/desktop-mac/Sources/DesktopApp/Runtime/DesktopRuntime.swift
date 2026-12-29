@@ -119,4 +119,8 @@ final class DesktopRuntime {
             )
         )
     }
+
+    func resolveLocalScanGroup(_ request: ResolveLocalScanGroupRequest) async throws -> BridgeResponse {
+        try await dependencies.resolveLocalScanGroup(request)
+    }
 }

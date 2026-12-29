@@ -442,6 +442,7 @@ struct SharedGroupCard: View {
     )
 
     @Environment(\.locale) private var locale
+    @Environment(\.homeScrollInteractionGate) private var scrollGate
     let card: GroupCardModel
     let theme: DesktopThemeMode
     let accent: DesktopAccentColor
@@ -500,9 +501,9 @@ struct SharedGroupCard: View {
 
     @State private var isActionMenuOpen = false
     @State private var isActionButtonHovered = false
+    @State private var pinHoverToken = UUID()
     @State private var isEditingTags = false
     @State private var isDeletingTags = false
-    @State private var isTagStripHovered = false
     @State private var actionMenuPlacement: GroupCardActionMenuPlacement = .below
     @State private var openOverflowSection: BodySection?
 
@@ -681,7 +682,7 @@ struct SharedGroupCard: View {
 
     private var busyContentOpacity: Double {
         guard isBusy else { return 1.0 }
-        return displayMode.isLocalDiscovery ? 1.0 : 0.34
+        return displayMode.isLocalDiscovery ? 0.68 : 0.34
     }
 
     private var shouldShowPinnedIcon: Bool {
@@ -757,7 +758,6 @@ struct SharedGroupCard: View {
             maxHeight: displayMode.isLocalDiscovery ? .infinity : nil,
             alignment: .topLeading
         )
-        .clipShape(RoundedRectangle(cornerRadius: scale.cornerRadius))
         .background {
             RoundedRectangle(cornerRadius: scale.cornerRadius)
                 .fill(AppTheme.groupCardFill(for: theme))
@@ -949,10 +949,15 @@ struct SharedGroupCard: View {
             retryConfigurationButton(action: onRetryConfiguration)
         } else if let selectionChecked, let onToggleSelection {
             if isBusy {
-                ProgressView()
-                    .controlSize(.small)
-                    .scaleEffect(0.75)
-                    .frame(width: 24, height: 24)
+                importActionContent(
+                    foreground: AppTheme.brand(for: accent, in: theme)
+                )
+                .frame(width: 28, height: 28)
+                .background(
+                    AppTheme.brand(for: accent, in: theme)
+                        .opacity(theme == .dark ? 0.24 : 0.16)
+                )
+                .clipShape(RoundedRectangle(cornerRadius: scale.cornerRadius - 2))
             } else {
                 Button(action: onToggleSelection) {
                     Image(systemName: selectionChecked ? "checkmark.square.fill" : "square")
@@ -962,7 +967,7 @@ struct SharedGroupCard: View {
                                 ? AppTheme.brand(for: accent, in: theme)
                                 : AppTheme.textMuted(for: theme).opacity(isSelectionDisabled ? 0.35 : 0.85)
                         )
-                        .frame(width: 26, height: 26)
+                        .frame(width: 28, height: 28)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -1276,10 +1281,32 @@ struct SharedGroupCard: View {
         .desktopGridCompactButton(isEnabled: !isBusy && !isConfigurationReadOnly)
         .disabled(isBusy || isConfigurationReadOnly)
         .accessibilityLabel(card.isPinned ? t("group_card.action.unpin") : t("group_card.action.pin"))
-        .onHover { isHovering in
-            if card.isPinned && isActionButtonHovered != isHovering {
-                isActionButtonHovered = isHovering
+        .modifier(
+            ConditionalHoverModifier(isEnabled: card.isPinned) { isHovering in
+                if isHovering {
+                    if scrollGate.isScrolling {
+                        let token = pinHoverToken
+                        scrollGate.registerPendingHoverResume(token: token) {
+                            if !isActionButtonHovered {
+                                isActionButtonHovered = true
+                            }
+                        }
+                        return
+                    }
+                    scrollGate.clearPendingHoverResume(token: pinHoverToken)
+                    if !isActionButtonHovered {
+                        isActionButtonHovered = true
+                    }
+                } else {
+                    scrollGate.clearPendingHoverResume(token: pinHoverToken)
+                    if isActionButtonHovered {
+                        isActionButtonHovered = false
+                    }
+                }
             }
+        )
+        .onDisappear {
+            scrollGate.clearPendingHoverResume(token: pinHoverToken)
         }
             .popover(
                 isPresented: $isActionMenuOpen,
@@ -1424,16 +1451,19 @@ struct SharedGroupCard: View {
             ? AppTheme.surface(for: theme)
             : AppTheme.brand(for: accent, in: theme)
 
+        let usesSquareIconStyle = displayMode.usesPlainPrimaryActionIcon
+            || (displayMode.isLocalDiscovery && (actionButtonTitle == nil || actionButtonIcon == .checkmark || actionButtonIcon == .failure))
+
         return Button {
             onActionButton?()
         } label: {
-            if displayMode.usesPlainPrimaryActionIcon {
+            if usesSquareIconStyle {
                 importActionContent(foreground: primaryForeground)
                     .frame(width: 28, height: 28)
                     .background(primaryBackground)
                     .overlay(
                         RoundedRectangle(cornerRadius: scale.cornerRadius - 2)
-                            .stroke(AppTheme.border(for: theme), lineWidth: isDisabled ? 1 : 0)
+                            .stroke(AppTheme.border(for: theme), lineWidth: (isDisabled && !keepsStatusColorWhenDisabled) ? 1 : 0)
                     )
                     .clipShape(RoundedRectangle(cornerRadius: scale.cornerRadius - 2))
                     .contentShape(Rectangle())
@@ -1466,18 +1496,18 @@ struct SharedGroupCard: View {
                 .frame(height: 26)
                 .background(pillBackground)
                 .overlay(
-                    Capsule()
+                    RoundedRectangle(cornerRadius: scale.cornerRadius - 2)
                         .stroke(
                             AppTheme.border(for: theme),
                             lineWidth: (isDisabled && !usesStatusBadgeStyle) ? 1 : 0
                         )
                 )
-                .clipShape(Capsule())
+                .clipShape(RoundedRectangle(cornerRadius: scale.cornerRadius - 2))
             }
         }
         .buttonStyle(.plain)
         .desktopMotionButton(
-            kind: displayMode.usesPlainPrimaryActionIcon ? .icon : .primary,
+            kind: usesSquareIconStyle ? .icon : .primary,
             theme: theme,
             accent: accent,
             isEnabled: !isDisabled
@@ -1562,34 +1592,25 @@ struct SharedGroupCard: View {
         VStack(alignment: .leading, spacing: 6) {
             switch summaryKind {
             case .editableTags:
-                if isEditingTags || isDeletingTags || isTagStripHovered || groupTagItems.isEmpty {
-                    EditableGroupTagSection(
-                        theme: theme,
-                        accent: accent,
-                        controlHeight: scale.triStateHeight,
-                        cornerRadius: scale.cornerRadius - 2,
-                        inputWidth: GroupCardTagMetrics.inputWidth,
-                        tagItems: groupTagItems,
-                        suggestions: groupTagSuggestions,
-                        canAddMore: canCreateGroupTag,
-                        isEditing: isEditingTags,
-                        isDeleteMode: isDeletingTags,
-                        pillHeight: GroupCardTagMetrics.pillHeight,
-                        fontSize: GroupCardTagMetrics.fontSize,
-                        iconSize: GroupCardTagMetrics.iconSize,
-                        rowSpacing: GroupCardTagMetrics.rowSpacing,
-                        onEditingChange: { isEditing in
-                            setTagEditing(isEditing)
-                        },
-                        onCreate: onCreateGroupTag,
-                        onDelete: { item in
-                            onDeleteGroupTag?(item.id)
-                        },
-                        onSelect: onSelectGroupTag
-                    )
-                } else {
-                    compactSelectableTagRow
-                }
+                GroupCardTagSummaryView(
+                    theme: theme,
+                    accent: accent,
+                    controlHeight: scale.triStateHeight,
+                    cornerRadius: scale.cornerRadius - 2,
+                    tagItems: groupTagItems,
+                    suggestions: groupTagSuggestions,
+                    canAddMore: canCreateGroupTag,
+                    isEditing: isEditingTags,
+                    isDeleteMode: isDeletingTags,
+                    onEditingChange: { isEditing in
+                        setTagEditing(isEditing)
+                    },
+                    onCreate: onCreateGroupTag,
+                    onDelete: { item in
+                        onDeleteGroupTag?(item.id)
+                    },
+                    onSelect: onSelectGroupTag
+                )
             case .readOnlyTags:
                 readOnlyTagRow
             case .recommendation:
@@ -1599,45 +1620,6 @@ struct SharedGroupCard: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .onHover { hovering in
-            guard summaryKind == .editableTags else { return }
-            if hovering {
-                if canCreateGroupTag && !isTagStripHovered {
-                    isTagStripHovered = true
-                }
-            } else if isTagStripHovered && !isEditingTags && !isDeletingTags {
-                isTagStripHovered = false
-            }
-        }
-    }
-
-    private var compactSelectableTagRow: some View {
-        HStack(spacing: GroupCardTagMetrics.rowSpacing) {
-            ForEach(groupTagItems) { item in
-                Button {
-                    onSelectGroupTag?(item)
-                } label: {
-                    Text("#\(item.title)")
-                        .font(.system(size: GroupCardTagMetrics.fontSize, weight: .regular))
-                        .foregroundStyle(AppTheme.brand(for: item.accent, in: theme))
-                        .lineLimit(1)
-                        .fixedSize(horizontal: true, vertical: false)
-                        .padding(.horizontal, GroupCardTagMetrics.horizontalPadding)
-                        .padding(.vertical, GroupCardTagMetrics.verticalPadding)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .help("#\(item.title)")
-            }
-        }
-        .frame(
-            maxWidth: .infinity,
-            minHeight: GroupCardTagMetrics.pillHeight,
-            maxHeight: GroupCardTagMetrics.pillHeight,
-            alignment: .leading
-        )
-        .contentShape(Rectangle())
-        .clipped()
     }
 
     private var readOnlyTagRow: some View {
@@ -1924,7 +1906,8 @@ struct SharedGroupCard: View {
         return GroupCardOverflowRow(
             showsSectionTitles: displayMode.showsSectionTitles,
             estimatedOverflow: rowFit.isOverflowing,
-            hasHiddenItems: prefixSkills.count < card.skills.count,
+            totalItemCount: card.skills.count,
+            initialVisibleCount: prefixSkills.count,
             rowSpacing: scale.rowSpacing,
             height: scale.chipHeight,
             fadeWidth: scale.fadeWidth,
@@ -2354,14 +2337,18 @@ struct SharedGroupCard: View {
                     .truncationMode(.tail)
                     .padding(.horizontal, 4)
                     .frame(maxWidth: 96, minHeight: max(12, scale.chipHeight - 14))
-                    .background(AppTheme.documentBlock(for: theme).opacity(0.55))
-                    .clipShape(RoundedRectangle(cornerRadius: max(4, scale.cornerRadius - 5)))
+                    .background(
+                        RoundedRectangle(cornerRadius: max(4, scale.cornerRadius - 5))
+                            .fill(AppTheme.documentBlock(for: theme).opacity(0.55))
+                    )
             }
         }
             .padding(.horizontal, max(6, scale.cardInset - 2))
             .frame(height: scale.chipHeight)
-            .background(isOn ? AppTheme.brand(for: accent, in: theme).opacity(theme == .dark ? 0.38 : 0.30) : AppTheme.documentBlock(for: theme))
-            .clipShape(RoundedRectangle(cornerRadius: scale.cornerRadius - 2))
+            .background(
+                RoundedRectangle(cornerRadius: scale.cornerRadius - 2)
+                    .fill(isOn ? AppTheme.brand(for: accent, in: theme).opacity(theme == .dark ? 0.38 : 0.30) : AppTheme.documentBlock(for: theme))
+            )
     }
 
     private func highlightedSkillText(_ text: String, highlightQuery: String?) -> Text {
@@ -2445,7 +2432,6 @@ struct SharedGroupCard: View {
             }
         }
         .frame(width: scale.targetSize, height: scale.targetSize)
-        .clipShape(shape)
         .overlay {
             if isPartial {
                 shape
@@ -2499,7 +2485,7 @@ struct SharedGroupCard: View {
         Image(nsImage: asset.image)
             .renderingMode(asset.usesTemplateRendering ? .template : .original)
             .resizable()
-            .interpolation(.high)
+            .interpolation(.medium)
             .scaledToFit()
             .foregroundStyle(Color(nsColor: foreground))
             .opacity(iconOpacity)
@@ -2717,6 +2703,7 @@ struct GroupCardStatusBadge: View {
         case error
     }
 
+    @Environment(\.homeScrollInteractionGate) private var scrollGate
     let kind: BadgeKind
     let count: Int
     let detail: SharedGroupCard.StatusBadgeDetail?
@@ -2731,6 +2718,7 @@ struct GroupCardStatusBadge: View {
     @State private var isPopoverPresented = false
     @State private var hoverOpenTask: Task<Void, Never>?
     @State private var hoverDismissTask: Task<Void, Never>?
+    @State private var hoverToken = UUID()
 
     private var iconName: String {
         switch kind {
@@ -2824,29 +2812,7 @@ struct GroupCardStatusBadge: View {
             }
         }
         .onHover { hovering in
-            withAnimation(.easeInOut(duration: 0.12)) {
-                isHovered = hovering
-            }
-            hoverOpenTask?.cancel()
-            hoverOpenTask = nil
-            hoverDismissTask?.cancel()
-            hoverDismissTask = nil
-
-            if hovering {
-                hoverOpenTask = Task { @MainActor in
-                    try? await Task.sleep(for: .milliseconds(150))
-                    guard !Task.isCancelled else { return }
-                    isPopoverPresented = true
-                    hoverOpenTask = nil
-                }
-            } else {
-                hoverDismissTask = Task { @MainActor in
-                    try? await Task.sleep(for: .milliseconds(180))
-                    guard !Task.isCancelled else { return }
-                    isPopoverPresented = false
-                    hoverDismissTask = nil
-                }
-            }
+            handleHover(hovering)
         }
         .popover(
             isPresented: $isPopoverPresented,
@@ -2870,7 +2836,47 @@ struct GroupCardStatusBadge: View {
         .accessibilityLabel(badgeTitle)
         .zIndex(isPopoverPresented ? 25 : 0)
         .onDisappear {
+            scrollGate.clearPendingHoverResume(token: hoverToken)
             cancelHoverTasks()
+        }
+    }
+
+    private func handleHover(_ hovering: Bool) {
+        if hovering {
+            if scrollGate.isScrolling {
+                scrollGate.registerPendingHoverResume(token: hoverToken) {
+                    handleHover(true)
+                }
+                return
+            }
+            scrollGate.clearPendingHoverResume(token: hoverToken)
+        } else {
+            scrollGate.clearPendingHoverResume(token: hoverToken)
+        }
+        if isHovered != hovering {
+            withAnimation(.easeInOut(duration: 0.12)) {
+                isHovered = hovering
+            }
+        }
+        hoverOpenTask?.cancel()
+        hoverOpenTask = nil
+        hoverDismissTask?.cancel()
+        hoverDismissTask = nil
+
+        if hovering {
+            hoverOpenTask = Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(150))
+                guard !Task.isCancelled, !scrollGate.isScrolling else { return }
+                isPopoverPresented = true
+                hoverOpenTask = nil
+            }
+        } else if isPopoverPresented {
+            hoverDismissTask = Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(180))
+                guard !Task.isCancelled else { return }
+                isPopoverPresented = false
+                hoverDismissTask = nil
+            }
         }
     }
 
@@ -2955,6 +2961,7 @@ struct GroupCardStatusBadge: View {
 }
 
 struct OriginalNameInfoIcon: View {
+    @Environment(\.homeScrollInteractionGate) private var scrollGate
     let text: String
     let theme: DesktopThemeMode
 
@@ -2963,6 +2970,7 @@ struct OriginalNameInfoIcon: View {
 
     @State private var isHovered = false
     @State private var hoverDismissTask: Task<Void, Never>?
+    @State private var hoverToken = UUID()
 
     var body: some View {
         Image(systemName: "info.circle")
@@ -2971,22 +2979,7 @@ struct OriginalNameInfoIcon: View {
             .frame(width: 18, height: 18)
             .contentShape(Rectangle())
             .onHover { hovering in
-                hoverDismissTask?.cancel()
-                hoverDismissTask = nil
-
-                if hovering {
-                    isHovered = !text.isEmpty
-                    return
-                }
-
-                hoverDismissTask = Task { @MainActor in
-                    try? await Task.sleep(for: .milliseconds(180))
-                    guard !Task.isCancelled else {
-                        return
-                    }
-                    isHovered = false
-                    hoverDismissTask = nil
-                }
+                handleHover(hovering)
             }
             .popover(
                 isPresented: $isHovered,
@@ -3012,9 +3005,38 @@ struct OriginalNameInfoIcon: View {
             .accessibilityLabel(text)
             .zIndex(isHovered ? 20 : 0)
             .onDisappear {
+                scrollGate.clearPendingHoverResume(token: hoverToken)
                 hoverDismissTask?.cancel()
                 hoverDismissTask = nil
             }
+    }
+
+    private func handleHover(_ hovering: Bool) {
+        hoverDismissTask?.cancel()
+        hoverDismissTask = nil
+
+        if hovering {
+            if scrollGate.isScrolling {
+                scrollGate.registerPendingHoverResume(token: hoverToken) {
+                    handleHover(true)
+                }
+                return
+            }
+            scrollGate.clearPendingHoverResume(token: hoverToken)
+            isHovered = !text.isEmpty
+            return
+        }
+
+        scrollGate.clearPendingHoverResume(token: hoverToken)
+        guard isHovered else { return }
+        hoverDismissTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(180))
+            guard !Task.isCancelled else {
+                return
+            }
+            isHovered = false
+            hoverDismissTask = nil
+        }
     }
 
     static func tooltipWidth(for text: String) -> CGFloat {
@@ -3287,6 +3309,214 @@ private struct ConditionalSkillsCollapseAnimation: ViewModifier {
     }
 }
 
+private struct ConditionalHoverModifier: ViewModifier {
+    let isEnabled: Bool
+    let perform: (Bool) -> Void
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if isEnabled {
+            content.onHover(perform: perform)
+        } else {
+            content
+        }
+    }
+}
+
+private struct ConditionalHandAnimationModifier: ViewModifier {
+    let isEnabled: Bool
+    let value: Bool
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if isEnabled {
+            content.animation(
+                .timingCurve(0.23, 1, 0.32, 1, duration: 0.16),
+                value: value
+            )
+        } else {
+            content
+        }
+    }
+}
+
+/// Isolates editable tag strip hover state from `SharedGroupCard` so hovering tags
+/// during vertical scroll never invalidates the parent card body or swaps the entire
+/// `EditableGroupTagSection` view tree until the user actually enters edit/delete mode.
+private struct GroupCardTagSummaryView: View {
+    @Environment(\.locale) private var locale
+    @Environment(\.homeScrollInteractionGate) private var scrollGate
+
+    let theme: DesktopThemeMode
+    let accent: DesktopAccentColor
+    let controlHeight: CGFloat
+    let cornerRadius: CGFloat
+    let tagItems: [GroupTagDisplayItem]
+    let suggestions: [GroupTagDisplayItem]
+    let canAddMore: Bool
+    let isEditing: Bool
+    let isDeleteMode: Bool
+    let onEditingChange: (Bool) -> Void
+    let onCreate: ((String, DesktopAccentColor?) -> GroupTagMutationResult)?
+    let onDelete: ((GroupTagDisplayItem) -> Void)?
+    let onSelect: ((GroupTagDisplayItem) -> Void)?
+
+    @State private var isStripHovered = false
+    @State private var hoverIntentTask: Task<Void, Never>?
+    @State private var hoverToken = UUID()
+
+    private var showsInlineAddButton: Bool {
+        guard onCreate != nil, !isDeleteMode, canAddMore else { return false }
+        return tagItems.isEmpty || isStripHovered
+    }
+
+    var body: some View {
+        Group {
+            if isEditing || isDeleteMode {
+                EditableGroupTagSection(
+                    theme: theme,
+                    accent: accent,
+                    controlHeight: controlHeight,
+                    cornerRadius: cornerRadius,
+                    inputWidth: GroupCardTagMetrics.inputWidth,
+                    tagItems: tagItems,
+                    suggestions: suggestions,
+                    canAddMore: canAddMore,
+                    isEditing: isEditing,
+                    isDeleteMode: isDeleteMode,
+                    pillHeight: GroupCardTagMetrics.pillHeight,
+                    fontSize: GroupCardTagMetrics.fontSize,
+                    iconSize: GroupCardTagMetrics.iconSize,
+                    rowSpacing: GroupCardTagMetrics.rowSpacing,
+                    onEditingChange: onEditingChange,
+                    onCreate: onCreate,
+                    onDelete: onDelete,
+                    onSelect: onSelect
+                )
+            } else {
+                compactTagDisplayRow
+            }
+        }
+        .onDisappear {
+            scrollGate.clearPendingHoverResume(token: hoverToken)
+            hoverIntentTask?.cancel()
+            hoverIntentTask = nil
+            isStripHovered = false
+        }
+    }
+
+    private var compactTagDisplayRow: some View {
+        HStack(spacing: GroupCardTagMetrics.rowSpacing) {
+            if showsInlineAddButton {
+                inlineAddTagButton
+            }
+            if !tagItems.isEmpty {
+                ForEach(tagItems) { item in
+                    Button {
+                        onSelect?(item)
+                    } label: {
+                        Text("#\(item.title)")
+                            .font(.system(size: GroupCardTagMetrics.fontSize, weight: .regular))
+                            .foregroundStyle(AppTheme.brand(for: item.accent, in: theme))
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                            .padding(.horizontal, GroupCardTagMetrics.horizontalPadding)
+                            .padding(.vertical, GroupCardTagMetrics.verticalPadding)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help("#\(item.title)")
+                }
+            }
+        }
+        .frame(
+            maxWidth: .infinity,
+            minHeight: GroupCardTagMetrics.pillHeight,
+            maxHeight: GroupCardTagMetrics.pillHeight,
+            alignment: .leading
+        )
+        .contentShape(Rectangle())
+        .clipped()
+        .modifier(
+            ConditionalHoverModifier(isEnabled: canAddMore && !tagItems.isEmpty) { hovering in
+                handleStripHover(hovering)
+            }
+        )
+    }
+
+    private var inlineAddTagButton: some View {
+        let shape = RoundedRectangle(cornerRadius: max(6, cornerRadius - 2))
+        return Button {
+            guard canAddMore else { return }
+            onEditingChange(true)
+        } label: {
+            ZStack {
+                shape.fill(AppTheme.brand(for: accent, in: theme).opacity(theme == .dark ? 0.28 : 0.18))
+                if let image = ActionIcon.plus.image(size: 10) {
+                    Image(nsImage: image)
+                        .renderingMode(.template)
+                        .resizable()
+                        .interpolation(.medium)
+                        .scaledToFit()
+                        .frame(width: GroupCardTagMetrics.iconSize, height: GroupCardTagMetrics.iconSize)
+                        .foregroundStyle(AppTheme.brand(for: accent, in: theme))
+                }
+            }
+            .frame(width: GroupCardTagMetrics.pillHeight, height: GroupCardTagMetrics.pillHeight)
+            .overlay {
+                shape.stroke(AppTheme.brand(for: accent, in: theme).opacity(0.35), lineWidth: 0.5)
+            }
+        }
+        .desktopGridCompactButton(isEnabled: canAddMore)
+        .help(L10n.string("group_tag.action.add", locale: locale))
+    }
+
+    private func handleStripHover(_ hovering: Bool) {
+        hoverIntentTask?.cancel()
+        hoverIntentTask = nil
+        if hovering {
+            if scrollGate.isScrolling {
+                scrollGate.registerPendingHoverResume(token: hoverToken) {
+                    handleStripHover(true)
+                }
+                return
+            }
+            scrollGate.clearPendingHoverResume(token: hoverToken)
+            guard !isStripHovered else { return }
+            hoverIntentTask = Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(90))
+                guard !Task.isCancelled, !scrollGate.isScrolling else { return }
+                isStripHovered = true
+                hoverIntentTask = nil
+            }
+        } else {
+            scrollGate.clearPendingHoverResume(token: hoverToken)
+            if isStripHovered {
+                hoverIntentTask = Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(160))
+                    guard !Task.isCancelled else { return }
+                    isStripHovered = false
+                    hoverIntentTask = nil
+                }
+            }
+        }
+    }
+}
+
+enum HorizontalStripScrollAxisLock: Equatable, Sendable {
+    case unlocked
+    case horizontal
+    case vertical
+}
+
+struct HorizontalStripWheelDecision: Equatable, Sendable {
+    let nextOffset: CGFloat
+    let didMove: Bool
+    let shouldRequestExpand: Bool
+    let shouldConsume: Bool
+    let nextAxisLock: HorizontalStripScrollAxisLock
+}
+
 enum HorizontalStripScrollMath {
     nonisolated static func maxOffset(contentWidth: CGFloat, containerWidth: CGFloat) -> CGFloat {
         max(0, contentWidth - containerWidth)
@@ -3310,7 +3540,7 @@ enum HorizontalStripScrollMath {
         isShiftPressed: Bool
     ) -> CGFloat? {
         let scale: CGFloat = hasPreciseScrollingDeltas ? 1.0 : 16.0
-        if abs(scrollingDeltaX) > 0.01 && abs(scrollingDeltaX) >= abs(scrollingDeltaY) * 0.85 {
+        if abs(scrollingDeltaX) > 0.01 && abs(scrollingDeltaX) >= abs(scrollingDeltaY) * 1.15 {
             return scrollingDeltaX * scale
         }
         if isShiftPressed && abs(scrollingDeltaY) > 0.01 {
@@ -3318,44 +3548,198 @@ enum HorizontalStripScrollMath {
         }
         return nil
     }
+
+    nonisolated static func evaluateWheel(
+        currentOffset: CGFloat,
+        contentWidth: CGFloat,
+        containerWidth: CGFloat,
+        canRevealMore: Bool,
+        pendingExpansion: Bool,
+        axisLock: HorizontalStripScrollAxisLock,
+        scrollingDeltaX: CGFloat,
+        scrollingDeltaY: CGFloat,
+        hasPreciseScrollingDeltas: Bool,
+        isShiftPressed: Bool,
+        hasGesturePhase: Bool = true,
+        isGestureStart: Bool,
+        isGestureComplete: Bool
+    ) -> HorizontalStripWheelDecision {
+        let limit = maxOffset(contentWidth: contentWidth, containerWidth: containerWidth)
+        let effectiveLock: HorizontalStripScrollAxisLock = (!hasGesturePhase || isGestureStart) ? .unlocked : axisLock
+
+        func passThrough(nextLock: HorizontalStripScrollAxisLock) -> HorizontalStripWheelDecision {
+            HorizontalStripWheelDecision(
+                nextOffset: currentOffset,
+                didMove: false,
+                shouldRequestExpand: false,
+                shouldConsume: false,
+                nextAxisLock: (!hasGesturePhase || isGestureComplete) ? .unlocked : nextLock
+            )
+        }
+
+        let scale: CGFloat = hasPreciseScrollingDeltas ? 1.0 : 16.0
+        let deltaX: CGFloat
+        let shouldPersistHorizontalLock: Bool
+        if isShiftPressed && abs(scrollingDeltaY) > 0.01 {
+            guard limit > 0.5 || canRevealMore else {
+                return passThrough(nextLock: .unlocked)
+            }
+            deltaX = scrollingDeltaY * scale
+            shouldPersistHorizontalLock = false
+        } else if effectiveLock == .vertical {
+            return passThrough(nextLock: .vertical)
+        } else if effectiveLock == .horizontal {
+            guard abs(scrollingDeltaX) > 0.01 else {
+                return passThrough(nextLock: .horizontal)
+            }
+            deltaX = scrollingDeltaX * scale
+            shouldPersistHorizontalLock = hasGesturePhase
+        } else {
+            let absX = abs(scrollingDeltaX)
+            let absY = abs(scrollingDeltaY)
+            guard absX > 0.01 || absY > 0.01 else {
+                return passThrough(nextLock: .unlocked)
+            }
+            if absX > 0.01 && absX >= absY * 1.15 {
+                guard limit > 0.5 || canRevealMore else {
+                    return passThrough(nextLock: .unlocked)
+                }
+                deltaX = scrollingDeltaX * scale
+                shouldPersistHorizontalLock = hasGesturePhase
+            } else {
+                let lockAfterVertical: HorizontalStripScrollAxisLock = (hasGesturePhase && hasPreciseScrollingDeltas) ? .vertical : .unlocked
+                return passThrough(nextLock: lockAfterVertical)
+            }
+        }
+
+        let nextOffset = clampedOffset(
+            current: currentOffset,
+            deltaX: deltaX,
+            contentWidth: contentWidth,
+            containerWidth: containerWidth
+        )
+        let didMove = abs(nextOffset - currentOffset) > 0.01
+        let shouldRequestExpand = deltaX < 0
+            && canRevealMore
+            && !pendingExpansion
+            && (limit - nextOffset) < 160
+        let shouldConsume = didMove || shouldRequestExpand
+        let finalLock: HorizontalStripScrollAxisLock = (!shouldPersistHorizontalLock || isGestureComplete)
+            ? .unlocked
+            : .horizontal
+        return HorizontalStripWheelDecision(
+            nextOffset: nextOffset,
+            didMove: didMove,
+            shouldRequestExpand: shouldRequestExpand,
+            shouldConsume: shouldConsume,
+            nextAxisLock: finalLock
+        )
+    }
 }
 
 @MainActor
 private final class StripOverflowMetrics {
+    let token = UUID()
     var containerWidth: CGFloat = 0
     var contentWidth: CGFloat = 0
+    var maxScrollOffset: CGFloat = 0
+    var scrollOffset: CGFloat = 0
+    var isHovered: Bool = false
+    var canRevealMore: Bool = false
+    var pendingExpansion: Bool = false
+    var axisLock: HorizontalStripScrollAxisLock = .unlocked
+    var onScrollExpandRequested: (() -> Bool)?
 }
 
+/// Process-wide single scroll-wheel monitor shared by all horizontal card strips.
+/// Avoids installing/removing AppKit local event monitors dozens of times per second
+/// as cards scroll under the cursor, while routing horizontal wheel events solely to
+/// the currently hovered strip.
 @MainActor
-private final class HorizontalWheelEventMonitor {
+private final class HorizontalWheelEventDispatcher {
+    typealias Handler = @MainActor (
+        _ deltaX: CGFloat,
+        _ deltaY: CGFloat,
+        _ precise: Bool,
+        _ shiftPressed: Bool,
+        _ hasGesturePhase: Bool,
+        _ isGestureStart: Bool,
+        _ isGestureComplete: Bool
+    ) -> Bool
+
+    static let shared = HorizontalWheelEventDispatcher()
+
     nonisolated(unsafe) private var monitor: Any?
+    private var activeToken: UUID?
+    private var activeHandler: Handler?
+    private var lastEventTimestamp: TimeInterval = 0
+    private var teardownTask: Task<Void, Never>?
 
     deinit {
-        stop()
+        stopMonitorImmediately()
     }
 
-    func setActive(
-        _ active: Bool,
-        handler: @escaping @MainActor (_ deltaX: CGFloat, _ deltaY: CGFloat, _ precise: Bool, _ shiftPressed: Bool) -> Bool
-    ) {
-        if active {
-            guard monitor == nil else { return }
-            monitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { event in
-                let dx = event.scrollingDeltaX
-                let dy = event.scrollingDeltaY
-                let precise = event.hasPreciseScrollingDeltas
-                let shiftPressed = event.modifierFlags.contains(.shift)
-                let consumed = MainActor.assumeIsolated {
-                    handler(dx, dy, precise, shiftPressed)
-                }
-                return consumed ? nil : event
-            }
-        } else {
-            stop()
+    func activate(token: UUID, handler: @escaping Handler) {
+        teardownTask?.cancel()
+        teardownTask = nil
+        activeToken = token
+        activeHandler = handler
+        ensureMonitorInstalled()
+    }
+
+    func deactivate(token: UUID) {
+        guard activeToken == token else { return }
+        activeToken = nil
+        activeHandler = nil
+        lastEventTimestamp = 0
+        teardownTask?.cancel()
+        teardownTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(180))
+            guard let self, !Task.isCancelled, self.activeToken == nil else { return }
+            self.stopMonitorImmediately()
+            self.teardownTask = nil
         }
     }
 
-    nonisolated func stop() {
+    private func ensureMonitorInstalled() {
+        guard monitor == nil else { return }
+        monitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
+            if let eventWindow = event.window,
+               let keyWindow = NSApp.keyWindow,
+               eventWindow !== keyWindow {
+                return event
+            }
+            let dx = event.scrollingDeltaX
+            let dy = event.scrollingDeltaY
+            let precise = event.hasPreciseScrollingDeltas
+            let shiftPressed = event.modifierFlags.contains(.shift)
+            let phase = event.phase
+            let momentumPhase = event.momentumPhase
+            let hasGesturePhase = phase != [] || momentumPhase != []
+            let timestamp = event.timestamp
+            let isGestureComplete = momentumPhase == .ended
+                || momentumPhase == .cancelled
+                || ((phase == .ended || phase == .cancelled) && momentumPhase == [])
+            let consumed = MainActor.assumeIsolated { () -> Bool in
+                guard let self else { return false }
+                let timedOutReset = self.lastEventTimestamp > 0 && (timestamp - self.lastEventTimestamp) > 0.35
+                self.lastEventTimestamp = isGestureComplete ? 0 : timestamp
+                let isGestureStart = phase == .began || phase == .mayBegin || timedOutReset
+                return self.activeHandler?(
+                    dx,
+                    dy,
+                    precise,
+                    shiftPressed,
+                    hasGesturePhase,
+                    isGestureStart,
+                    isGestureComplete
+                ) ?? false
+            }
+            return consumed ? nil : event
+        }
+    }
+
+    nonisolated private func stopMonitorImmediately() {
         if let monitor {
             NSEvent.removeMonitor(monitor)
             self.monitor = nil
@@ -3364,35 +3748,37 @@ private final class HorizontalWheelEventMonitor {
 }
 
 struct SharedHorizontalFadeScroll<Content: View>: View {
+    @Environment(\.homeScrollInteractionGate) private var scrollGate
+
     let height: CGFloat
     let fadeWidth: CGFloat
     let fill: Color
     let contentPadding: CGFloat
     var showsTrailingFade: Bool = true
     var enablesHorizontalWheelScroll: Bool = false
+    var canRevealMore: Bool = false
     var onOverflowChanged: ((Bool) -> Void)? = nil
     var onContainerWidthChanged: ((CGFloat) -> Void)? = nil
-    var onScrollExpandRequested: (() -> Void)? = nil
+    var onScrollExpandRequested: (() -> Bool)? = nil
     @ViewBuilder let content: () -> Content
 
     @State private var metrics = StripOverflowMetrics()
-    @State private var wheelMonitor = HorizontalWheelEventMonitor()
-    @State private var isHovered = false
     @State private var scrollOffset: CGFloat = 0
-    @State private var maxScrollOffset: CGFloat = 0
+    @State private var hasTrailingContent: Bool?
 
     private var showsLeadingFade: Bool {
         enablesHorizontalWheelScroll && scrollOffset > 0.5
     }
 
     private var effectiveTrailingFade: Bool {
-        if enablesHorizontalWheelScroll, maxScrollOffset > 0.5 {
-            return (maxScrollOffset - scrollOffset) > 0.5
+        if enablesHorizontalWheelScroll, let hasTrailingContent {
+            return hasTrailingContent || canRevealMore
         }
         return showsTrailingFade
     }
 
     var body: some View {
+        let _ = syncMetricsMetadata()
         Color.clear
             .frame(maxWidth: .infinity)
             .frame(height: height)
@@ -3412,6 +3798,7 @@ struct SharedHorizontalFadeScroll<Content: View>: View {
                         proxy.size.width
                     } action: { newWidth in
                         metrics.contentWidth = newWidth
+                        metrics.pendingExpansion = false
                         reconcileScrollMetrics()
                     }
             }
@@ -3447,21 +3834,41 @@ struct SharedHorizontalFadeScroll<Content: View>: View {
             }
             .contentShape(Rectangle())
             .clipped()
-            .onHover { hovering in
-                guard enablesHorizontalWheelScroll else { return }
-                isHovered = hovering
-                updateWheelMonitor()
-            }
+            .modifier(
+                ConditionalHoverModifier(isEnabled: enablesHorizontalWheelScroll) { hovering in
+                    handleHover(hovering)
+                }
+            )
             .onChange(of: enablesHorizontalWheelScroll) { _, enabled in
                 if !enabled {
-                    isHovered = false
-                    wheelMonitor.stop()
+                    metrics.isHovered = false
+                    metrics.axisLock = .unlocked
+                    HorizontalWheelEventDispatcher.shared.deactivate(token: metrics.token)
                 }
             }
             .onDisappear {
-                isHovered = false
-                wheelMonitor.stop()
+                metrics.isHovered = false
+                metrics.axisLock = .unlocked
+                metrics.pendingExpansion = false
+                HorizontalWheelEventDispatcher.shared.deactivate(token: metrics.token)
             }
+    }
+
+    private func syncMetricsMetadata() {
+        metrics.canRevealMore = canRevealMore
+        metrics.scrollOffset = scrollOffset
+        metrics.onScrollExpandRequested = onScrollExpandRequested
+    }
+
+    private func handleHover(_ hovering: Bool) {
+        guard enablesHorizontalWheelScroll else { return }
+        metrics.isHovered = hovering
+        if !hovering {
+            metrics.axisLock = .unlocked
+            HorizontalWheelEventDispatcher.shared.deactivate(token: metrics.token)
+            return
+        }
+        updateWheelMonitor()
     }
 
     private func reconcileScrollMetrics() {
@@ -3472,45 +3879,58 @@ struct SharedHorizontalFadeScroll<Content: View>: View {
             contentWidth: metrics.contentWidth,
             containerWidth: metrics.containerWidth
         )
-        if enablesHorizontalWheelScroll {
-            if abs(maxScrollOffset - nextMax) > 0.25 {
-                maxScrollOffset = nextMax
-            }
-            if scrollOffset > nextMax {
-                scrollOffset = nextMax
-            }
+        metrics.maxScrollOffset = nextMax
+        if enablesHorizontalWheelScroll, scrollOffset > nextMax {
+            scrollOffset = nextMax
+            metrics.scrollOffset = nextMax
+        }
+        let nextTrailing = (nextMax - metrics.scrollOffset) > 0.5
+        if enablesHorizontalWheelScroll, (hasTrailingContent ?? showsTrailingFade) != nextTrailing {
+            hasTrailingContent = nextTrailing
         }
         onOverflowChanged?(nextMax > 0.5)
     }
 
     private func updateWheelMonitor() {
-        let shouldMonitor = enablesHorizontalWheelScroll && isHovered
-        wheelMonitor.setActive(shouldMonitor) { scrollingDeltaX, scrollingDeltaY, hasPreciseScrollingDeltas, isShiftPressed in
-            guard isHovered else { return false }
-            guard let deltaX = HorizontalStripScrollMath.resolvedHorizontalDelta(
+        guard enablesHorizontalWheelScroll, metrics.isHovered else {
+            HorizontalWheelEventDispatcher.shared.deactivate(token: metrics.token)
+            return
+        }
+        HorizontalWheelEventDispatcher.shared.activate(token: metrics.token) { scrollingDeltaX, scrollingDeltaY, hasPreciseScrollingDeltas, isShiftPressed, hasGesturePhase, isGestureStart, isGestureComplete in
+            guard metrics.isHovered, !scrollGate.isScrolling else {
+                metrics.axisLock = .unlocked
+                return false
+            }
+            let decision = HorizontalStripScrollMath.evaluateWheel(
+                currentOffset: metrics.scrollOffset,
+                contentWidth: metrics.contentWidth,
+                containerWidth: metrics.containerWidth,
+                canRevealMore: metrics.canRevealMore,
+                pendingExpansion: metrics.pendingExpansion,
+                axisLock: metrics.axisLock,
                 scrollingDeltaX: scrollingDeltaX,
                 scrollingDeltaY: scrollingDeltaY,
                 hasPreciseScrollingDeltas: hasPreciseScrollingDeltas,
-                isShiftPressed: isShiftPressed
-            ) else {
-                return false
-            }
-            // Progressively reveal hidden items only when the user actually swipes horizontally near the trailing edge.
-            if deltaX < 0, (maxScrollOffset - scrollOffset) < 160 {
-                onScrollExpandRequested?()
-            }
-            let nextOffset = HorizontalStripScrollMath.clampedOffset(
-                current: scrollOffset,
-                deltaX: deltaX,
-                contentWidth: metrics.contentWidth,
-                containerWidth: metrics.containerWidth
+                isShiftPressed: isShiftPressed,
+                hasGesturePhase: hasGesturePhase,
+                isGestureStart: isGestureStart,
+                isGestureComplete: isGestureComplete
             )
-            let didMove = abs(nextOffset - scrollOffset) > 0.01
-            if didMove {
-                scrollOffset = nextOffset
+            metrics.axisLock = decision.nextAxisLock
+            var didRequestExpand = false
+            if decision.shouldRequestExpand, metrics.onScrollExpandRequested?() == true {
+                metrics.pendingExpansion = true
+                didRequestExpand = true
             }
-            // Consume horizontal wheel events over overflowing strips so sideways swipe stays local.
-            return maxScrollOffset > 0.5 || deltaX < 0
+            if decision.didMove {
+                metrics.scrollOffset = decision.nextOffset
+                scrollOffset = decision.nextOffset
+                let nextTrailing = (metrics.maxScrollOffset - decision.nextOffset) > 0.5
+                if (hasTrailingContent ?? showsTrailingFade) != nextTrailing {
+                    hasTrailingContent = nextTrailing
+                }
+            }
+            return decision.didMove || didRequestExpand
         }
     }
 }
@@ -3526,6 +3946,10 @@ struct AgentHandLayout: Equatable {
     let fannedWidth: CGFloat
     let isOverflowing: Bool
     let maxVisibleCount: Int
+
+    var canFanOnHover: Bool {
+        fanSpacing > stackSpacing + 0.5
+    }
 
     static func resolve(
         count: Int,
@@ -3594,6 +4018,7 @@ private struct TargetChipPresentation: Equatable {
 
 private struct GroupCardAgentHandRow<Header: View, LeadingControl: View, LoadingContent: View, ChipContent: View>: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.homeScrollInteractionGate) private var scrollGate
 
     let targets: [GroupCardTarget]
     let isLoading: Bool
@@ -3610,52 +4035,26 @@ private struct GroupCardAgentHandRow<Header: View, LeadingControl: View, Loading
 
     @State private var isHandHovered = false
     @State private var hoverIntentTask: Task<Void, Never>?
-
-    private var effectiveContainerWidth: CGFloat {
-        scale == .menu ? 344 : 304
-    }
-
-    private var availableHandWidth: CGFloat {
-        let innerWidth = max(120, effectiveContainerWidth - (scale.cardInset * 2))
-        let leadingWidth: CGFloat = isReadOnly ? 0 : (scale.triStateWidth + handLeadingGap)
-        return max(scale.targetSize, innerWidth - leadingWidth)
-    }
-
-    private var handLayout: AgentHandLayout {
-        guard !isLoading else {
-            return AgentHandLayout.resolve(count: 0, chipSize: scale.targetSize, availableHandWidth: availableHandWidth)
-        }
-        return AgentHandLayout.resolve(
-            count: targets.count,
-            chipSize: scale.targetSize,
-            availableHandWidth: availableHandWidth
-        )
-    }
-
-    private var visibleTargets: [GroupCardTarget] {
-        guard handLayout.maxVisibleCount < targets.count else {
-            return targets
-        }
-        return Array(targets.prefix(handLayout.maxVisibleCount))
-    }
-
-    private var hasHiddenItems: Bool {
-        visibleTargets.count < targets.count
-    }
-
-    private var effectiveOverflow: Bool {
-        hasHiddenItems || handLayout.isOverflowing
-    }
-
-    private var activeSpacing: CGFloat {
-        isHandHovered ? handLayout.fanSpacing : handLayout.stackSpacing
-    }
-
-    private var isCurrentlyOverlapping: Bool {
-        visibleTargets.count > 1 && activeSpacing < -0.5
-    }
+    @State private var hoverToken = UUID()
 
     var body: some View {
+        let effectiveContainerWidth: CGFloat = scale == .menu ? 344 : 304
+        let innerWidth = max(120, effectiveContainerWidth - (scale.cardInset * 2))
+        let leadingWidth: CGFloat = isReadOnly ? 0 : (scale.triStateWidth + handLeadingGap)
+        let availableHandWidth = max(scale.targetSize, innerWidth - leadingWidth)
+        let layout = isLoading
+            ? AgentHandLayout.resolve(count: 0, chipSize: scale.targetSize, availableHandWidth: availableHandWidth)
+            : AgentHandLayout.resolve(count: targets.count, chipSize: scale.targetSize, availableHandWidth: availableHandWidth)
+        let visibleTargets: [GroupCardTarget] = layout.maxVisibleCount < targets.count
+            ? Array(targets.prefix(layout.maxVisibleCount))
+            : targets
+        let effectiveOverflow = (visibleTargets.count < targets.count) || layout.isOverflowing
+        let canFan = layout.canFanOnHover
+        let activeSpacing = (canFan && isHandHovered) ? layout.fanSpacing : layout.stackSpacing
+        let isInStackedHand = visibleTargets.count > 1
+        let isCurrentlyOverlapping = isInStackedHand && activeSpacing < -0.5
+        let lastTargetId = visibleTargets.last?.id
+
         VStack(alignment: .leading, spacing: scale.rowSpacing) {
             if showsSectionTitles || effectiveOverflow {
                 header(effectiveOverflow)
@@ -3671,26 +4070,29 @@ private struct GroupCardAgentHandRow<Header: View, LeadingControl: View, Loading
                 if isLoading {
                     loadingContent()
                 } else {
-                    let lastIndex = visibleTargets.count - 1
                     HStack(spacing: activeSpacing) {
-                        ForEach(Array(visibleTargets.enumerated()), id: \.element.id) { index, target in
+                        ForEach(visibleTargets) { target in
                             let presentation = TargetChipPresentation(
-                                isInStackedHand: visibleTargets.count > 1,
+                                isInStackedHand: isInStackedHand,
                                 isOverlapping: isCurrentlyOverlapping,
-                                isLastInHand: index == lastIndex,
+                                isLastInHand: target.id == lastTargetId,
                                 isHovered: false
                             )
                             chipContent(target, presentation)
                         }
                     }
-                    .animation(
-                        reduceMotion ? nil : .timingCurve(0.23, 1, 0.32, 1, duration: 0.16),
-                        value: isHandHovered
+                    .modifier(
+                        ConditionalHandAnimationModifier(
+                            isEnabled: canFan && !reduceMotion,
+                            value: isHandHovered
+                        )
                     )
                     .contentShape(Rectangle())
-                    .onHover { hovering in
-                        handleStripHover(hovering)
-                    }
+                    .modifier(
+                        ConditionalHoverModifier(isEnabled: canFan) { hovering in
+                            handleStripHover(hovering)
+                        }
+                    )
                 }
             }
             .padding(.horizontal, scale.cardInset)
@@ -3716,6 +4118,7 @@ private struct GroupCardAgentHandRow<Header: View, LeadingControl: View, Loading
             .allowsHitTesting(!isBusy)
         }
         .onDisappear {
+            scrollGate.clearPendingHoverResume(token: hoverToken)
             hoverIntentTask?.cancel()
             hoverIntentTask = nil
             isHandHovered = false
@@ -3726,19 +4129,29 @@ private struct GroupCardAgentHandRow<Header: View, LeadingControl: View, Loading
         hoverIntentTask?.cancel()
         hoverIntentTask = nil
         if hovering {
+            if scrollGate.isScrolling {
+                scrollGate.registerPendingHoverResume(token: hoverToken) {
+                    handleStripHover(true)
+                }
+                return
+            }
+            scrollGate.clearPendingHoverResume(token: hoverToken)
             guard !isHandHovered else { return }
             hoverIntentTask = Task { @MainActor in
                 try? await Task.sleep(for: .milliseconds(90))
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled, !scrollGate.isScrolling else { return }
                 isHandHovered = true
                 hoverIntentTask = nil
             }
-        } else if isHandHovered {
-            hoverIntentTask = Task { @MainActor in
-                try? await Task.sleep(for: .milliseconds(80))
-                guard !Task.isCancelled else { return }
-                isHandHovered = false
-                hoverIntentTask = nil
+        } else {
+            scrollGate.clearPendingHoverResume(token: hoverToken)
+            if isHandHovered {
+                hoverIntentTask = Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(80))
+                    guard !Task.isCancelled else { return }
+                    isHandHovered = false
+                    hoverIntentTask = nil
+                }
             }
         }
     }
@@ -3747,7 +4160,8 @@ private struct GroupCardAgentHandRow<Header: View, LeadingControl: View, Loading
 private struct GroupCardOverflowRow<Header: View, RowContent: View>: View {
     let showsSectionTitles: Bool
     let estimatedOverflow: Bool
-    let hasHiddenItems: Bool
+    let totalItemCount: Int
+    let initialVisibleCount: Int
     let rowSpacing: CGFloat
     let height: CGFloat
     let fadeWidth: CGFloat
@@ -3761,8 +4175,12 @@ private struct GroupCardOverflowRow<Header: View, RowContent: View>: View {
     @State private var measuredOverflow: Bool?
     @State private var extraVisibleCount = 0
 
+    private var canRevealMore: Bool {
+        (initialVisibleCount + extraVisibleCount) < totalItemCount
+    }
+
     private var effectiveOverflow: Bool {
-        (extraVisibleCount == 0 && hasHiddenItems) || (measuredOverflow ?? estimatedOverflow)
+        canRevealMore || (measuredOverflow ?? estimatedOverflow)
     }
 
     var body: some View {
@@ -3778,6 +4196,7 @@ private struct GroupCardOverflowRow<Header: View, RowContent: View>: View {
                 contentPadding: contentPadding,
                 showsTrailingFade: effectiveOverflow,
                 enablesHorizontalWheelScroll: enablesHorizontalWheelScroll,
+                canRevealMore: canRevealMore,
                 onOverflowChanged: { isOverflowing in
                     let current = measuredOverflow ?? estimatedOverflow
                     if current != isOverflowing {
@@ -3785,8 +4204,10 @@ private struct GroupCardOverflowRow<Header: View, RowContent: View>: View {
                     }
                 },
                 onScrollExpandRequested: {
-                    guard hasHiddenItems || effectiveOverflow else { return }
-                    extraVisibleCount += 16
+                    let maxExtra = max(0, totalItemCount - initialVisibleCount)
+                    guard extraVisibleCount < maxExtra else { return false }
+                    extraVisibleCount = min(maxExtra, extraVisibleCount + 16)
+                    return true
                 },
                 content: {
                     content(extraVisibleCount)

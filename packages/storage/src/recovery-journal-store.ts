@@ -28,6 +28,7 @@ export type RecoveryCheckoutSnapshot = RecoveryPathSnapshotBase & {
 export type RecoveryTargetSnapshot = RecoveryPathSnapshotBase & {
   role: "target";
   target: DeploymentTargetId;
+  rootKind?: "primary" | "compatibility" | "shared";
   mutationFingerprint: string;
   allowedMutationFingerprints?: string[];
 };
@@ -212,6 +213,14 @@ function assertPathSnapshot(value: RecoveryPathSnapshot): void {
   }
   if (value.backupName !== undefined) assertBackupName(value.backupName);
   if (value.role === "target") {
+    if (
+      value.rootKind !== undefined
+      && value.rootKind !== "primary"
+      && value.rootKind !== "compatibility"
+      && value.rootKind !== "shared"
+    ) {
+      invalidJournal("invalid target rootKind");
+    }
     if (value.allowedMutationFingerprints !== undefined && (
       !Array.isArray(value.allowedMutationFingerprints)
       || value.allowedMutationFingerprints.some((entry: unknown) => typeof entry !== "string")

@@ -127,6 +127,15 @@ export type ExternalCandidateDisposition = {
   updatedAt: string;
 };
 
+export type LocalScanIgnoredOccurrence = {
+  entryPath: string;
+  entryKind: "directory" | "symlink";
+  linkText?: string;
+  contentHash: string;
+  fingerprint: string;
+  updatedAt: string;
+};
+
 export type SharedRootPresentation = {
   path: string;
   acknowledgedAt?: string;
@@ -149,6 +158,7 @@ export type DesktopWorkspaceFile = {
   groupTags: DesktopGroupTags;
   privateNotesByKey: Record<string, PrivateNote>;
   externalCandidateDispositions?: Record<string, ExternalCandidateDisposition>;
+  ignoredLocalScanOccurrences?: Record<string, LocalScanIgnoredOccurrence>;
   sharedRootPresentations?: Record<string, SharedRootPresentation>;
   viewPreferences?: DesktopViewPreferences;
 };
@@ -675,6 +685,21 @@ function validateDesktopWorkspaceFile(
         !(["observing", "ignored"] as const).includes(disposition.disposition as never) ||
         typeof disposition.updatedAt !== "string"
       ) invalid(filePath, "external candidate disposition is invalid");
+    }
+  }
+  if (value.ignoredLocalScanOccurrences !== undefined) {
+    if (!isRecord(value.ignoredLocalScanOccurrences)) invalid(filePath, "ignoredLocalScanOccurrences must be an object");
+    for (const [fingerprint, entry] of Object.entries(value.ignoredLocalScanOccurrences)) {
+      if (
+        !fingerprint ||
+        !isRecord(entry) ||
+        typeof entry.entryPath !== "string" ||
+        (entry.entryKind !== "directory" && entry.entryKind !== "symlink") ||
+        (entry.linkText !== undefined && typeof entry.linkText !== "string") ||
+        typeof entry.contentHash !== "string" ||
+        typeof entry.fingerprint !== "string" ||
+        typeof entry.updatedAt !== "string"
+      ) invalid(filePath, "ignored local scan occurrence is invalid");
     }
   }
   if (value.sharedRootPresentations !== undefined) {

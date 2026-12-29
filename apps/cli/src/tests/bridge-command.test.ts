@@ -55,6 +55,78 @@ describe.sequential("bridge command dispatcher", () => {
       .toContain(matchKind === "exact" ? "Installed content." : "Unmanaged changes.");
   });
 
+  test("resolve-local-scan-group executes full scan -> bridge JSON -> takeover -> rescan round-trip", async () => {
+    const app = new SkillFlowApp();
+    const repo = await createRepo(sandbox.sandboxRoot, {
+      "skills/demo/SKILL.md": skillDoc("demo", "Installed content."),
+    });
+    expect((await app.addSource(repo, { project: false, sourceIdOverride: "pack" })).ok).toBe(true);
+
+    const codexDir = path.join(process.env.SKILL_FLOW_TARGET_CODEX!, "demo");
+    const cursorDir = path.join(process.env.SKILL_FLOW_TARGET_CURSOR!, "demo");
+    await writeRepoFiles(codexDir, { "SKILL.md": skillDoc("demo", "Installed content.") });
+    await writeRepoFiles(cursorDir, { "SKILL.md": skillDoc("demo", "Installed content.") });
+
+    const scanRes = await executeBridgeRequest(app, {
+      protocolVersion: PROTOCOL_VERSION,
+      command: "scan-local-import-groups",
+      payload: { includeSecurityScan: true },
+    });
+    expect(scanRes.ok).toBe(true);
+    const scanData = scanRes.data as { scanRevision: string; localScanGroups: Array<any> };
+    expect(scanData.scanRevision).toMatch(/^rev:/);
+    expect(scanData.localScanGroups).toHaveLength(1);
+    const group = scanData.localScanGroups[0];
+    const variant = group.skills[0].variants[0];
+    expect(variant.occurrences).toHaveLength(2);
+
+    // Reject empty selections at bridge protocol validation layer
+    const emptyRes = await executeBridgeRequest(app, {
+      protocolVersion: PROTOCOL_VERSION,
+      command: "resolve-local-scan-group",
+      payload: {
+        operationId: "op-empty",
+        groupId: group.id,
+        action: "takeover",
+        selections: [],
+      },
+    });
+    expect(emptyRes.ok).toBe(false);
+
+    // Execute real group-level takeover deploying ONLY to codex while resolving both occurrences
+    const resolveRes = await executeBridgeRequest(app, {
+      protocolVersion: PROTOCOL_VERSION,
+      command: "resolve-local-scan-group",
+      payload: {
+        operationId: "op-bridge-roundtrip",
+        scanRevision: scanData.scanRevision,
+        groupId: group.id,
+        action: "takeover",
+        selections: [{
+          skillId: group.skills[0].id,
+          variantId: variant.id,
+          candidateId: variant.candidateId,
+          occurrenceIds: variant.occurrences.map((o: { occurrenceId: string }) => o.occurrenceId),
+          expectedContentHash: variant.contentHash,
+          deployTargetIds: ["codex"],
+          matchedSourceId: "pack",
+          matchedLeafId: variant.matchedLeafId,
+          matchKind: "exact",
+        }],
+      },
+    });
+    expect(resolveRes.ok).toBe(true);
+    expect((await fs.lstat(codexDir)).isSymbolicLink()).toBe(true);
+    await expect(fs.lstat(cursorDir)).rejects.toThrow();
+
+    const postScan = await executeBridgeRequest(app, {
+      protocolVersion: PROTOCOL_VERSION,
+      command: "scan-local-import-groups",
+      payload: {},
+    });
+    expect((postScan.data as { localScanGroups: unknown[] }).localScanGroups).toHaveLength(0);
+  });
+
   test("returns unsupported command response before handler lookup", async () => {
     const app = new SkillFlowApp();
     const response = await executeBridgeRequest(app, {

@@ -9,6 +9,7 @@ import {
   parseVirtualGroupInput,
   parseRemoteFiles,
   parseAbsorbLocalScanSkill,
+  parseResolveLocalScanGroup,
   parseSyncConfirmation,
   type JsonObject,
   type JsonValue,
@@ -134,6 +135,10 @@ const bridgeCommandHandlers = {
   "absorb-local-scan-skill": async (app, request) => {
     const input = parseAbsorbLocalScanSkill(request.payload);
     return runBridgeMutationWithWorkspace(app, request, () => app.absorbLocalScanSkill(input));
+  },
+  "resolve-local-scan-group": async (app, request) => {
+    const input = parseResolveLocalScanGroup(request.payload);
+    return runBridgeMutationWithWorkspace(app, request, () => app.resolveLocalScanGroup(input));
   },
   "confirm-portable-sync-commit": async (app, request) => {
     const input = parseSyncConfirmation(request.payload);

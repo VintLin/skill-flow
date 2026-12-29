@@ -450,6 +450,63 @@ final class BridgeClient: @unchecked Sendable {
         }
     }
 
+    func resolveLocalScanGroup(_ request: ResolveLocalScanGroupRequest) async throws -> BridgeResponse {
+        try await mutationCoordinator.runMutation {
+            var payload: [String: AnyCodable] = [
+                "operationId": AnyCodable(request.operationId),
+                "groupId": AnyCodable(request.groupId),
+                "action": AnyCodable(request.action),
+                "selections": AnyCodable(request.selections.map { selection -> [String: Any] in
+                    var dict: [String: Any] = [
+                        "skillId": selection.skillId,
+                        "variantId": selection.variantId,
+                        "occurrenceIds": selection.occurrenceIds,
+                        "expectedContentHash": selection.expectedContentHash,
+                        "deployTargetIds": selection.deployTargetIds,
+                    ]
+                    if let candidateId = selection.candidateId, !candidateId.isEmpty {
+                        dict["candidateId"] = candidateId
+                    }
+                    if let matchedSourceId = selection.matchedSourceId, !matchedSourceId.isEmpty {
+                        dict["matchedSourceId"] = matchedSourceId
+                    }
+                    if let matchedLeafId = selection.matchedLeafId, !matchedLeafId.isEmpty {
+                        dict["matchedLeafId"] = matchedLeafId
+                    }
+                    if let matchKind = selection.matchKind, !matchKind.isEmpty {
+                        dict["matchKind"] = matchKind
+                    }
+                    if let driftDecision = selection.driftDecision, !driftDecision.isEmpty {
+                        dict["driftDecision"] = driftDecision
+                    }
+                    return dict
+                }),
+            ]
+            if let scanRevision = request.scanRevision, !scanRevision.isEmpty {
+                payload["scanRevision"] = AnyCodable(scanRevision)
+            }
+            if let commitStrategy = request.commitStrategy, !commitStrategy.isEmpty {
+                payload["commitStrategy"] = AnyCodable(commitStrategy)
+            }
+            if let displayName = request.displayName, !displayName.isEmpty {
+                payload["displayName"] = AnyCodable(displayName)
+            }
+            if let autoTag = request.autoTag, !autoTag.isEmpty {
+                payload["autoTag"] = AnyCodable(autoTag)
+            }
+            if let gitUpstreamLocator = request.gitUpstreamLocator, !gitUpstreamLocator.isEmpty {
+                payload["gitUpstreamLocator"] = AnyCodable(gitUpstreamLocator)
+            }
+            if let acknowledgedSecurityDigest = request.acknowledgedSecurityDigest, !acknowledgedSecurityDigest.isEmpty {
+                payload["acknowledgedSecurityDigest"] = AnyCodable(acknowledgedSecurityDigest)
+            }
+            if let allowDriftCleanup = request.allowDriftCleanup {
+                payload["allowDriftCleanup"] = AnyCodable(allowDriftCleanup)
+            }
+            return try await self.send(command: .resolveLocalScanGroup, payload: payload)
+        }
+    }
+
     func list() async throws -> BridgeResponse {
         try await send(command: .list)
     }

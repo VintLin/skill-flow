@@ -44,7 +44,19 @@ describe("Historical bug-fix property tests (cli/bridge: B1.1, B5.3)", () => {
         payload: {
           count: i, nested: { ok: true, items: ["a", "b"] },
           ...(command === "relocate-local-source" ? { sourceId: "demo", newPath: "~/demo" } : {}),
-          ...(command === "absorb-local-scan-skill" ? { candidateId: "demo", expectedContentHash: "hash", targetIds: [] } : {}),
+          ...(command === "absorb-local-scan-skill" ? { candidateId: "demo", expectedContentHash: "hash", targetIds: ["codex"] } : {}),
+          ...(command === "resolve-local-scan-group" ? {
+            operationId: "op-1",
+            groupId: "local:demo",
+            action: "ignore",
+            selections: [{
+              skillId: "demo",
+              variantId: "demo:hash",
+              occurrenceIds: ["occ:1"],
+              expectedContentHash: "hash",
+              deployTargetIds: [],
+            }],
+          } : {}),
           ...(command === "confirm-portable-sync-commit" ? { expectedDigest: "digest", revision: i } : {}),
           ...(command === "set-portable-sync-enabled" ? { enabled: i % 2 === 0 } : {}),
           ...(command === "reconcile-portable-sync-bundle" ? { remoteFiles: {}, dryRun: true } : {}),

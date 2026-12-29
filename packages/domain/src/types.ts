@@ -1114,22 +1114,42 @@ export type LocalScanGroupStatus =
   | "version-conflict"
   | "already-managed";
 
+export type LocalScanOccurrence = {
+  occurrenceId: string;
+  entryPath: string;
+  realPath: string;
+  entryKind: "directory" | "symlink";
+  linkText?: string;
+  contentHash: string;
+  rootPath: string;
+  rootKind: "primary" | "compatibility" | "shared";
+  readerTargetIds: DeploymentTargetId[];
+  fingerprint: string;
+};
+
 export type LocalScanSourcePath = {
   path: string;
+  entryPath?: string;
+  entryKind?: "directory" | "symlink";
+  rootKind?: "primary" | "compatibility" | "shared";
   kind: LocalScanSourcePathKind;
   contentHash: string;
   alreadyManaged: boolean;
   target?: DeploymentTargetId;
+  targets?: DeploymentTargetId[];
 };
 
 export type LocalScanSkillVariant = {
   candidateId?: string;
   matchKind?: "exact" | "name-drift";
+  matchedSourceId?: SourceId;
+  matchedLeafId?: string;
   id: string;
   path: string;
   contentHash: string;
   selectedByDefault: boolean;
   importable: boolean;
+  occurrences?: LocalScanOccurrence[];
   securityScan?: SecurityScanSummary;
 };
 
@@ -1217,6 +1237,7 @@ export type LocalScanSkill = {
   variants: LocalScanSkillVariant[];
   selectionRequired: boolean;
   matchedSourceId?: SourceId;
+  matchedLeafId?: string;
   matchKind?: "exact" | "name-drift";
   candidateIds?: string[];
 };
@@ -1231,6 +1252,63 @@ export type LocalScanGroup = {
   provenance?: LocalScanProvenance;
   commitStrategy?: LocalScanCommitStrategy;
   autoTag?: string;
+  scanRevision?: string;
+  securityScan?: SecurityScanSummary;
+  securityDigest?: string;
+};
+
+export type LocalScanResolveAction = "takeover" | "import" | "cleanup" | "ignore";
+
+export type ResolveLocalScanGroupSelection = {
+  skillId: string;
+  variantId: string;
+  candidateId?: string;
+  occurrenceIds: string[];
+  expectedContentHash: string;
+  deployTargetIds: DeploymentTargetId[];
+  matchedSourceId?: SourceId;
+  matchedLeafId?: string;
+  matchKind?: "exact" | "name-drift";
+  driftDecision?: "use-installed" | "preserve-local";
+};
+
+export type ResolveLocalScanGroupInput = {
+  operationId: string;
+  scanRevision?: string;
+  groupId: string;
+  action: LocalScanResolveAction;
+  commitStrategy?: "attach-existing" | "single-group" | "individual-sources-with-tag" | "cleanup-only";
+  displayName?: string;
+  autoTag?: string;
+  gitUpstreamLocator?: string;
+  selections: ResolveLocalScanGroupSelection[];
+  acknowledgedSecurityDigest?: string;
+  allowDriftCleanup?: boolean;
+};
+
+export type ResolveLocalScanGroupResult = {
+  operationId: string;
+  groupId: string;
+  action: LocalScanResolveAction;
+  resolvedOccurrenceIds: string[];
+  scanRevision: string;
+  postScanVerified?: boolean;
+  remainingGroup?: LocalScanGroup;
+  absorbedSources: Array<{
+    sourceId: SourceId;
+    sourcePath: string;
+    leafId: string;
+    leafPath: string;
+    backupIds: string[];
+    targetPaths: Array<{
+      target: DeploymentTargetId;
+      path: string;
+      strategy: "symlink" | "copy";
+    }>;
+  }>;
+  autoTag?: string;
+  convertedGitSourceId?: SourceId;
+  idempotentReplay?: boolean;
 };
 
 export type ImportGroupCandidate = {

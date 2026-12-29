@@ -407,6 +407,7 @@ struct MainView: View {
     @State private var organizerSearchQuery = ""
     @State private var addSourceToGroupTarget: GroupCardModel?
     @State private var virtualGroupToDissolve: GroupCardModel?
+    @State private var homeScrollGate = HomeScrollInteractionGate()
     @FocusState private var focusedSearchField: SearchFieldFocus?
     private let importAutoPreviewLimit = 4
 
@@ -2007,6 +2008,13 @@ struct MainView: View {
                     .padding(.bottom, 24)
                 }
                 .scrollIndicators(.never)
+                .onScrollPhaseChange { _, newPhase in
+                    homeScrollGate.setScrolling(newPhase != .idle)
+                }
+                .onDisappear {
+                    homeScrollGate.setScrolling(false)
+                }
+                .environment(\.homeScrollInteractionGate, homeScrollGate)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -2058,7 +2066,7 @@ struct MainView: View {
                         homeTagSnapshot: homeTagSnapshot,
                         isSidebarVisible: isSidebarVisible
                     )
-                    .task(id: viewModel.groupCardsCacheRevision) {
+                    .task(id: groupCards.map(\.id)) {
                         guard homeViewModel.currentRoute == .home else {
                             return
                         }

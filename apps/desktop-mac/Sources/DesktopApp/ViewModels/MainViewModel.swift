@@ -172,6 +172,7 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
         let enrichmentRevision: UInt64
         let projectionRevision: UInt64
         let preparedRevision: UInt64
+        let awaitingEnrichment: Bool
         let visibleTargetIds: [String]
         let customAgents: [CustomAgentDefinition]
     }
@@ -220,6 +221,13 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
     @ObservationIgnored private var detailEnrichmentTokensBySourceId: [String: UInt64] = [:]
     @ObservationIgnored private var detailEnrichmentTokenSeed: UInt64 = 0
     @ObservationIgnored private var refreshedDetailEnrichmentSourceIds: Set<String> = []
+    @ObservationIgnored private var dirtyEnrichmentSourceIds: Set<String> = []
+    @ObservationIgnored private var pendingEnrichmentPayloadsBySourceId: [String: [String: Any]] = [:]
+    @ObservationIgnored private var pendingEnrichmentFlushTask: Task<Void, Never>?
+
+    var sourceSetRevision: UInt64 {
+        sourceManagement.mutationRevision
+    }
     var usageSnapshot: UsageSnapshotViewData?
     var usageActivitySnapshot: UsageSnapshotViewData?
     var usageLoadState: LoadState = .idle
@@ -284,7 +292,8 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
         autoTag: String? = nil,
         matchedSourceId: String? = nil,
         matchKind: String? = nil,
-        sourcePath: String? = nil
+        sourcePath: String? = nil,
+        silentToast: Bool = false
     ) async -> Bool {
         do {
             let beforeSourceIds = Set(sourceIds)
@@ -311,10 +320,12 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
             await synchronizeAfterMutation(response, inspectSourceId: nil)
             applyWarningsFromApplyResponse(response.warnings)
             externalStateWatcher?.recordCurrentFingerprint()
-            showToast(
-                style: .success,
-                text: localizedText(isCleanupOnly ? "toast.import.cleanup_success" : "toast.import.success")
-            )
+            if !silentToast {
+                showToast(
+                    style: .success,
+                    text: localizedText(isCleanupOnly ? "toast.import.cleanup_success" : "toast.import.success")
+                )
+            }
             let newlyImportedSourceIds = sourceIds.filter { !beforeSourceIds.contains($0) }
             if !newlyImportedSourceIds.isEmpty {
                 onSourcesImported?(newlyImportedSourceIds)
@@ -327,6 +338,98 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
                 error: error
             )
             return false
+        }
+    }
+
+    enum ResolveLocalScanGroupOutcome: Equatable {
+        case succeeded(resolvedCount: Int, hasRemainingGroup: Bool, convertedGitSourceId: String?)
+        case failed(code: String?, message: String)
+    }
+
+    @discardableResult
+    func resolveLocalScanGroup(
+        _ request: ResolveLocalScanGroupRequest,
+        silentToast: Bool = false
+    ) async -> ResolveLocalScanGroupOutcome {
+        do {
+            let beforeSourceIds = Set(sourceIds)
+            let response = try await sourceMutationCommanding.resolveLocalScanGroup(request)
+            guard response.ok else {
+                let firstError = response.errors.first
+                if !silentToast {
+                    showBridgeCommandFailure(response)
+                }
+                return .failed(
+                    code: firstError?.code,
+                    message: firstError?.message ?? "Unknown error"
+                )
+            }
+            let data = response.data?.value as? [String: Any] ?? [:]
+            let remainingPayload = data["remainingGroup"] as? [String: Any]
+            let scanRevision = (data["scanRevision"] as? String)?.nonEmpty
+            let postScanVerified = (data["postScanVerified"] as? Bool) ?? (scanRevision != nil)
+            let resolvedIds = data["resolvedOccurrenceIds"] as? [String] ?? []
+            let convertedGitSourceId = (data["convertedGitSourceId"] as? String)?.nonEmpty
+
+            var hasRemainingGroup = remainingPayload != nil
+            if postScanVerified && scanRevision != nil {
+                importLogic.applyLocalScanGroupResolution(
+                    groupId: request.groupId,
+                    remainingGroupPayload: remainingPayload,
+                    scanRevision: scanRevision
+                )
+            }
+
+            if request.action != "ignore" {
+                await synchronizeAfterMutation(response, inspectSourceId: nil)
+                applyWarningsFromApplyResponse(response.warnings)
+                externalStateWatcher?.recordCurrentFingerprint()
+                let newlyImportedSourceIds = sourceIds.filter { !beforeSourceIds.contains($0) }
+                if !newlyImportedSourceIds.isEmpty {
+                    onSourcesImported?(newlyImportedSourceIds)
+                }
+            }
+            if !postScanVerified || scanRevision == nil {
+                await loadLocalImportGroups(path: nil, force: true, silent: true)
+                if case .failed(let message) = importLogic.localImportScanPhase {
+                    return .failed(
+                        code: "POST_COMMIT_RESCAN_FAILED",
+                        message: message.resolve(locale: .current)
+                    )
+                }
+                hasRemainingGroup = importLogic.localImportGroups.contains { $0.id == request.groupId }
+            }
+
+            if !silentToast {
+                let toastKey: String = {
+                    switch request.action {
+                    case "cleanup": return "toast.import.cleanup_success"
+                    case "ignore": return "home.external_takeover.ignore_success"
+                    default: return "toast.import.success"
+                    }
+                }()
+                if request.action == "ignore" {
+                    showToast(style: .neutral, text: localizedText(toastKey, request.displayName ?? request.groupId))
+                } else {
+                    showToast(style: .success, text: localizedText(toastKey))
+                }
+            }
+
+            return .succeeded(
+                resolvedCount: resolvedIds.count,
+                hasRemainingGroup: hasRemainingGroup,
+                convertedGitSourceId: convertedGitSourceId
+            )
+        } catch {
+            let message = firstErrorLine(from: error)
+            if !silentToast {
+                showOperationFailureToast(
+                    fallbackKey: "toast.import.failed",
+                    fallbackArgument: message,
+                    error: error
+                )
+            }
+            return .failed(code: nil, message: message)
         }
     }
 
@@ -413,6 +516,7 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
         set { importLogic.localImportGroups = newValue }
     }
     var localImportScanPhase: ImportLoadPhase { importLogic.localImportScanPhase }
+    var latestLocalScanRevision: String? { importLogic.latestLocalScanRevision }
     var localFolderPreviewItem: ImportGroupItem? { importLogic.localFolderPreviewItem }
     var localFolderPreviewPhase: ImportLoadPhase { importLogic.localFolderPreviewPhase }
     var searchImportGroups: [ImportGroupItem] {
@@ -654,6 +758,8 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
         let ownedDetailSourceIds = Set(detailProjectionBySource.keys.map(\.sourceId))
             .union(detailEnrichmentPayloadBySourceId.keys)
             .union(detailEnrichmentTasksBySourceId.keys)
+            .union(pendingEnrichmentPayloadsBySourceId.keys)
+            .union(refreshedDetailEnrichmentSourceIds)
         let removedSourceIds = ownedDetailSourceIds.subtracting(allowedSourceIds)
         for sourceId in removedSourceIds {
             removeDetailState(for: sourceId)
@@ -667,6 +773,8 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
         sourceManagement.invalidateInspectState(for: sourceId)
         invalidateDetailEnrichmentRequest(sourceId: sourceId)
         detailEnrichmentPayloadBySourceId.removeValue(forKey: sourceId)
+        pendingEnrichmentPayloadsBySourceId.removeValue(forKey: sourceId)
+        dirtyEnrichmentSourceIds.remove(sourceId)
         parsedSourceSnapshotBySourceId.removeValue(forKey: sourceId)
         detailEnrichmentTokensBySourceId.removeValue(forKey: sourceId)
         refreshedDetailEnrichmentSourceIds.remove(sourceId)
@@ -674,6 +782,7 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
     }
 
     func selectSource(_ sourceId: String) {
+        flushPendingEnrichmentPayloadsIfNeeded()
         stateManager.selectSource(sourceId)
     }
 
@@ -1067,6 +1176,105 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
             return cachedGroupCards
         }
 
+        // Fast path: when ONLY detail enrichment changed, patch only the sources whose
+        // enrichment actually arrived instead of rebuilding and re-sorting all cards & skills.
+        if let previousKey = groupCardsCacheKey,
+           !cachedGroupCards.isEmpty,
+           !dirtyEnrichmentSourceIds.isEmpty,
+           previousKey.query == cacheKey.query,
+           previousKey.scope == cacheKey.scope,
+           previousKey.localeIdentifier == cacheKey.localeIdentifier,
+           previousKey.sourceRevision == cacheKey.sourceRevision,
+           previousKey.configRevision == cacheKey.configRevision,
+           previousKey.privateNotesRevision == cacheKey.privateNotesRevision,
+           previousKey.pinnedSourceIds == cacheKey.pinnedSourceIds,
+           previousKey.visibleTargetIds == cacheKey.visibleTargetIds,
+           previousKey.customAgents == cacheKey.customAgents {
+            let dirtyIds = dirtyEnrichmentSourceIds
+            dirtyEnrichmentSourceIds.removeAll(keepingCapacity: true)
+            var patchedCards = cachedGroupCards
+            var anyVisualChange = false
+            for index in patchedCards.indices {
+                let existing = patchedCards[index]
+                guard dirtyIds.contains(existing.id),
+                      let summary = sourceManagement.summary(for: existing.id) else {
+                    continue
+                }
+                let row = SourceRow(
+                    id: existing.id,
+                    displayName: existing.title,
+                    locator: existing.sourceLocator,
+                    kind: existing.sourceKind,
+                    status: existing.health,
+                    lastUpdate: summary.updatedAt,
+                    warningCount: existing.warningCount,
+                    errorCount: existing.errorCount
+                )
+                let normalizedKind = existing.sourceKind.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                let isVirtualGroup = normalizedKind == "virtual-group"
+                let metadata = groupCardMetadata(sourceId: existing.id, summary: summary, row: row)
+                let payload = detailEnrichmentPayloadBySourceId[existing.id] ?? [:]
+                let cachedGroupPath = (payload["groupPath"] as? String)?.nonEmpty
+                let summaryPayload = payload["summary"] as? [String: Any] ?? [:]
+                let lockPayload = summaryPayload["lock"] as? [String: Any] ?? [:]
+                let leafPayloads = payload["leafs"] as? [[String: Any]] ?? []
+                let nextGroupPath = isVirtualGroup
+                    ? nil
+                    : (cachedGroupPath ?? preferredGroupPath(lockPayload: lockPayload, leafPayloads: leafPayloads))
+                let nextStats = isVirtualGroup
+                    ? GroupCardStats(downloadCount: nil, starCount: nil, githubURL: nil, localPath: nil)
+                    : metadata.stats
+                if existing.byline != metadata.byline
+                    || existing.groupPath != nextGroupPath
+                    || existing.stats != nextStats
+                    || existing.resolvedAuthor != metadata.resolvedAuthor {
+                    patchedCards[index] = GroupCardModel(
+                        id: existing.id,
+                        title: existing.title,
+                        showsRecentlyUpdatedIndicator: existing.showsRecentlyUpdatedIndicator,
+                        originalDisplayName: existing.originalDisplayName,
+                        byline: metadata.byline,
+                        headerMetaLine: existing.headerMetaLine,
+                        groupPath: nextGroupPath,
+                        sourceKind: existing.sourceKind,
+                        sourceLocator: existing.sourceLocator,
+                        isPinned: existing.isPinned,
+                        health: existing.health,
+                        warningCount: existing.warningCount,
+                        errorCount: existing.errorCount,
+                        updateStatus: existing.updateStatus,
+                        skillSelection: existing.skillSelection,
+                        targetSelection: existing.targetSelection,
+                        stats: nextStats,
+                        skillsLoading: existing.skillsLoading,
+                        targetsLoading: existing.targetsLoading,
+                        skills: existing.skills,
+                        targets: existing.targets,
+                        saveState: existing.saveState,
+                        privateNote: existing.privateNote,
+                        resolvedAuthor: metadata.resolvedAuthor,
+                        memberSourceIds: existing.memberSourceIds,
+                        localMode: existing.localMode,
+                        availability: existing.availability,
+                        duplicateLeafs: existing.duplicateLeafs,
+                        virtualGroupMeta: existing.virtualGroupMeta,
+                        movedOutLeafCount: existing.movedOutLeafCount,
+                        movedOutGroups: existing.movedOutGroups,
+                        legacyFrozenCollection: existing.legacyFrozenCollection,
+                        isExternalOwnership: existing.isExternalOwnership
+                    )
+                    anyVisualChange = true
+                }
+            }
+            groupCardsCacheKey = cacheKey
+            if anyVisualChange {
+                cachedGroupCards = patchedCards
+                groupCardsCacheRevision &+= 1
+            }
+            return cachedGroupCards
+        }
+        dirtyEnrichmentSourceIds.removeAll(keepingCapacity: true)
+
         let normalizedQuery = rawQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         let queryKey = normalizedQuery.isEmpty
             ? ""
@@ -1126,7 +1334,8 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
                     for: target.id,
                     draft: draft,
                     summary: summary,
-                    scope: scope
+                    scope: scope,
+                    precomputedLeafIds: allLeafIds
                 )
                 return GroupCardTarget(
                     id: target.id,
@@ -2192,10 +2401,11 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
         for targetId: String,
         draft: GroupConfiguration.Configuration,
         summary: SourceManagement.WorkflowSummary?,
-        scope: ProjectScopeSelection
+        scope: ProjectScopeSelection,
+        precomputedLeafIds: [String]? = nil
     ) -> TargetSelectionTriState {
-        let leafIds = summary?.leafs.map(\.id) ?? []
         if draft.enabledTargetsByLeafId != nil || scope != .global {
+            let leafIds = precomputedLeafIds ?? summary?.leafs.map(\.id) ?? []
             return draft.targetSelectionState(for: targetId, leafIds: leafIds)
         }
         guard draft.enabledTargets.contains(targetId) else {
@@ -2892,6 +3102,7 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
     }
 
     func selectSource(_ sourceId: String) async {
+        flushPendingEnrichmentPayloadsIfNeeded()
         stateManager.selectSource(sourceId)
         let scope = currentProjectScope()
         if AuthorGroupingResolver.authorKey(fromAuthorGroupId: sourceId) != nil {
@@ -3207,8 +3418,8 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
         await importLogic.loadRecommendedImportGroups()
     }
 
-    func loadLocalImportGroups(path: String?, force: Bool = false) async {
-        await importLogic.loadLocalImportGroups(path: path, force: force)
+    func loadLocalImportGroups(path: String?, force: Bool = false, silent: Bool = false) async {
+        await importLogic.loadLocalImportGroups(path: path, force: force, silent: silent)
     }
 
     func previewLocalFolder(path: String, localMode: LocalImportMode) async {
@@ -3639,6 +3850,7 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
             enrichmentRevision: detailEnrichmentRevision,
             projectionRevision: detailProjectionRevision,
             preparedRevision: detailLogic.preparedContentRevision,
+            awaitingEnrichment: detailEnrichmentTasksBySourceId[sourceId] != nil,
             visibleTargetIds: visibleIds,
             customAgents: customAgents
         )
@@ -4059,12 +4271,14 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
             return
         }
 
+        var nextPayloads = detailEnrichmentPayloadBySourceId
+        var changedSourceIds: [String] = []
         for (sourceId, rawValue) in entries {
             guard let payload = rawValue as? [String: Any] else {
                 continue
             }
             let incomingCachedPayload = cachedGroupCardEnrichmentPayload(payload)
-            let existingPayload = detailEnrichmentPayloadBySourceId[sourceId] ?? [:]
+            let existingPayload = nextPayloads[sourceId] ?? [:]
             var mergedPayload = refreshedDetailEnrichmentSourceIds.contains(sourceId)
                 ? DetailPayloadOverlay.merge(incomingCachedPayload, with: existingPayload)
                 : DetailPayloadOverlay.merge(existingPayload, with: incomingCachedPayload)
@@ -4077,10 +4291,16 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
                     detailLogic.invalidatePreparedDetailContent(for: sourceId)
                 }
             }
-            if !mergedPayload.isEmpty {
-                detailEnrichmentPayloadBySourceId[sourceId] = mergedPayload
+            if !mergedPayload.isEmpty,
+               !Self.enrichmentPayloadsEqual(existingPayload, mergedPayload) {
+                nextPayloads[sourceId] = mergedPayload
                 updateParsedSourceSnapshotCache(for: sourceId, payload: mergedPayload)
+                changedSourceIds.append(sourceId)
             }
+        }
+        if !changedSourceIds.isEmpty {
+            dirtyEnrichmentSourceIds.formUnion(changedSourceIds)
+            detailEnrichmentPayloadBySourceId = nextPayloads
         }
     }
 
@@ -4308,6 +4528,9 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
                 if self.detailEnrichmentTokensBySourceId[sourceId] == token {
                     self.detailEnrichmentTasksBySourceId.removeValue(forKey: sourceId)
                     self.detailEnrichmentTokensBySourceId.removeValue(forKey: sourceId)
+                    if self.detailSnapshotCacheKey?.sourceId == sourceId {
+                        self.detailSnapshotCacheKey = nil
+                    }
                 }
             }
             guard !Task.isCancelled,
@@ -4324,14 +4547,27 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
                 }
                 if let payload = response.data?.value as? [String: Any] {
                     let normalizedPayload = self.metadataOnlyEnrichmentPayload(payload)
-                    let existingPayload = self.detailEnrichmentPayloadBySourceId[sourceId] ?? [:]
-                    if !normalizedPayload.isEmpty || !existingPayload.isEmpty {
-                        let mergedPayload = DetailPayloadOverlay.merge(
-                            existingPayload,
+                    let baseExisting = self.detailEnrichmentPayloadBySourceId[sourceId] ?? [:]
+                    let queuedDelta = self.pendingEnrichmentPayloadsBySourceId[sourceId] ?? [:]
+                    let effectiveExisting = queuedDelta.isEmpty
+                        ? baseExisting
+                        : DetailPayloadOverlay.merge(baseExisting, with: queuedDelta)
+                    if !normalizedPayload.isEmpty {
+                        let mergedPreview = DetailPayloadOverlay.merge(
+                            effectiveExisting,
                             with: normalizedPayload
                         )
-                        self.detailEnrichmentPayloadBySourceId[sourceId] = mergedPayload
-                        self.updateParsedSourceSnapshotCache(for: sourceId, payload: mergedPayload)
+                        if !Self.enrichmentPayloadsEqual(effectiveExisting, mergedPreview) {
+                            if useLimiter && self.currentRoute == .home {
+                                let mergedDelta = DetailPayloadOverlay.merge(queuedDelta, with: normalizedPayload)
+                                self.enqueueCoalescedEnrichmentDelta(mergedDelta, for: sourceId)
+                            } else {
+                                self.pendingEnrichmentPayloadsBySourceId.removeValue(forKey: sourceId)
+                                self.dirtyEnrichmentSourceIds.insert(sourceId)
+                                self.detailEnrichmentPayloadBySourceId[sourceId] = mergedPreview
+                                self.updateParsedSourceSnapshotCache(for: sourceId, payload: mergedPreview)
+                            }
+                        }
                     }
                 }
                 self.refreshedDetailEnrichmentSourceIds.insert(sourceId)
@@ -4352,9 +4588,56 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
         return true
     }
 
+    private func enqueueCoalescedEnrichmentDelta(_ delta: [String: Any], for sourceId: String) {
+        pendingEnrichmentPayloadsBySourceId[sourceId] = delta
+        guard pendingEnrichmentFlushTask == nil else { return }
+        pendingEnrichmentFlushTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(120))
+            guard let self, !Task.isCancelled else { return }
+            self.pendingEnrichmentFlushTask = nil
+            self.flushPendingEnrichmentPayloadsIfNeeded()
+        }
+    }
+
+    func flushPendingEnrichmentPayloadsIfNeeded() {
+        pendingEnrichmentFlushTask?.cancel()
+        pendingEnrichmentFlushTask = nil
+        guard !pendingEnrichmentPayloadsBySourceId.isEmpty else { return }
+        let batch = pendingEnrichmentPayloadsBySourceId
+        pendingEnrichmentPayloadsBySourceId.removeAll(keepingCapacity: true)
+        let activeSourceIds = Set(sourceIds)
+        var nextPayloads = detailEnrichmentPayloadBySourceId
+        var didChange = false
+        for (sourceId, delta) in batch {
+            guard activeSourceIds.contains(sourceId) else { continue }
+            let latestExisting = nextPayloads[sourceId] ?? [:]
+            let mergedPayload = DetailPayloadOverlay.merge(latestExisting, with: delta)
+            guard !Self.enrichmentPayloadsEqual(latestExisting, mergedPayload) else { continue }
+            nextPayloads[sourceId] = mergedPayload
+            updateParsedSourceSnapshotCache(for: sourceId, payload: mergedPayload)
+            dirtyEnrichmentSourceIds.insert(sourceId)
+            didChange = true
+        }
+        if didChange {
+            detailEnrichmentPayloadBySourceId = nextPayloads
+        }
+    }
+
+    private static func enrichmentPayloadsEqual(_ lhs: [String: Any], _ rhs: [String: Any]) -> Bool {
+        if lhs.isEmpty && rhs.isEmpty {
+            return true
+        }
+        guard lhs.count == rhs.count else {
+            return false
+        }
+        return (lhs as NSDictionary).isEqual(to: rhs)
+    }
+
     private func invalidateDetailEnrichmentRequest(sourceId: String) {
         detailEnrichmentTasksBySourceId[sourceId]?.cancel()
         detailEnrichmentTasksBySourceId.removeValue(forKey: sourceId)
+        pendingEnrichmentPayloadsBySourceId.removeValue(forKey: sourceId)
+        dirtyEnrichmentSourceIds.remove(sourceId)
         detailEnrichmentTokenSeed &+= 1
         detailEnrichmentTokensBySourceId[sourceId] = detailEnrichmentTokenSeed
     }

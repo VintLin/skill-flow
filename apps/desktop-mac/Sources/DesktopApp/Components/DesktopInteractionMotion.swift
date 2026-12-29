@@ -1,5 +1,51 @@
 import SwiftUI
 
+/// Non-observable scroll activity gate shared via SwiftUI Environment.
+/// Updating `isScrolling` during `onScrollPhaseChange` intentionally triggers ZERO SwiftUI
+/// view invalidations, while allowing hover handlers inside dense grids to skip transient
+/// hover/task churn while content scrolls beneath a stationary pointer.
+final class HomeScrollInteractionGate: @unchecked Sendable {
+    static let idle = HomeScrollInteractionGate()
+    @MainActor private(set) var isScrolling: Bool = false
+    @MainActor private var pendingHoverResumeHandlers: [UUID: @MainActor () -> Void] = [:]
+
+    nonisolated init() {}
+
+    @MainActor
+    func setScrolling(_ scrolling: Bool) {
+        guard isScrolling != scrolling else { return }
+        isScrolling = scrolling
+        if !scrolling, !pendingHoverResumeHandlers.isEmpty {
+            let handlers = Array(pendingHoverResumeHandlers.values)
+            pendingHoverResumeHandlers.removeAll(keepingCapacity: true)
+            for handler in handlers {
+                handler()
+            }
+        }
+    }
+
+    @MainActor
+    func registerPendingHoverResume(token: UUID, handler: @escaping @MainActor () -> Void) {
+        pendingHoverResumeHandlers[token] = handler
+    }
+
+    @MainActor
+    func clearPendingHoverResume(token: UUID) {
+        pendingHoverResumeHandlers.removeValue(forKey: token)
+    }
+}
+
+private struct HomeScrollInteractionGateKey: EnvironmentKey {
+    static let defaultValue: HomeScrollInteractionGate = .idle
+}
+
+extension EnvironmentValues {
+    var homeScrollInteractionGate: HomeScrollInteractionGate {
+        get { self[HomeScrollInteractionGateKey.self] }
+        set { self[HomeScrollInteractionGateKey.self] = newValue }
+    }
+}
+
 enum DesktopMotionTokens {
     static let buttonPressScale: CGFloat = 0.97
     static let chipPressScale: CGFloat = 0.985

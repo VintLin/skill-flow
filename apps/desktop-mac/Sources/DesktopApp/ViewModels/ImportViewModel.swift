@@ -96,6 +96,8 @@ struct ImportViewModel: Equatable {
         let localProvenance: LocalScanProvenancePayload?
         let localCommitStrategy: String?
         let localAutoTag: String?
+        let localScanRevision: String?
+        let localSecurityDigest: String?
 
         init(
             id: String,
@@ -129,7 +131,9 @@ struct ImportViewModel: Equatable {
             duplicateLeafs: [DuplicateLeafPayload] = [],
             localProvenance: LocalScanProvenancePayload? = nil,
             localCommitStrategy: String? = nil,
-            localAutoTag: String? = nil
+            localAutoTag: String? = nil,
+            localScanRevision: String? = nil,
+            localSecurityDigest: String? = nil
         ) {
             self.id = id
             self.title = title
@@ -163,6 +167,8 @@ struct ImportViewModel: Equatable {
             self.localProvenance = localProvenance
             self.localCommitStrategy = localCommitStrategy
             self.localAutoTag = localAutoTag
+            self.localScanRevision = localScanRevision
+            self.localSecurityDigest = localSecurityDigest
         }
 
         var isOverlapWithManagedGroup: Bool {
@@ -235,7 +241,9 @@ struct ImportViewModel: Equatable {
             duplicateLeafs: item.duplicateLeafs ?? [],
             localProvenance: item.localImport?.provenance,
             localCommitStrategy: item.localImport?.commitStrategy,
-            localAutoTag: item.localImport?.autoTag
+            localAutoTag: item.localImport?.autoTag,
+            localScanRevision: item.localImport?.scanRevision,
+            localSecurityDigest: item.localImport?.securityDigest
         )
     }
 
@@ -477,11 +485,15 @@ struct ImportViewModel: Equatable {
             orderedTargetIds.append(targetId)
         }
 
+        let hasExplicitLocalDefaults = item.provider == "local" && !item.targets.isEmpty
         return orderedTargetIds.map { targetId in
             ResolvedTarget(
                 id: targetId,
-                selectedByDefault: explicitTargetsById[targetId]?.selectedByDefault ?? sourceTargetIds.contains(targetId),
-                isLocked: sourceTargetIds.contains(targetId)
+                selectedByDefault: explicitTargetsById[targetId]?.selectedByDefault
+                    ?? (hasExplicitLocalDefaults ? false : sourceTargetIds.contains(targetId)),
+                // Decouple deploy target selection from discovered copy locations so users can choose
+                // where to deploy while still resolving all scanned unmanaged occurrences.
+                isLocked: item.provider != "local" && sourceTargetIds.contains(targetId)
             )
         }
     }

@@ -15,6 +15,7 @@ struct DesktopRuntimeDependencies {
     let bootstrap: @MainActor () async throws -> [String]
     let relocateLocalSource: @MainActor (String, String) async throws -> BridgeResponse
     let absorbLocalScanSkill: @MainActor (AbsorbLocalScanSkillRequest) async throws -> BridgeResponse
+    let resolveLocalScanGroup: @MainActor (ResolveLocalScanGroupRequest) async throws -> BridgeResponse
     let virtualGroupCatalog: @MainActor () async throws -> BridgeResponse
     let upsertVirtualGroup: @MainActor (VirtualGroupUpsertInput) async throws -> BridgeResponse
     let assignToVirtualGroup: @MainActor (String, String?, String?, String?, [String]?, [VirtualGroupLeafRefPayload]?, [VirtualGroupLeafRefPayload]?, Bool?) async throws -> BridgeResponse
@@ -28,6 +29,9 @@ struct DesktopRuntimeDependencies {
             throw BridgeClientError.invalidResponse
         },
         absorbLocalScanSkill: @escaping @MainActor (AbsorbLocalScanSkillRequest) async throws -> BridgeResponse = { _ in
+            throw BridgeClientError.invalidResponse
+        },
+        resolveLocalScanGroup: @escaping @MainActor (ResolveLocalScanGroupRequest) async throws -> BridgeResponse = { _ in
             throw BridgeClientError.invalidResponse
         },
         virtualGroupCatalog: @escaping @MainActor () async throws -> BridgeResponse = {
@@ -52,6 +56,7 @@ struct DesktopRuntimeDependencies {
         self.bootstrap = bootstrap
         self.relocateLocalSource = relocateLocalSource
         self.absorbLocalScanSkill = absorbLocalScanSkill
+        self.resolveLocalScanGroup = resolveLocalScanGroup
         self.virtualGroupCatalog = virtualGroupCatalog
         self.upsertVirtualGroup = upsertVirtualGroup
         self.assignToVirtualGroup = assignToVirtualGroup
@@ -85,6 +90,9 @@ extension DesktopRuntimeDependencies {
                     matchKind: request.matchKind,
                     sourcePath: request.sourcePath
                 )
+            },
+            resolveLocalScanGroup: { request in
+                try await command.resolveLocalScanGroup(request)
             },
             virtualGroupCatalog: {
                 try await query.virtualGroupCatalog()

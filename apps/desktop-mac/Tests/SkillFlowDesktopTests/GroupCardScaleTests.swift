@@ -258,6 +258,242 @@ final class GroupCardScaleTests: XCTestCase {
         let overflow = AgentHandLayout.resolve(count: 16, chipSize: 34, availableHandWidth: 240)
         XCTAssertEqual(overflow.stackSpacing, AgentHandLayout.minStackSpacing)
         XCTAssertTrue(overflow.isOverflowing)
+        XCTAssertFalse(overflow.canFanOnHover)
+        XCTAssertTrue(medium.canFanOnHover)
+        XCTAssertTrue(dense.canFanOnHover)
+    }
+
+    func testHorizontalStripWheelEvaluationPreventsDiagonalHijackAndRedundantExpansion() {
+        // Pure vertical scroll passes through and locks vertical axis.
+        let vertical = HorizontalStripScrollMath.evaluateWheel(
+            currentOffset: 0,
+            contentWidth: 500,
+            containerWidth: 300,
+            canRevealMore: true,
+            pendingExpansion: false,
+            axisLock: .unlocked,
+            scrollingDeltaX: 0,
+            scrollingDeltaY: -20,
+            hasPreciseScrollingDeltas: true,
+            isShiftPressed: false,
+            isGestureStart: true,
+            isGestureComplete: false
+        )
+        XCTAssertFalse(vertical.shouldConsume)
+        XCTAssertFalse(vertical.didMove)
+        XCTAssertFalse(vertical.shouldRequestExpand)
+        XCTAssertEqual(vertical.nextAxisLock, .vertical)
+
+        // Diagonal scroll (|dx| = 9, |dy| = 10) over non-overflowing strip MUST pass through.
+        let diagonalNonOverflow = HorizontalStripScrollMath.evaluateWheel(
+            currentOffset: 0,
+            contentWidth: 220,
+            containerWidth: 300,
+            canRevealMore: false,
+            pendingExpansion: false,
+            axisLock: .unlocked,
+            scrollingDeltaX: -9,
+            scrollingDeltaY: -10,
+            hasPreciseScrollingDeltas: true,
+            isShiftPressed: false,
+            isGestureStart: true,
+            isGestureComplete: false
+        )
+        XCTAssertFalse(diagonalNonOverflow.shouldConsume)
+        XCTAssertFalse(diagonalNonOverflow.shouldRequestExpand)
+
+        // Horizontal scroll at right end with all items loaded must NOT consume or request expansion.
+        let atRightEndAllLoaded = HorizontalStripScrollMath.evaluateWheel(
+            currentOffset: 200,
+            contentWidth: 500,
+            containerWidth: 300,
+            canRevealMore: false,
+            pendingExpansion: false,
+            axisLock: .horizontal,
+            scrollingDeltaX: -12,
+            scrollingDeltaY: 0,
+            hasPreciseScrollingDeltas: true,
+            isShiftPressed: false,
+            isGestureStart: false,
+            isGestureComplete: false
+        )
+        XCTAssertFalse(atRightEndAllLoaded.didMove)
+        XCTAssertFalse(atRightEndAllLoaded.shouldRequestExpand)
+        XCTAssertFalse(atRightEndAllLoaded.shouldConsume)
+
+        // Mid-strip horizontal scroll with all items loaded moves cleanly without requesting expansion.
+        let midAllLoaded = HorizontalStripScrollMath.evaluateWheel(
+            currentOffset: 0,
+            contentWidth: 400,
+            containerWidth: 300,
+            canRevealMore: false,
+            pendingExpansion: false,
+            axisLock: .unlocked,
+            scrollingDeltaX: -5,
+            scrollingDeltaY: 0,
+            hasPreciseScrollingDeltas: true,
+            isShiftPressed: false,
+            isGestureStart: true,
+            isGestureComplete: false
+        )
+        XCTAssertTrue(midAllLoaded.didMove)
+        XCTAssertEqual(midAllLoaded.nextOffset, 5)
+        XCTAssertFalse(midAllLoaded.shouldRequestExpand)
+        XCTAssertTrue(midAllLoaded.shouldConsume)
+
+        // Near trailing edge with hidden items requests expansion once, then dedupes while pending.
+        let nearEndExpand = HorizontalStripScrollMath.evaluateWheel(
+            currentOffset: 80,
+            contentWidth: 400,
+            containerWidth: 300,
+            canRevealMore: true,
+            pendingExpansion: false,
+            axisLock: .horizontal,
+            scrollingDeltaX: -5,
+            scrollingDeltaY: 0,
+            hasPreciseScrollingDeltas: true,
+            isShiftPressed: false,
+            isGestureStart: false,
+            isGestureComplete: false
+        )
+        XCTAssertTrue(nearEndExpand.shouldRequestExpand)
+        XCTAssertTrue(nearEndExpand.shouldConsume)
+
+        let nearEndDeduped = HorizontalStripScrollMath.evaluateWheel(
+            currentOffset: 85,
+            contentWidth: 400,
+            containerWidth: 300,
+            canRevealMore: true,
+            pendingExpansion: true,
+            axisLock: .horizontal,
+            scrollingDeltaX: -5,
+            scrollingDeltaY: 0,
+            hasPreciseScrollingDeltas: true,
+            isShiftPressed: false,
+            isGestureStart: false,
+            isGestureComplete: false
+        )
+        XCTAssertFalse(nearEndDeduped.shouldRequestExpand)
+        XCTAssertTrue(nearEndDeduped.didMove)
+        XCTAssertTrue(nearEndDeduped.shouldConsume)
+
+        // Locked vertical gesture ignores subsequent horizontal jitter until gesture ends.
+        let verticalMomentumJitter = HorizontalStripScrollMath.evaluateWheel(
+            currentOffset: 0,
+            contentWidth: 500,
+            containerWidth: 300,
+            canRevealMore: true,
+            pendingExpansion: false,
+            axisLock: .vertical,
+            scrollingDeltaX: -15,
+            scrollingDeltaY: -2,
+            hasPreciseScrollingDeltas: true,
+            isShiftPressed: false,
+            hasGesturePhase: true,
+            isGestureStart: false,
+            isGestureComplete: true
+        )
+        XCTAssertFalse(verticalMomentumJitter.shouldConsume)
+        XCTAssertEqual(verticalMomentumJitter.nextAxisLock, .unlocked)
+
+        // Phaseless precise wheel events must never persist an axis lock across independent events.
+        let phaselessVertical = HorizontalStripScrollMath.evaluateWheel(
+            currentOffset: 0,
+            contentWidth: 500,
+            containerWidth: 300,
+            canRevealMore: true,
+            pendingExpansion: false,
+            axisLock: .unlocked,
+            scrollingDeltaX: 0,
+            scrollingDeltaY: -12,
+            hasPreciseScrollingDeltas: true,
+            isShiftPressed: false,
+            hasGesturePhase: false,
+            isGestureStart: false,
+            isGestureComplete: false
+        )
+        XCTAssertEqual(phaselessVertical.nextAxisLock, .unlocked)
+
+        let phaselessHorizontalAfterVertical = HorizontalStripScrollMath.evaluateWheel(
+            currentOffset: 0,
+            contentWidth: 500,
+            containerWidth: 300,
+            canRevealMore: false,
+            pendingExpansion: false,
+            axisLock: phaselessVertical.nextAxisLock,
+            scrollingDeltaX: -10,
+            scrollingDeltaY: 0,
+            hasPreciseScrollingDeltas: true,
+            isShiftPressed: false,
+            hasGesturePhase: false,
+            isGestureStart: false,
+            isGestureComplete: false
+        )
+        XCTAssertTrue(phaselessHorizontalAfterVertical.didMove)
+        XCTAssertTrue(phaselessHorizontalAfterVertical.shouldConsume)
+        XCTAssertEqual(phaselessHorizontalAfterVertical.nextAxisLock, .unlocked)
+
+        // Shift+wheel must not stick horizontal lock for a following normal vertical scroll.
+        let shiftHorizontal = HorizontalStripScrollMath.evaluateWheel(
+            currentOffset: 0,
+            contentWidth: 500,
+            containerWidth: 300,
+            canRevealMore: false,
+            pendingExpansion: false,
+            axisLock: .unlocked,
+            scrollingDeltaX: 0,
+            scrollingDeltaY: -2,
+            hasPreciseScrollingDeltas: false,
+            isShiftPressed: true,
+            hasGesturePhase: true,
+            isGestureStart: false,
+            isGestureComplete: false
+        )
+        XCTAssertTrue(shiftHorizontal.didMove)
+        XCTAssertEqual(shiftHorizontal.nextAxisLock, .unlocked)
+
+        let normalVerticalAfterShift = HorizontalStripScrollMath.evaluateWheel(
+            currentOffset: shiftHorizontal.nextOffset,
+            contentWidth: 500,
+            containerWidth: 300,
+            canRevealMore: false,
+            pendingExpansion: false,
+            axisLock: shiftHorizontal.nextAxisLock,
+            scrollingDeltaX: -1,
+            scrollingDeltaY: -10,
+            hasPreciseScrollingDeltas: true,
+            isShiftPressed: false,
+            hasGesturePhase: true,
+            isGestureStart: false,
+            isGestureComplete: false
+        )
+        XCTAssertFalse(normalVerticalAfterShift.shouldConsume)
+    }
+
+    @MainActor
+    func testHomeScrollInteractionGateResumesPendingHoverWhenScrollingStops() {
+        let gate = HomeScrollInteractionGate()
+        let token = UUID()
+        var resumedCount = 0
+
+        gate.setScrolling(true)
+        gate.registerPendingHoverResume(token: token) {
+            resumedCount += 1
+        }
+        XCTAssertEqual(resumedCount, 0)
+
+        gate.setScrolling(false)
+        XCTAssertEqual(resumedCount, 1)
+
+        // Cleared handler must not fire on subsequent idle transition.
+        let clearedToken = UUID()
+        gate.setScrolling(true)
+        gate.registerPendingHoverResume(token: clearedToken) {
+            resumedCount += 10
+        }
+        gate.clearPendingHoverResume(token: clearedToken)
+        gate.setScrolling(false)
+        XCTAssertEqual(resumedCount, 1)
     }
 
     func testHorizontalStripScrollMathHandlesTrackpadSwipesShiftWheelAndVerticalPassThrough() {

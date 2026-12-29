@@ -1493,6 +1493,47 @@ struct LocalImportChoice: Identifiable, Equatable {
     }
 }
 
+struct LocalScanOccurrencePayload: Identifiable, Equatable, Sendable {
+    var id: String { occurrenceId }
+    let occurrenceId: String
+    let entryPath: String
+    let realPath: String
+    let entryKind: String
+    let linkText: String?
+    let contentHash: String
+    let rootPath: String
+    let rootKind: String
+    let readerTargetIds: [String]
+    let fingerprint: String
+}
+
+struct ResolveLocalScanGroupSelectionPayload: Equatable, Sendable {
+    let skillId: String
+    let variantId: String
+    let candidateId: String?
+    let occurrenceIds: [String]
+    let expectedContentHash: String
+    let deployTargetIds: [String]
+    let matchedSourceId: String?
+    let matchedLeafId: String?
+    let matchKind: String?
+    let driftDecision: String?
+}
+
+struct ResolveLocalScanGroupRequest: Equatable, Sendable {
+    let operationId: String
+    let scanRevision: String?
+    let groupId: String
+    let action: String
+    let commitStrategy: String?
+    let displayName: String?
+    let autoTag: String?
+    let gitUpstreamLocator: String?
+    let selections: [ResolveLocalScanGroupSelectionPayload]
+    let acknowledgedSecurityDigest: String?
+    let allowDriftCleanup: Bool?
+}
+
 struct LocalImportDetectedSkill: Identifiable, Equatable {
     let id: String
     let title: String
@@ -1500,12 +1541,23 @@ struct LocalImportDetectedSkill: Identifiable, Equatable {
     let discoveredTargets: [String]
     let validationStatus: String
     let skillId: String?
+    let variantId: String?
     let candidateId: String?
     let contentHash: String?
     let matchedSourceId: String?
+    let matchedLeafId: String?
     let matchKind: String?
     let securityScan: SecurityScanSummaryViewData?
     let importable: Bool
+    let selectedByDefault: Bool
+    let occurrences: [LocalScanOccurrencePayload]
+
+    var entryPaths: [String] {
+        if !occurrences.isEmpty {
+            return occurrences.map(\.entryPath)
+        }
+        return [localPath]
+    }
 
     init(
         id: String,
@@ -1514,12 +1566,16 @@ struct LocalImportDetectedSkill: Identifiable, Equatable {
         discoveredTargets: [String],
         validationStatus: String,
         skillId: String? = nil,
+        variantId: String? = nil,
         candidateId: String? = nil,
         contentHash: String? = nil,
         matchedSourceId: String? = nil,
+        matchedLeafId: String? = nil,
         matchKind: String? = nil,
         securityScan: SecurityScanSummaryViewData? = nil,
-        importable: Bool = true
+        importable: Bool = true,
+        selectedByDefault: Bool = true,
+        occurrences: [LocalScanOccurrencePayload] = []
     ) {
         self.id = id
         self.title = title
@@ -1527,12 +1583,16 @@ struct LocalImportDetectedSkill: Identifiable, Equatable {
         self.discoveredTargets = discoveredTargets
         self.validationStatus = validationStatus
         self.skillId = skillId
+        self.variantId = variantId
         self.candidateId = candidateId
         self.contentHash = contentHash
         self.matchedSourceId = matchedSourceId
+        self.matchedLeafId = matchedLeafId
         self.matchKind = matchKind
         self.securityScan = securityScan
         self.importable = importable
+        self.selectedByDefault = selectedByDefault
+        self.occurrences = occurrences
     }
 }
 
@@ -1544,6 +1604,8 @@ struct LocalImportInfo: Equatable {
     var provenance: LocalScanProvenancePayload? = nil
     var commitStrategy: String? = nil
     var autoTag: String? = nil
+    var scanRevision: String? = nil
+    var securityDigest: String? = nil
 }
 
 struct ImportGroupItem: Identifiable, Equatable {

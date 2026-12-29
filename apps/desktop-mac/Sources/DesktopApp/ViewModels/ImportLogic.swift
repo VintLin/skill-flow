@@ -13,6 +13,8 @@ final class ImportLogic {
     private var importPreviewTokenSeed: UInt64 = 0
     private var importPreparationTokensByGroupId: [String: UInt64] = [:]
     private var importPreparationTokenSeed: UInt64 = 0
+    private var localScanRequestGeneration: UInt64 = 0
+    private(set) var latestLocalScanRevision: String?
 
     private(set) var mutationRevision: UInt64 = 0
     var importSubmittedQuery: String = "" {
@@ -93,7 +95,7 @@ final class ImportLogic {
         seedRecommendedImportGroupsIfNeeded()
     }
 
-    func loadLocalImportGroups(path: String?, force: Bool = false) async {
+    func loadLocalImportGroups(path: String?, force: Bool = false, silent: Bool = false) async {
         if path == nil, !force {
             switch localImportScanPhase {
             case .loading, .ready:
@@ -103,10 +105,20 @@ final class ImportLogic {
             }
         }
 
-        localImportScanPhase = .loading
+        if !silent {
+            localImportScanPhase = .loading
+        }
+        localScanRequestGeneration &+= 1
+        let requestGeneration = localScanRequestGeneration
         do {
             let response = try await queryFacade.scanLocalImportGroups(path: path, includeSecurityScan: true)
+            guard requestGeneration == localScanRequestGeneration else {
+                return
+            }
             let payload = response.data?.value as? [String: Any] ?? [:]
+            if let revision = (payload["scanRevision"] as? String)?.nonEmpty {
+                latestLocalScanRevision = revision
+            }
             let groups = parseLocalScanGroupsPayload(payload: payload)
 
             if path == nil {
@@ -131,12 +143,71 @@ final class ImportLogic {
 
             localImportScanPhase = .ready
         } catch {
+            guard requestGeneration == localScanRequestGeneration else {
+                return
+            }
             let toastText = importFailurePresentationText(
                 fallback: localizedText("toast.import.failed", error.localizedDescription),
                 error: error
             )
             localImportScanPhase = .failed(toastText)
             delegate?.showToast(style: .error, text: toastText)
+        }
+    }
+
+    func applyLocalScanGroupResolution(
+        groupId: String,
+        remainingGroupPayload: [String: Any]?,
+        scanRevision: String?
+    ) {
+        // Invalidate any in-flight older scan responses so they cannot resurrect resolved items.
+        localScanRequestGeneration &+= 1
+        if let revision = scanRevision?.nonEmpty {
+            latestLocalScanRevision = revision
+        }
+        if let remainingPayload = remainingGroupPayload,
+           let parsed = parseSingleLocalScanGroupPayload(remainingPayload, fallbackScanRevision: scanRevision) {
+            if let index = localImportGroups.firstIndex(where: { $0.id == groupId }) {
+                localImportGroups[index] = parsed
+            } else {
+                localImportGroups.append(parsed)
+            }
+        } else {
+            localImportGroups.removeAll { $0.id == groupId }
+        }
+        // Propagate the updated global scanRevision to all remaining local cards so subsequent batch cards stay fresh.
+        if let revision = scanRevision?.nonEmpty {
+            localImportGroups = localImportGroups.map { item in
+                guard var localInfo = item.localImport else { return item }
+                localInfo.scanRevision = revision
+                return ImportGroupItem(
+                    id: item.id,
+                    title: item.title,
+                    locator: item.locator,
+                    canonicalRepo: item.canonicalRepo,
+                    preparationId: item.preparationId,
+                    preparationStatus: item.preparationStatus,
+                    securityScan: item.securityScan,
+                    preparedAt: item.preparedAt,
+                    expiresAt: item.expiresAt,
+                    isInstalledLocally: item.isInstalledLocally,
+                    aliases: item.aliases,
+                    summary: item.summary,
+                    starCount: item.starCount,
+                    totalInstalls: item.totalInstalls,
+                    skillCount: item.skillCount,
+                    matchedSkillNames: item.matchedSkillNames,
+                    matchedSkills: item.matchedSkills,
+                    provider: item.provider,
+                    localImport: localInfo,
+                    snapshot: item.snapshot,
+                    enrichPhase: item.enrichPhase,
+                    previewPhase: item.previewPhase,
+                    skills: item.skills,
+                    targets: item.targets,
+                    sourceMetadata: item.sourceMetadata
+                )
+            }
         }
     }
 
@@ -679,10 +750,17 @@ final class ImportLogic {
     }
 
     private func withCurrentInstalledState(_ item: ImportGroupItem) -> ImportGroupItem {
-        let keys = [item.canonicalRepo, item.locator] + item.aliases
-        let isInstalledLocally = keys
-            .map(Self.normalizedImportRecommendationKey)
-            .contains { installedImportKeys().contains($0) }
+        let isInstalledLocally: Bool
+        if item.provider == "local" {
+            // Unmanaged local agent groups may overlap an already-installed source;
+            // their installed state comes solely from scan status or explicit resolution.
+            isInstalledLocally = item.isInstalledLocally
+        } else {
+            let keys = [item.canonicalRepo, item.locator] + item.aliases
+            isInstalledLocally = keys
+                .map(Self.normalizedImportRecommendationKey)
+                .contains { installedImportKeys().contains($0) }
+        }
         return ImportGroupItem(
             id: item.id,
             title: item.title,
@@ -873,85 +951,108 @@ final class ImportLogic {
     }
 
     private func parseLocalScanGroupsPayload(payload: [String: Any]) -> [ImportGroupItem] {
+        let scanRevision = (payload["scanRevision"] as? String)?.nonEmpty
         let groups = payload["localScanGroups"] as? [[String: Any]] ?? []
-        return groups.compactMap { group in
-            guard let id = (group["id"] as? String)?.nonEmpty,
-                  let title = (group["title"] as? String)?.nonEmpty,
-                  let status = (group["status"] as? String)?.nonEmpty
-            else {
-                return nil
-            }
+        return groups.compactMap { parseSingleLocalScanGroupPayload($0, fallbackScanRevision: scanRevision) }
+    }
 
-            let canonicalRepo = id
-            let sourcePaths = group["sourcePaths"] as? [[String: Any]] ?? []
-            let skillsPayload = group["skills"] as? [[String: Any]] ?? []
-            let provenance = BridgePayloadDecoder.localScanProvenance(from: group["provenance"])
-            let choices = parseLocalScanImportChoices(
-                group["importChoices"] as? [[String: Any]] ?? [],
-                skills: skillsPayload,
-                provenance: provenance
-            )
-            let selectionRequired = skillsPayload.contains { $0["selectionRequired"] as? Bool ?? false }
-            let selectedChoiceId = status == "version-conflict"
-                ? nil
-                : (choices.count == 1 && !selectionRequired ? choices[0].id : nil)
-            let groupSkills = parseLocalScanGroupSkills(skillsPayload, groupStatus: status)
-            let matchedSkills = groupSkills.map { skill in
-                ImportMatchedSkill(skillId: skill.id, title: skill.title, installs: nil)
-            }
-            let allSourcePathsAlreadyManaged = !sourcePaths.isEmpty
-                && sourcePaths.allSatisfy { $0["alreadyManaged"] as? Bool ?? false }
-            let isInstalledLocally = status == "version-conflict"
-                ? false
-                : (status == "already-managed" || allSourcePathsAlreadyManaged)
-            let aggregatedSecurityScan = aggregateLocalScanSecurity(
-                skills: skillsPayload,
-                groupFallback: group["securityScan"]
-            )
-
-            return ImportGroupItem(
-                id: id,
-                title: title,
-                locator: choices.first?.locator
-                    ?? sourcePaths.compactMap { ($0["path"] as? String)?.nonEmpty }.first
-                    ?? id,
-                canonicalRepo: canonicalRepo,
-                preparationId: nil,
-                preparationStatus: nil,
-                securityScan: aggregatedSecurityScan,
-                preparedAt: nil,
-                expiresAt: nil,
-                isInstalledLocally: isInstalledLocally,
-                aliases: uniqueSorted([canonicalRepo, id]),
-                summary: "",
-                starCount: nil,
-                totalInstalls: nil,
-                skillCount: groupSkills.isEmpty ? nil : groupSkills.count,
-                matchedSkillNames: uniqueSorted(groupSkills.map(\.title)),
-                matchedSkills: matchedSkills,
-                provider: "local",
-                localImport: LocalImportInfo(
-                    validationStatus: status,
-                    selectedChoiceId: selectedChoiceId,
-                    choices: choices,
-                    detectedSkills: parseLocalScanDetectedSkills(
-                        groupStatus: status,
-                        skills: skillsPayload,
-                        sourcePaths: sourcePaths,
-                        provenance: provenance
-                    ),
-                    provenance: provenance,
-                    commitStrategy: group["commitStrategy"] as? String,
-                    autoTag: group["autoTag"] as? String
-                ),
-                snapshot: nil,
-                enrichPhase: .ready,
-                previewPhase: .ready,
-                skills: groupSkills,
-                targets: [],
-                sourceMetadata: BridgePayloadDecoder.sourceSummary(from: group)
-            )
+    private func parseSingleLocalScanGroupPayload(
+        _ group: [String: Any],
+        fallbackScanRevision: String?
+    ) -> ImportGroupItem? {
+        guard let id = (group["id"] as? String)?.nonEmpty,
+              let title = (group["title"] as? String)?.nonEmpty,
+              let status = (group["status"] as? String)?.nonEmpty
+        else {
+            return nil
         }
+
+        let canonicalRepo = id
+        let sourcePaths = group["sourcePaths"] as? [[String: Any]] ?? []
+        let skillsPayload = group["skills"] as? [[String: Any]] ?? []
+        let provenance = BridgePayloadDecoder.localScanProvenance(from: group["provenance"])
+        let choicesPayload = group["importChoices"] as? [[String: Any]] ?? []
+        let choices = parseLocalScanImportChoices(
+            choicesPayload,
+            skills: skillsPayload,
+            provenance: provenance
+        )
+        let selectionRequired = skillsPayload.contains { $0["selectionRequired"] as? Bool ?? false }
+        let selectedChoiceId = status == "version-conflict"
+            ? nil
+            : (choices.count == 1 && !selectionRequired ? choices[0].id : nil)
+        let groupSkills = parseLocalScanGroupSkills(skillsPayload, groupStatus: status)
+        let matchedSkills = groupSkills.map { skill in
+            ImportMatchedSkill(skillId: skill.id, title: skill.title, installs: nil)
+        }
+        let allSourcePathsAlreadyManaged = !sourcePaths.isEmpty
+            && sourcePaths.allSatisfy { $0["alreadyManaged"] as? Bool ?? false }
+        let isInstalledLocally = status == "version-conflict"
+            ? false
+            : (status == "already-managed" || allSourcePathsAlreadyManaged)
+        let aggregatedSecurityScan = aggregateLocalScanSecurity(
+            skills: skillsPayload,
+            groupFallback: group["securityScan"]
+        )
+        let groupTargets: [ImportGroupTarget] = {
+            var seen = Set<String>()
+            var resolved: [ImportGroupTarget] = []
+            for choice in choicesPayload {
+                for targetId in choice["enabledTargets"] as? [String] ?? [] where !targetId.isEmpty {
+                    if seen.insert(targetId).inserted {
+                        resolved.append(ImportGroupTarget(id: targetId, selectedByDefault: true))
+                    }
+                }
+            }
+            return resolved
+        }()
+        let scanRevision = (group["scanRevision"] as? String)?.nonEmpty ?? fallbackScanRevision
+        let securityDigest = (group["securityDigest"] as? String)?.nonEmpty
+
+        return ImportGroupItem(
+            id: id,
+            title: title,
+            locator: choices.first?.locator
+                ?? sourcePaths.compactMap { ($0["path"] as? String)?.nonEmpty }.first
+                ?? id,
+            canonicalRepo: canonicalRepo,
+            preparationId: nil,
+            preparationStatus: nil,
+            securityScan: aggregatedSecurityScan,
+            preparedAt: nil,
+            expiresAt: nil,
+            isInstalledLocally: isInstalledLocally,
+            aliases: uniqueSorted([canonicalRepo, id]),
+            summary: "",
+            starCount: nil,
+            totalInstalls: nil,
+            skillCount: groupSkills.isEmpty ? nil : groupSkills.count,
+            matchedSkillNames: uniqueSorted(groupSkills.map(\.title)),
+            matchedSkills: matchedSkills,
+            provider: "local",
+            localImport: LocalImportInfo(
+                validationStatus: status,
+                selectedChoiceId: selectedChoiceId,
+                choices: choices,
+                detectedSkills: parseLocalScanDetectedSkills(
+                    groupStatus: status,
+                    skills: skillsPayload,
+                    sourcePaths: sourcePaths,
+                    provenance: provenance
+                ),
+                provenance: provenance,
+                commitStrategy: group["commitStrategy"] as? String,
+                autoTag: group["autoTag"] as? String,
+                scanRevision: scanRevision,
+                securityDigest: securityDigest
+            ),
+            snapshot: nil,
+            enrichPhase: .ready,
+            previewPhase: .ready,
+            skills: groupSkills,
+            targets: groupTargets,
+            sourceMetadata: BridgePayloadDecoder.sourceSummary(from: group)
+        )
     }
 
     private func aggregateLocalScanSecurity(
@@ -961,14 +1062,8 @@ final class ImportLogic {
         var variantScans: [SecurityScanSummaryViewData] = []
         for skill in skills {
             let variants = skill["variants"] as? [[String: Any]] ?? []
-            let selectedVariants = variants.filter { ($0["selectedByDefault"] as? Bool) == true }
-            let activeVariants: [[String: Any]]
-            if !selectedVariants.isEmpty {
-                activeVariants = selectedVariants
-            } else {
-                let importableVariants = variants.filter { ($0["importable"] as? Bool) ?? true }
-                activeVariants = importableVariants.isEmpty ? variants : importableVariants
-            }
+            let importableVariants = variants.filter { ($0["importable"] as? Bool) ?? true }
+            let activeVariants = importableVariants.isEmpty ? variants : importableVariants
             for variant in activeVariants {
                 if let scan = BridgePayloadDecoder.securityScanSummary(from: variant["securityScan"]) {
                     variantScans.append(scan)
@@ -992,6 +1087,7 @@ final class ImportLogic {
                 return nil
             }
 
+            let isMultiSource = (choice["variant"] as? String) == "multi-source" || skills.count > 1
             let matchedSkill = localScanSkillPayload(forChoiceId: id, path: locator, skills: skills)
             let matchedVariant = localScanVariantPayload(forChoiceId: id, path: locator, skill: matchedSkill)
             let scanId = (choice["scanId"] as? String)?.nonEmpty
@@ -1006,8 +1102,9 @@ final class ImportLogic {
             let matchKind = (matchedVariant?["matchKind"] as? String)?.nonEmpty
                 ?? (matchedSkill?["matchKind"] as? String)?.nonEmpty
                 ?? provenance?.matchKind?.nonEmpty
+            // Never attribute a single skill's security scan to an entire multi-skill choice.
             let securityScan = BridgePayloadDecoder.securityScanSummary(from: choice["securityScan"])
-                ?? BridgePayloadDecoder.securityScanSummary(from: matchedVariant?["securityScan"])
+                ?? (isMultiSource ? nil : BridgePayloadDecoder.securityScanSummary(from: matchedVariant?["securityScan"]))
 
             return LocalImportChoice(
                 id: id,
@@ -1030,40 +1127,47 @@ final class ImportLogic {
         provenance: LocalScanProvenancePayload?
     ) -> [LocalImportDetectedSkill] {
         var detectedSkills: [LocalImportDetectedSkill] = []
-        var seenPaths = Set<String>()
+        var seenVariantKeys = Set<String>()
 
-        for sourcePath in sourcePaths {
-            guard let path = (sourcePath["path"] as? String)?.nonEmpty else {
-                continue
-            }
-            let skill = localScanSkillPayload(forPath: path, skills: skills)
-            let variant = localScanVariantPayload(forPath: path, skill: skill)
-            detectedSkills.append(makeLocalScanDetectedSkill(
-                path: path,
-                sourcePath: sourcePath,
-                variant: variant,
-                skill: skill,
-                groupStatus: groupStatus,
-                provenance: provenance
-            ))
-            seenPaths.insert(path)
-        }
-
+        // Primary source of truth: skills -> variants -> occurrences.
         for skill in skills {
             for variant in skill["variants"] as? [[String: Any]] ?? [] {
-                guard let path = (variant["path"] as? String)?.nonEmpty,
-                      !seenPaths.contains(path) else {
+                guard let path = (variant["path"] as? String)?.nonEmpty else {
                     continue
                 }
+                let variantId = (variant["id"] as? String)?.nonEmpty
+                let key = variantId ?? "\(skill["id"] as? String ?? ""):\(path)"
+                guard seenVariantKeys.insert(key).inserted else {
+                    continue
+                }
+                let matchingSourcePath = sourcePaths.first { ($0["path"] as? String)?.nonEmpty == path }
                 detectedSkills.append(makeLocalScanDetectedSkill(
                     path: path,
-                    sourcePath: nil,
+                    sourcePath: matchingSourcePath,
                     variant: variant,
                     skill: skill,
                     groupStatus: groupStatus,
                     provenance: provenance
                 ))
-                seenPaths.insert(path)
+            }
+        }
+
+        // Fallback for legacy payloads without variant arrays.
+        if detectedSkills.isEmpty {
+            for sourcePath in sourcePaths {
+                guard let path = (sourcePath["path"] as? String)?.nonEmpty else {
+                    continue
+                }
+                let skill = localScanSkillPayload(forPath: path, skills: skills)
+                let variant = localScanVariantPayload(forPath: path, skill: skill)
+                detectedSkills.append(makeLocalScanDetectedSkill(
+                    path: path,
+                    sourcePath: sourcePath,
+                    variant: variant,
+                    skill: skill,
+                    groupStatus: groupStatus,
+                    provenance: provenance
+                ))
             }
         }
 
@@ -1122,33 +1226,88 @@ final class ImportLogic {
             ?? path
         let title = (skill?["title"] as? String)?.nonEmpty ?? skillId
         let status = (skill?["status"] as? String)?.nonEmpty ?? groupStatus
-        let target = (sourcePath?["target"] as? String)?.nonEmpty
-            ?? (variant?["target"] as? String)?.nonEmpty
+        let variantId = (variant?["id"] as? String)?.nonEmpty
+        let parsedOccurrences: [LocalScanOccurrencePayload] = (variant?["occurrences"] as? [[String: Any]] ?? [])
+            .compactMap { occ in
+                guard let occId = (occ["occurrenceId"] as? String)?.nonEmpty,
+                      let entryPath = (occ["entryPath"] as? String)?.nonEmpty,
+                      let realPath = (occ["realPath"] as? String)?.nonEmpty,
+                      let entryKind = (occ["entryKind"] as? String)?.nonEmpty,
+                      let contentHash = (occ["contentHash"] as? String)?.nonEmpty,
+                      let rootPath = (occ["rootPath"] as? String)?.nonEmpty,
+                      let rootKind = (occ["rootKind"] as? String)?.nonEmpty,
+                      let fingerprint = (occ["fingerprint"] as? String)?.nonEmpty else {
+                    return nil
+                }
+                let readerTargets = occ["readerTargetIds"] as? [String] ?? []
+                return LocalScanOccurrencePayload(
+                    occurrenceId: occId,
+                    entryPath: entryPath,
+                    realPath: realPath,
+                    entryKind: entryKind,
+                    linkText: (occ["linkText"] as? String)?.nonEmpty,
+                    contentHash: contentHash,
+                    rootPath: rootPath,
+                    rootKind: rootKind,
+                    readerTargetIds: readerTargets,
+                    fingerprint: fingerprint
+                )
+            }
+        let discoveredTargets: [String] = {
+            if let sourceTargets = sourcePath?["targets"] as? [String], !sourceTargets.isEmpty {
+                return sourceTargets
+            }
+            if !parsedOccurrences.isEmpty {
+                var seen = Set<String>()
+                var all: [String] = []
+                for occ in parsedOccurrences {
+                    for target in occ.readerTargetIds where seen.insert(target).inserted {
+                        all.append(target)
+                    }
+                }
+                if !all.isEmpty {
+                    return all
+                }
+            }
+            if let single = (sourcePath?["target"] as? String)?.nonEmpty
+                ?? (variant?["target"] as? String)?.nonEmpty {
+                return [single]
+            }
+            return []
+        }()
         let candidateId = (variant?["candidateId"] as? String)?.nonEmpty
             ?? (skill?["candidateIds"] as? [String])?.first?.nonEmpty
         let contentHash = (variant?["contentHash"] as? String)?.nonEmpty
             ?? (sourcePath?["contentHash"] as? String)?.nonEmpty
-        let matchedSourceId = (skill?["matchedSourceId"] as? String)?.nonEmpty
+        let matchedSourceId = (variant?["matchedSourceId"] as? String)?.nonEmpty
+            ?? (skill?["matchedSourceId"] as? String)?.nonEmpty
             ?? provenance?.matchedSourceId?.nonEmpty
+        let matchedLeafId = (variant?["matchedLeafId"] as? String)?.nonEmpty
+            ?? (skill?["matchedLeafId"] as? String)?.nonEmpty
         let matchKind = (variant?["matchKind"] as? String)?.nonEmpty
             ?? (skill?["matchKind"] as? String)?.nonEmpty
             ?? provenance?.matchKind?.nonEmpty
         let securityScan = BridgePayloadDecoder.securityScanSummary(from: variant?["securityScan"])
         let importable = (variant?["importable"] as? Bool) ?? !((sourcePath?["alreadyManaged"] as? Bool) ?? false)
+        let selectedByDefault = (variant?["selectedByDefault"] as? Bool) ?? (matchKind != "name-drift" && status != "version-conflict")
 
         return LocalImportDetectedSkill(
-            id: "\(skillId):\(path)",
+            id: variantId ?? "\(skillId):\(path)",
             title: title,
             localPath: path,
-            discoveredTargets: target.map { [$0] } ?? [],
+            discoveredTargets: discoveredTargets,
             validationStatus: status,
             skillId: skillId,
+            variantId: variantId,
             candidateId: candidateId,
             contentHash: contentHash,
             matchedSourceId: matchedSourceId,
+            matchedLeafId: matchedLeafId,
             matchKind: matchKind,
             securityScan: securityScan,
-            importable: importable
+            importable: importable,
+            selectedByDefault: selectedByDefault,
+            occurrences: parsedOccurrences
         )
     }
 

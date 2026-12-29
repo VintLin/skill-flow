@@ -31,6 +31,7 @@ export const BRIDGE_COMMAND_NAMES = [
   "adopt-external-source",
   "migrate-external-skill",
   "absorb-local-scan-skill",
+  "resolve-local-scan-group",
   "configure-external-source",
   "external-status",
   "external-update",
@@ -160,6 +161,9 @@ export function parseAbsorbLocalScanSkill(payload: unknown) {
   if ((commitStrategy === "attach-existing" || commitStrategy === "cleanup-only") && !matchedSourceId) {
     throw new Error(`${commitStrategy} requires matchedSourceId.`);
   }
+  if (commitStrategy !== "cleanup-only" && targetIds.length === 0) {
+    throw new Error("targetIds must be non-empty unless commitStrategy is 'cleanup-only'.");
+  }
   return {
     candidateId, expectedContentHash, targetIds: targetIds as string[],
     ...(commitStrategy ? { commitStrategy } as const : {}),
@@ -167,6 +171,124 @@ export function parseAbsorbLocalScanSkill(payload: unknown) {
     ...(typeof matchedSourceId === "string" ? { matchedSourceId } : {}),
     ...(typeof autoTag === "string" ? { autoTag } : {}),
     ...(typeof sourcePath === "string" ? { sourcePath } : {}),
+  } as const;
+}
+
+export function parseResolveLocalScanGroup(payload: unknown) {
+  if (!isJsonObject(payload)) throw new Error("Expected a resolve-local-scan-group payload.");
+  const {
+    operationId,
+    scanRevision,
+    groupId,
+    action,
+    commitStrategy,
+    displayName,
+    autoTag,
+    gitUpstreamLocator,
+    selections,
+    acknowledgedSecurityDigest,
+    allowDriftCleanup,
+  } = payload;
+  if (typeof operationId !== "string" || !operationId.trim()) throw new Error("operationId is required.");
+  if (typeof groupId !== "string" || !groupId.trim()) throw new Error("groupId is required.");
+  if (action !== "takeover" && action !== "import" && action !== "cleanup" && action !== "ignore") {
+    throw new Error("action must be 'takeover', 'import', 'cleanup', or 'ignore'.");
+  }
+  if (
+    commitStrategy !== undefined
+    && commitStrategy !== "attach-existing"
+    && commitStrategy !== "single-group"
+    && commitStrategy !== "individual-sources-with-tag"
+    && commitStrategy !== "cleanup-only"
+  ) {
+    throw new Error("Invalid commitStrategy.");
+  }
+  for (const [field, value] of Object.entries({ scanRevision, displayName, autoTag, gitUpstreamLocator, acknowledgedSecurityDigest })) {
+    if (value !== undefined && (typeof value !== "string" || !value.trim())) {
+      throw new Error(field + " must be a non-empty string.");
+    }
+  }
+  if (allowDriftCleanup !== undefined && typeof allowDriftCleanup !== "boolean") {
+    throw new Error("allowDriftCleanup must be boolean.");
+  }
+  if (!Array.isArray(selections) || selections.length === 0) {
+    throw new Error("selections must be a non-empty array.");
+  }
+  const parsedSelections = selections.map((entry, index) => {
+    if (!isJsonObject(entry)) throw new Error(`selections[${index}] must be an object.`);
+    const {
+      skillId,
+      variantId,
+      candidateId,
+      occurrenceIds,
+      expectedContentHash,
+      deployTargetIds,
+      matchedSourceId,
+      matchedLeafId,
+      matchKind,
+      driftDecision,
+    } = entry;
+    if (typeof skillId !== "string" || !skillId.trim()) throw new Error(`selections[${index}].skillId is required.`);
+    if (typeof variantId !== "string" || !variantId.trim()) throw new Error(`selections[${index}].variantId is required.`);
+    if (typeof expectedContentHash !== "string" || !expectedContentHash.trim()) {
+      throw new Error(`selections[${index}].expectedContentHash is required.`);
+    }
+    if (
+      !Array.isArray(occurrenceIds)
+      || occurrenceIds.length === 0
+      || occurrenceIds.some((id) => typeof id !== "string" || !id.trim())
+    ) {
+      throw new Error(`selections[${index}].occurrenceIds must be a non-empty array of strings.`);
+    }
+    if (
+      !Array.isArray(deployTargetIds)
+      || deployTargetIds.some((id) => typeof id !== "string" || !id.trim())
+    ) {
+      throw new Error(`selections[${index}].deployTargetIds must be an array of non-empty strings.`);
+    }
+    if (matchKind !== undefined && matchKind !== "exact" && matchKind !== "name-drift") {
+      throw new Error(`selections[${index}].matchKind is invalid.`);
+    }
+    if (driftDecision !== undefined && driftDecision !== "use-installed" && driftDecision !== "preserve-local") {
+      throw new Error(`selections[${index}].driftDecision is invalid.`);
+    }
+    for (const [field, value] of Object.entries({ candidateId, matchedSourceId, matchedLeafId })) {
+      if (value !== undefined && (typeof value !== "string" || !value.trim())) {
+        throw new Error(`selections[${index}].${field} must be a non-empty string.`);
+      }
+    }
+    if ((action === "takeover" || action === "cleanup") && !matchedSourceId) {
+      throw new Error(`selections[${index}].matchedSourceId is required for ${action}.`);
+    }
+    if ((action === "takeover" || action === "import") && deployTargetIds.length === 0) {
+      throw new Error(`selections[${index}].deployTargetIds must be non-empty for ${action}.`);
+    }
+    return {
+      skillId,
+      variantId,
+      ...(typeof candidateId === "string" ? { candidateId } : {}),
+      occurrenceIds: occurrenceIds as string[],
+      expectedContentHash,
+      deployTargetIds: deployTargetIds as string[],
+      ...(typeof matchedSourceId === "string" ? { matchedSourceId } : {}),
+      ...(typeof matchedLeafId === "string" ? { matchedLeafId } : {}),
+      ...(matchKind ? { matchKind } as const : {}),
+      ...(driftDecision ? { driftDecision } as const : {}),
+    };
+  });
+
+  return {
+    operationId,
+    ...(typeof scanRevision === "string" ? { scanRevision } : {}),
+    groupId,
+    action,
+    ...(commitStrategy ? { commitStrategy } as const : {}),
+    ...(typeof displayName === "string" ? { displayName } : {}),
+    ...(typeof autoTag === "string" ? { autoTag } : {}),
+    ...(typeof gitUpstreamLocator === "string" ? { gitUpstreamLocator } : {}),
+    selections: parsedSelections,
+    ...(typeof acknowledgedSecurityDigest === "string" ? { acknowledgedSecurityDigest } : {}),
+    ...(allowDriftCleanup !== undefined ? { allowDriftCleanup } : {}),
   } as const;
 }
 
@@ -269,6 +391,9 @@ export function parseBridgeRequest(input: unknown): BridgeRequest {
       break;
     case "absorb-local-scan-skill":
       parseAbsorbLocalScanSkill(payload);
+      break;
+    case "resolve-local-scan-group":
+      parseResolveLocalScanGroup(payload);
       break;
     case "confirm-portable-sync-commit":
       parseSyncConfirmation(payload);

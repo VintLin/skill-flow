@@ -1679,7 +1679,7 @@ final class ImportScreenContainerTests: XCTestCase {
         XCTAssertEqual(card.headerMetaLine, "Source: 2 agent paths")
         XCTAssertEqual(card.targets.map(\.id), ["codex", "cursor"])
         XCTAssertEqual(card.targets.filter(\.selectedByDefault).map(\.id), ["codex", "cursor"])
-        XCTAssertEqual(card.targets.filter(\.isLocked).map(\.id), ["codex", "cursor"])
+        XCTAssertEqual(card.targets.filter(\.isLocked).map(\.id), [])
         XCTAssertTrue(card.requiresLocalVariantSelection)
         XCTAssertTrue(ImportScreen.importActionIsDisabled(for: card))
         XCTAssertEqual(
@@ -2887,104 +2887,208 @@ final class ImportScreenContainerTests: XCTestCase {
         ])
     }
 
-    func testAgentScanObserveDispatchesAdoptExternalSourceAndIsExcludedFromBatchManageAll() async throws {
+    func testLocalScanUnifiedResolutionHandlesEmptySelectionDriftSecurityBatchPauseAndIgnore() async throws {
         let state = DesktopAppState()
         state.view.currentRoute = .importPage
         let query = RecordingLocalImportQueryFacade()
         let commands = RecordingImportCommandFacade()
-        query.localScanPayloads = [
-            [
-                "localScanGroups": [
-                    [
-                        "id": "local:alpha",
-                        "title": "Alpha",
-                        "status": "local-only",
-                        "commitStrategy": "individual-sources-with-tag",
-                        "autoTag": "local-imported",
-                        "sourcePaths": [[
-                            "path": "/Users/me/.codex/skills/alpha",
+        let groupPayload: [String: Any] = [
+            "scanRevision": "rev:initial-1",
+            "localScanGroups": [
+                [
+                    "id": "local:installed:multi-pack",
+                    "title": "multi-pack",
+                    "status": "local-only",
+                    "commitStrategy": "link-to-installed",
+                    "provenance": [
+                        "tier": "L1-installed",
+                        "matchedSourceId": "multi-pack",
+                        "matchKind": "name-drift",
+                    ],
+                    "sourcePaths": [
+                        [
+                            "path": "/Users/me/.agents/skills/clean-skill",
+                            "entryPath": "/Users/me/.agents/skills/clean-skill",
                             "kind": "target-agent",
-                            "contentHash": "hash-alpha",
-                            "alreadyManaged": false,
                             "target": "codex",
-                        ]],
-                        "skills": [[
-                            "id": "alpha",
-                            "title": "Alpha",
-                            "status": "local-only",
-                            "selectionRequired": false,
-                            "variants": [[
-                                "id": "alpha:hash-alpha",
-                                "candidateId": "candidate:alpha",
-                                "path": "/Users/me/.codex/skills/alpha",
-                                "contentHash": "hash-alpha",
-                                "target": "codex",
-                                "selectedByDefault": true,
-                                "importable": true,
-                            ]],
-                        ]],
-                        "importChoices": [],
-                    ],
-                    [
-                        "id": "local:beta",
-                        "title": "Beta",
-                        "status": "local-only",
-                        "sourcePaths": [[
-                            "path": "/Users/me/.cursor/skills/beta",
-                            "kind": "target-agent",
-                            "contentHash": "hash-beta",
+                            "targets": ["codex"],
+                            "contentHash": "hash-clean",
                             "alreadyManaged": false,
-                            "target": "cursor",
-                        ]],
-                        "skills": [[
-                            "id": "beta",
-                            "title": "Beta",
+                        ],
+                        [
+                            "path": "/Users/me/.agents/skills/warn-drift",
+                            "entryPath": "/Users/me/.agents/skills/warn-drift",
+                            "kind": "target-agent",
+                            "target": "codex",
+                            "targets": ["codex"],
+                            "contentHash": "hash-warn",
+                            "alreadyManaged": false,
+                        ],
+                    ],
+                    "skills": [
+                        [
+                            "id": "clean-skill",
+                            "title": "Clean Skill",
                             "status": "local-only",
                             "selectionRequired": false,
+                            "matchedSourceId": "multi-pack",
+                            "matchedLeafId": "multi-pack:clean-skill",
+                            "matchKind": "exact",
                             "variants": [[
-                                "id": "beta:hash-beta",
-                                "candidateId": "candidate:beta",
-                                "path": "/Users/me/.cursor/skills/beta",
-                                "contentHash": "hash-beta",
-                                "target": "cursor",
+                                "id": "clean-skill:hash-clean",
+                                "candidateId": "candidate:clean",
+                                "path": "/Users/me/.agents/skills/clean-skill",
+                                "contentHash": "hash-clean",
+                                "matchKind": "exact",
+                                "matchedSourceId": "multi-pack",
+                                "matchedLeafId": "multi-pack:clean-skill",
                                 "selectedByDefault": true,
                                 "importable": true,
+                                "occurrences": [[
+                                    "occurrenceId": "occ:clean-1",
+                                    "entryPath": "/Users/me/.agents/skills/clean-skill",
+                                    "realPath": "/Users/me/.agents/skills/clean-skill",
+                                    "entryKind": "directory",
+                                    "contentHash": "hash-clean",
+                                    "rootPath": "/Users/me/.agents/skills",
+                                    "rootKind": "shared",
+                                    "readerTargetIds": ["codex"],
+                                    "fingerprint": "fp-clean-1",
+                                ]],
+                                "securityScan": [
+                                    "status": "clean",
+                                    "coverage": "complete",
+                                    "warningCount": 0,
+                                    "noteCount": 0,
+                                    "rootContentHash": "hash-clean",
+                                    "scannerRevision": "1",
+                                ],
                             ]],
-                        ]],
-                        "importChoices": [],
+                        ],
+                        [
+                            "id": "warn-drift",
+                            "title": "Warn Drift",
+                            "status": "local-only",
+                            "selectionRequired": true,
+                            "matchedSourceId": "multi-pack",
+                            "matchedLeafId": "multi-pack:warn-drift",
+                            "matchKind": "name-drift",
+                            "variants": [[
+                                "id": "warn-drift:hash-warn",
+                                "candidateId": "candidate:warn",
+                                "path": "/Users/me/.agents/skills/warn-drift",
+                                "contentHash": "hash-warn",
+                                "matchKind": "name-drift",
+                                "matchedSourceId": "multi-pack",
+                                "matchedLeafId": "multi-pack:warn-drift",
+                                "selectedByDefault": false,
+                                "importable": true,
+                                "occurrences": [[
+                                    "occurrenceId": "occ:warn-1",
+                                    "entryPath": "/Users/me/.agents/skills/warn-drift",
+                                    "realPath": "/Users/me/.agents/skills/warn-drift",
+                                    "entryKind": "directory",
+                                    "contentHash": "hash-warn",
+                                    "rootPath": "/Users/me/.agents/skills",
+                                    "rootKind": "shared",
+                                    "readerTargetIds": ["codex"],
+                                    "fingerprint": "fp-warn-1",
+                                ]],
+                                "securityScan": [
+                                    "status": "warnings",
+                                    "coverage": "complete",
+                                    "warningCount": 2,
+                                    "noteCount": 0,
+                                    "rootContentHash": "hash-warn",
+                                    "scannerRevision": "1",
+                                ],
+                            ]],
+                        ],
                     ],
+                    "importChoices": [[
+                        "scanId": "multi-pack",
+                        "sourceChoiceId": "local",
+                        "sourcePath": "/Users/me/.agents/skills/clean-skill",
+                        "rootPath": "/Users/me/.agents/skills/clean-skill",
+                        "variant": "multi-source",
+                        "detectedSkills": [],
+                        "selectedSkills": [],
+                        "enabledTargets": ["codex"],
+                    ]],
                 ],
             ],
-            ["localScanGroups": []],
         ]
+        query.localScanPayloads = [groupPayload, groupPayload, groupPayload, groupPayload]
+
         let model = MainViewModel(bridgeClient: BridgeClient(), queryFacade: query, commandFacade: commands)
         let container = ImportScreenContainer(state: state, mainViewModel: model)
         container.setImportPageMode(.localScan)
         await model.loadLocalImportGroups(path: nil, force: true)
 
-        let cards = try XCTUnwrap(container.snapshot(locale: Locale(identifier: "en"))?.content)
-        XCTAssertEqual(cards.map(\.id), ["local:alpha", "local:beta"])
+        let card = try XCTUnwrap(container.snapshot(locale: Locale(identifier: "en"))?.content.first)
 
-        // Switch beta to Observe Only.
-        container.setLocalScanTakeoverMode(.observe, for: "local:beta")
+        // P0-3: Multi-skill security scan MUST aggregate warning on 2nd skill (never short-circuit on 1st clean skill!)
+        let effectiveScan = try XCTUnwrap(container.effectiveSecurityScan(for: card))
+        XCTAssertEqual(effectiveScan.status, "warnings")
+        XCTAssertEqual(effectiveScan.warningCount, 2)
+        XCTAssertNotNil(container.computedSecurityDigest(for: card, draft: container.draft(for: card)))
 
-        // Manage All must exclude observe cards and only absorb alpha.
-        let batchCards = container.batchManageableLocalScanCards(from: cards)
-        XCTAssertEqual(batchCards.map(\.id), ["local:alpha"])
+        // P0-1: Unchecking all skills MUST refuse action and send 0 bridge requests
+        container.setSkill("clean-skill", enabled: false, for: card)
+        container.setSkill("warn-drift", enabled: false, for: card)
+        XCTAssertTrue(container.selectableLocalScanCards(from: [card]).isEmpty)
+        await container.handleImportAction(for: card)
+        XCTAssertTrue(commands.resolveLocalScanGroupCalls.isEmpty)
+        XCTAssertTrue(commands.absorbCalls.isEmpty)
 
-        await container.manageAllLocalScanCards(cards)
-        XCTAssertEqual(commands.absorbCalls.map(\.candidateId), ["candidate:alpha"])
-        XCTAssertTrue(commands.adoptCalls.isEmpty)
-        XCTAssertTrue(commands.importCalls.isEmpty)
+        // Re-select both skills:
+        container.setSkill("clean-skill", enabled: true, for: card)
+        container.setSkill("warn-drift", enabled: true, for: card)
 
-        // Submitting beta directly in observe mode must call adoptExternalSource, NEVER importImportGroup or absorbLocalScanSkill.
-        let betaCard = try XCTUnwrap(cards.first(where: { $0.id == "local:beta" }))
-        await container.handleImportAction(for: betaCard)
-        XCTAssertEqual(commands.adoptCalls, [
-            RecordedAdoptCall(paths: ["/Users/me/.cursor/skills/beta"], displayName: "Beta")
-        ])
-        XCTAssertEqual(commands.absorbCalls.map(\.candidateId), ["candidate:alpha"])
-        XCTAssertTrue(commands.importCalls.isEmpty)
+        // Cleanup MUST skip name-drift skill and send ONLY the exact match
+        container.toggleLocalScanCardSelection(card.id)
+        await container.cleanupSelectedOverlapCards(from: [card])
+        XCTAssertEqual(commands.resolveLocalScanGroupCalls.count, 1)
+        let cleanupReq = try XCTUnwrap(commands.resolveLocalScanGroupCalls.first)
+        XCTAssertEqual(cleanupReq.action, "cleanup")
+        XCTAssertEqual(cleanupReq.selections.map(\.skillId), ["clean-skill"])
+        XCTAssertEqual(cleanupReq.allowDriftCleanup, false)
+
+        // Reload and verify Take Over pauses for Security Review -> then Drift Confirmation -> then submits once with both!
+        commands.clearResolveLocalScanGroupCalls()
+        await model.loadLocalImportGroups(path: nil, force: true)
+        let refreshedCard = try XCTUnwrap(container.snapshot(locale: Locale(identifier: "en"))?.content.first)
+        await container.handleImportAction(for: refreshedCard)
+        XCTAssertEqual(container.screenState.securityReviewCardId, refreshedCard.id)
+        XCTAssertTrue(commands.resolveLocalScanGroupCalls.isEmpty)
+
+        await container.continueSecurityReview()
+        XCTAssertNil(container.screenState.securityReviewCardId)
+        XCTAssertEqual(container.screenState.driftConfirmation?.driftedSkillTitles, ["Warn Drift"])
+        XCTAssertTrue(commands.resolveLocalScanGroupCalls.isEmpty)
+
+        container.confirmDriftConfirmation()
+        try await Task.sleep(for: .milliseconds(30))
+        XCTAssertEqual(commands.resolveLocalScanGroupCalls.count, 1)
+        let takeoverReq = try XCTUnwrap(commands.resolveLocalScanGroupCalls.first)
+        XCTAssertEqual(takeoverReq.action, "takeover")
+        XCTAssertEqual(takeoverReq.selections.count, 2)
+        XCTAssertNotNil(takeoverReq.acknowledgedSecurityDigest)
+        XCTAssertEqual(
+            takeoverReq.selections.first(where: { $0.skillId == "warn-drift" })?.driftDecision,
+            "use-installed"
+        )
+
+        // Reload and verify unified Ignore sends resolveLocalScanGroup(action: "ignore") with ALL occurrences
+        commands.clearResolveLocalScanGroupCalls()
+        await model.loadLocalImportGroups(path: nil, force: true)
+        let ignoreCard = try XCTUnwrap(container.snapshot(locale: Locale(identifier: "en"))?.content.first)
+        let ignoredOk = await container.ignoreLocalScanCard(ignoreCard)
+        XCTAssertTrue(ignoredOk)
+        XCTAssertEqual(commands.resolveLocalScanGroupCalls.count, 1)
+        let ignoreReq = try XCTUnwrap(commands.resolveLocalScanGroupCalls.first)
+        XCTAssertEqual(ignoreReq.action, "ignore")
+        XCTAssertEqual(ignoreReq.selections.flatMap(\.occurrenceIds).sorted(), ["occ:clean-1", "occ:warn-1"])
     }
 
     func testVersionConflictCardBlocksUntilVariantSelectedThenCommitsChosenVariant() async throws {
@@ -3378,7 +3482,12 @@ private final class RecordingImportCommandFacade: DesktopCommandTransporting, @u
     private(set) var importCalls: [RecordedImportCall] = []
     private(set) var commitCalls: [RecordedCommitCall] = []
     private(set) var absorbCalls: [RecordedAbsorbCall] = []
+    private(set) var resolveLocalScanGroupCalls: [ResolveLocalScanGroupRequest] = []
     private(set) var adoptCalls: [RecordedAdoptCall] = []
+
+    func clearResolveLocalScanGroupCalls() {
+        resolveLocalScanGroupCalls.removeAll()
+    }
     var importWarnings: [BridgeIssue] = []
     var commitWarnings: [BridgeIssue] = []
     var commitPayloads: [[String: Any]] = [["status": "ready", "sourceId": "local-skills"]]
@@ -3426,6 +3535,26 @@ private final class RecordingImportCommandFacade: DesktopCommandTransporting, @u
             command: .absorbLocalScanSkill,
             ok: true,
             data: AnyCodable(["absorbedSources": []]),
+            warnings: [],
+            errors: []
+        )
+    }
+
+    func resolveLocalScanGroup(_ request: ResolveLocalScanGroupRequest) async throws -> BridgeResponse {
+        resolveLocalScanGroupCalls.append(request)
+        return BridgeResponse(
+            protocolVersion: "1.0",
+            requestId: nil,
+            command: .resolveLocalScanGroup,
+            ok: true,
+            data: AnyCodable([
+                "operationId": request.operationId,
+                "groupId": request.groupId,
+                "action": request.action,
+                "resolvedOccurrenceIds": request.selections.flatMap(\.occurrenceIds),
+                "scanRevision": "rev:after-\(request.operationId)",
+                "absorbedSources": [],
+            ]),
             warnings: [],
             errors: []
         )

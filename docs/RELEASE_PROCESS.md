@@ -5,6 +5,7 @@
 ## 0. 发布边界
 
 - GitHub Release 版本号来自 `apps/cli/package.json` 的 `version`，tag 固定为 `v<version>`。
+- **版本号递增权限（强制）**：在 SemVer（`MAJOR.MINOR.PATCH`）中，Agent 默认最多只能自行递增最后一位（`PATCH`）；凡涉及前两位（`MAJOR` 或 `MINOR`）的递增，**必须先向用户确认**目标版本号，未经明确同意不得自行修改前两位。
 - Release notes 固定读取 `releases/RELEASE_v<version>.md`。
 - 桌面产物固定输出到 `dist/desktop-mac/`。
 - CLI npm 包用仓库发布脚本发布，不要在 `apps/cli` 里直接执行 `npm publish`。
@@ -27,7 +28,7 @@ npm whoami
 
 ## 2. 同步版本号
 
-同步修改这些文件里的版本号：
+先按第 0 节规则确认目标版本号（默认仅递增 `PATCH` 位；如需递增 `MAJOR` 或 `MINOR` 位，必须先获得用户明确确认），再同步修改这些文件里的版本号：
 
 - `apps/cli/package.json`
 - `packages/*/package.json`

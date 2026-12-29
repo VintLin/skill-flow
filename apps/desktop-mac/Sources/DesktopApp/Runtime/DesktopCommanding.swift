@@ -23,6 +23,7 @@ protocol DesktopSourceMutationCommanding: DesktopSourceApplying {
         matchKind: String?,
         sourcePath: String?
     ) async throws -> BridgeResponse
+    func resolveLocalScanGroup(_ request: ResolveLocalScanGroupRequest) async throws -> BridgeResponse
     func togglePinnedSource(sourceId: String) async throws -> BridgeResponse
     func checkUpdates(sourceIds: [String]?, projectIds: [String]?, forceScan: Bool) async throws -> BridgeResponse
     func updateSources(_ sourceIds: [String]?, onProgress: UpdateProgressHandler?) async throws -> BridgeResponse
@@ -129,6 +130,9 @@ extension DesktopSourceMutationCommanding {
         matchKind: String?,
         sourcePath: String?
     ) async throws -> BridgeResponse { throw BridgeClientError.invalidResponse }
+    func resolveLocalScanGroup(_ request: ResolveLocalScanGroupRequest) async throws -> BridgeResponse {
+        throw BridgeClientError.invalidResponse
+    }
     func togglePinnedSource(sourceId: String) async throws -> BridgeResponse { throw BridgeClientError.invalidResponse }
     func checkUpdates(sourceIds: [String]?, projectIds: [String]?, forceScan: Bool) async throws -> BridgeResponse { throw BridgeClientError.invalidResponse }
     func updateSources(_ sourceIds: [String]?, onProgress: UpdateProgressHandler?) async throws -> BridgeResponse { throw BridgeClientError.invalidResponse }

@@ -39,8 +39,10 @@ import type {
   ImportReasonCode,
   ImportSourceResult,
   SecurityScanReport,
+  SecurityScanSummary,
   LeafRecord,
   LocalScanCommitStrategy,
+  LocalScanOccurrence,
   LocalScanProvenance,
   LocalSourceMode,
   LockFile,
@@ -49,6 +51,9 @@ import type {
   LocalScanImportChoice,
   LocalScanSkill,
   LocalScanSkillVariant,
+  LocalScanSourcePath,
+  ResolveLocalScanGroupInput,
+  ResolveLocalScanGroupResult,
   LeafSummaryRecord,
   ManifestFile,
   PreferencesFile,
@@ -172,6 +177,7 @@ import {
   getTargetScanRoots,
   getMergedTargetDefinitions,
   resolveDocumentedProjectSkillPath,
+  TARGET_DEFINITIONS,
   TARGET_ORDER,
 } from "@skill-flow/integration/utils/constants";
 import { fail, ok } from "@skill-flow/integration/utils/result";
@@ -248,6 +254,8 @@ import type {
 } from "@skill-flow/core-engine/services/source-types";
 import {
   WorkspaceBootstrapService,
+  computeLocalScanOccurrenceFingerprint,
+  computeLocalScanOccurrenceId,
   detectGitRepoRootProvenance,
   detectHostAppProvenance,
   detectPluginRootProvenance,
@@ -335,7 +343,9 @@ export type AbsorbLocalScanSkillItem = {
   skillPath: string;
   expectedContentHash: string;
   displayName?: string;
+  matchedLeafId?: string;
   targetIds?: DeploymentTargetId[];
+  explicitRemovalOccurrences?: LocalScanOccurrence[];
   observedTargetPaths?: Array<{
     target: DeploymentTargetId;
     rootPath: string;
@@ -799,6 +809,7 @@ export class SkillFlowApp {
   private readonly builtInSkillsRoot: string | undefined;
   private mutationQueue: Promise<void> = Promise.resolve();
   private metadataRefreshesBySourceId = new Map<string, Promise<void>>();
+  private readonly resolvedLocalScanOperations = new Map<string, { requestDigest: string; result: ResolveLocalScanGroupResult }>();
 
   constructor(options: SkillFlowAppOptions = {}) {
     this.builtInSkillsRoot = options.builtInSkillsRoot;
@@ -871,6 +882,32 @@ export class SkillFlowApp {
           }),
         );
         return new Map(detected);
+      },
+      resolveTargetScanRoots: async () => {
+        const { preferences } = await this.stateStore.readState();
+        const rootsByTarget = new Map<DeploymentTargetId, string[]>();
+        const detected = await Promise.all(
+          this.createAdaptersForPreferences(preferences).map(async (adapter) => {
+            const target = await adapter.detect();
+            return [adapter.target, path.resolve(target.rootPath)] as const;
+          }),
+        );
+        for (const [target, rootPath] of detected) {
+          const roots = new Set<string>([rootPath]);
+          if ((TARGET_ORDER as readonly string[]).includes(target)) {
+            for (const scanRoot of getTargetScanRoots(target as DeploymentTargetName)) {
+              roots.add(path.resolve(scanRoot));
+            }
+          }
+          rootsByTarget.set(target, [...roots]);
+        }
+        for (const custom of preferences.customTargets ?? []) {
+          if (!custom.globalPath?.trim()) continue;
+          const roots = new Set<string>(rootsByTarget.get(custom.id) ?? []);
+          roots.add(path.resolve(expandHomePath(custom.globalPath)));
+          rootsByTarget.set(custom.id, [...roots]);
+        }
+        return rootsByTarget;
       },
     });
     this.protectedGroupOperationService = new ProtectedGroupOperationService(this.operationRecoveryService);
@@ -2409,7 +2446,7 @@ export class SkillFlowApp {
   async scanLocalImportGroups(
     localPath?: string,
     includeSecurityScan = false,
-  ): Promise<Result<{ localScanGroups: LocalScanGroup[] }>> {
+  ): Promise<Result<{ localScanGroups: LocalScanGroup[]; scanRevision: string }>> {
     return this.scanLocalImportGroupsImpl(localPath, includeSecurityScan);
   }
 
@@ -2527,9 +2564,15 @@ export class SkillFlowApp {
   async scanExternalCandidates(): Promise<Result<{ candidates: ExternalSkillCandidate[]; scannedAt: string }>> {
     return this.runSerializedMutation(async () => {
       const state = await this.stateStore.readState();
+      const ignoredOccurrenceFingerprints = await this.readIgnoredLocalScanFingerprints();
       const candidates = await this.workspaceBootstrapService.scanUnmanagedLocalSkills(
         state.manifest,
         state.lockFile,
+        undefined,
+        {
+          ignoredOccurrenceFingerprints,
+          customTargets: state.preferences.customTargets,
+        },
       );
       return ok({
         candidates: candidates.map((candidate) => ({ ...candidate, observedTargets: candidate.observedTargets.map((target) => ({ ...target })) })),
@@ -2598,11 +2641,16 @@ export class SkillFlowApp {
     strategyByTarget?: AbsorbLocalScanInput["strategyByTarget"],
   ): Promise<Result<AbsorbLocalScanResult>> {
     const state = await this.stateStore.readState();
+    const ignoredOccurrenceFingerprints = await this.readIgnoredLocalScanFingerprints();
     const candidates = await this.workspaceBootstrapService.scanUnmanagedLocalSkills(
       state.manifest,
       state.lockFile,
       undefined,
-      { includeHashMatchedExternalCopies: true },
+      {
+        includeHashMatchedExternalCopies: true,
+        ignoredOccurrenceFingerprints,
+        customTargets: state.preferences.customTargets,
+      },
     );
     const candidate = candidates.find((item) => item.candidateId === input.candidateId);
     if (!candidate || candidate.contentHash !== input.expectedContentHash
@@ -2617,6 +2665,38 @@ export class SkillFlowApp {
       if (!match || match.matchedSourceId !== input.matchedSourceId || (input.matchKind && match.matchKind !== input.matchKind)) {
         return fail({ code: "CANDIDATE_STALE", message: "The installed skill match changed. Scan again and retry." });
       }
+      if (cleanupOnly && match.matchKind === "name-drift") {
+        return fail({
+          code: "DRIFT_CLEANUP_REQUIRES_CONFIRMATION",
+          message: "Drifted local skill cannot be cleaned up through legacy cleanup-only without explicit confirmation.",
+        });
+      }
+      if (attach && match.matchKind === "name-drift" && input.matchKind !== "name-drift") {
+        return fail({
+          code: "DRIFT_CONFIRMATION_REQUIRED",
+          message: "Drifted local skill requires explicit drift confirmation before takeover.",
+        });
+      }
+    }
+    if (!cleanupOnly) {
+      try {
+        const report = await this.securityScanner.scanSkillDirectory(candidate.path);
+        const summary = this.securityScanner.summary(report);
+        if (summary.status === "failed") {
+          return fail({ code: "SECURITY_SCAN_FAILED", message: `Security scan failed for '${candidate.displayName}'.` });
+        }
+        if (summary.status === "warnings" || summary.status === "partial" || summary.warningCount > 0 || summary.coverage === "partial") {
+          return fail({
+            code: "SECURITY_REVIEW_REQUIRED",
+            message: `Security warnings require review via resolve-local-scan-group for '${candidate.displayName}'.`,
+          });
+        }
+      } catch (error) {
+        return fail({
+          code: "SECURITY_SCAN_FAILED",
+          message: `Security scan failed for '${candidate.displayName}': ${String(error)}`,
+        });
+      }
     }
     const candidateNameKey = (candidate.title || candidate.displayName).trim().toLowerCase();
     const siblingIdenticalCandidates = candidates.filter((item) =>
@@ -2628,6 +2708,7 @@ export class SkillFlowApp {
       rootPath: string;
       targetPath: string;
     }>();
+    const mergedOccurrences = new Map<string, LocalScanOccurrence>();
     for (const sibling of siblingIdenticalCandidates) {
       for (const observed of sibling.observedTargets) {
         const key = `${observed.target}\n${path.resolve(observed.targetPath)}`;
@@ -2637,6 +2718,11 @@ export class SkillFlowApp {
             rootPath: observed.rootPath,
             targetPath: observed.targetPath,
           });
+        }
+      }
+      for (const occurrence of sibling.occurrences ?? []) {
+        if (!mergedOccurrences.has(occurrence.occurrenceId)) {
+          mergedOccurrences.set(occurrence.occurrenceId, occurrence);
         }
       }
     }
@@ -2658,10 +2744,761 @@ export class SkillFlowApp {
         expectedContentHash: input.expectedContentHash,
         displayName: candidate.displayName,
         observedTargetPaths: [...mergedObservedTargets.values()],
+        explicitRemovalOccurrences: [...mergedOccurrences.values()],
       }],
       targetIds: cleanupOnly ? [] : input.targetIds,
       ...(strategyByTarget ? { strategyByTarget } : {}),
     });
+  }
+
+  async resolveLocalScanGroup(
+    input: ResolveLocalScanGroupInput,
+  ): Promise<Result<ResolveLocalScanGroupResult>> {
+    return this.runAuditedMutation(
+      "import-source",
+      {
+        operationId: input.operationId,
+        groupId: input.groupId,
+        action: input.action,
+        selectionCount: input.selections.length,
+      },
+      () => this.resolveLocalScanGroupImpl(input),
+    );
+  }
+
+  private async resolveLocalScanGroupImpl(
+    input: ResolveLocalScanGroupInput,
+  ): Promise<Result<ResolveLocalScanGroupResult>> {
+    const requestDigest = this.computeResolveRequestDigest(input);
+    const persistedReceipt = await this.readPersistedLocalScanReceipt(input.operationId);
+    if (persistedReceipt) {
+      if (persistedReceipt.requestDigest !== requestDigest) {
+        return fail({
+          code: "OPERATION_ID_CONFLICT",
+          message: `Operation '${input.operationId}' was already committed with a different request payload.`,
+        });
+      }
+      return ok({ ...persistedReceipt.result, idempotentReplay: true });
+    }
+    const cached = this.resolvedLocalScanOperations.get(input.operationId);
+    if (cached) {
+      if (cached.requestDigest !== requestDigest) {
+        return fail({
+          code: "OPERATION_ID_CONFLICT",
+          message: `Operation '${input.operationId}' was already committed with a different request payload.`,
+        });
+      }
+      return ok({ ...cached.result, idempotentReplay: true });
+    }
+    if (input.selections.length === 0) {
+      return fail({
+        code: "SELECTIONS_REQUIRED",
+        message: "At least one local skill selection is required.",
+      });
+    }
+    if (input.action === "takeover" || input.action === "import") {
+      const hasEmptyTargets = input.selections.some((sel) => sel.deployTargetIds.length === 0);
+      if (hasEmptyTargets) {
+        return fail({
+          code: "DEPLOY_TARGETS_REQUIRED",
+          message: `At least one deployment target is required for ${input.action}.`,
+        });
+      }
+    }
+
+    const state = await this.stateStore.readState();
+    const ignoredOccurrenceFingerprints = await this.readIgnoredLocalScanFingerprints();
+    const availableTargets = new Set(await this.getAvailableTargets());
+    const scanned = await this.workspaceBootstrapService.scanUnmanagedLocalSkills(
+      state.manifest,
+      state.lockFile,
+      undefined,
+      {
+        includeHashMatchedExternalCopies: true,
+        ignoredOccurrenceFingerprints,
+        customTargets: state.preferences.customTargets,
+      },
+    );
+    const liveGroups = (await this.buildLocalScanGroups(
+      scanned,
+      state.manifest,
+      state.lockFile,
+      false,
+      availableTargets,
+    )).sort((left, right) => left.title.localeCompare(right.title));
+    const liveRevision = this.computeLocalScanRevision(
+      liveGroups,
+      state.manifest,
+      state.lockFile,
+      ignoredOccurrenceFingerprints,
+    );
+    if (input.scanRevision && input.scanRevision !== liveRevision) {
+      return fail({
+        code: "CANDIDATE_STALE",
+        message: "Local scan state changed since this group was scanned. Scan again and retry.",
+      });
+    }
+    const liveGroup = liveGroups.find((group) => group.id === input.groupId);
+    if (!liveGroup) {
+      return fail({
+        code: "CANDIDATE_STALE",
+        message: `Local scan group '${input.groupId}' is no longer present. Scan again and retry.`,
+      });
+    }
+
+    const occurrenceIndex = new Map<string, { occurrence: LocalScanOccurrence; skill: LocalSkillScanResult }>();
+    for (const skill of scanned) {
+      for (const occurrence of skill.occurrences ?? []) {
+        occurrenceIndex.set(occurrence.occurrenceId, { occurrence, skill });
+      }
+    }
+
+    type VerifiedSelection = {
+      selection: ResolveLocalScanGroupInput["selections"][number];
+      occurrences: LocalScanOccurrence[];
+      representativeSkill: LocalSkillScanResult;
+      resolvedRealPath: string;
+      serverMatchedSourceId?: string;
+      serverMatchedLeafId?: string;
+      serverMatchKind?: "exact" | "name-drift";
+    };
+
+    const verifiedSelections: VerifiedSelection[] = [];
+    const requestedOccurrenceIds = new Set<string>();
+    for (const selection of input.selections) {
+      const liveSkill = liveGroup.skills.find((skill) => skill.id === selection.skillId);
+      const liveVariant = liveSkill?.variants.find((variant) => variant.id === selection.variantId);
+      if (!liveSkill || !liveVariant || !liveVariant.importable) {
+        return fail({
+          code: "CANDIDATE_STALE",
+          message: `Selected skill variant '${selection.skillId}/${selection.variantId}' is no longer available in '${input.groupId}'.`,
+        });
+      }
+      if (liveVariant.contentHash !== selection.expectedContentHash) {
+        return fail({
+          code: "CANDIDATE_STALE",
+          message: `Content hash for '${selection.skillId}' changed before applying. Scan again and retry.`,
+        });
+      }
+      const allowedOccIds = new Set((liveVariant.occurrences ?? []).map((occ) => occ.occurrenceId));
+      const matchedOccurrences: LocalScanOccurrence[] = [];
+      let representativeSkill: LocalSkillScanResult | undefined;
+      for (const occId of uniqueNonEmptyStrings(selection.occurrenceIds)) {
+        if (!allowedOccIds.has(occId)) {
+          return fail({
+            code: "CANDIDATE_STALE",
+            message: `Occurrence '${occId}' does not belong to '${selection.skillId}/${selection.variantId}'.`,
+          });
+        }
+        const entry = occurrenceIndex.get(occId);
+        if (!entry) {
+          return fail({
+            code: "CANDIDATE_STALE",
+            message: `Local occurrence '${occId}' is no longer available. Scan again and retry.`,
+          });
+        }
+        const liveOk = await this.verifyOccurrenceMatchesDisk(entry.occurrence, selection.expectedContentHash);
+        if (!liveOk) {
+          return fail({
+            code: "CANDIDATE_STALE",
+            message: `Local skill at '${entry.occurrence.entryPath}' changed before applying. Scan again and retry.`,
+          });
+        }
+        matchedOccurrences.push(entry.occurrence);
+        requestedOccurrenceIds.add(occId);
+        representativeSkill ??= entry.skill;
+      }
+      if (!representativeSkill || matchedOccurrences.length === 0) {
+        return fail({
+          code: "CANDIDATE_STALE",
+          message: `No valid local occurrences were found for '${selection.skillId}'.`,
+        });
+      }
+      const liveInstalledMatch = this.matchLocalScanInstalledSource(
+        representativeSkill,
+        state.manifest,
+        state.lockFile,
+      );
+      const promotedSourceId = liveVariant.matchedSourceId
+        ?? liveSkill.matchedSourceId
+        ?? (liveGroup.provenance?.tier === "L1-installed" ? liveGroup.provenance.matchedSourceId : undefined)
+        ?? liveInstalledMatch?.matchedSourceId;
+      const promotedLeafId = liveVariant.matchedLeafId
+        ?? liveSkill.matchedLeafId
+        ?? liveInstalledMatch?.matchedLeafId;
+      const promotedMatchKind = liveVariant.matchKind
+        ?? liveSkill.matchKind
+        ?? (liveGroup.provenance?.tier === "L1-installed" ? liveGroup.provenance.matchKind : undefined)
+        ?? liveInstalledMatch?.matchKind;
+      if (
+        selection.matchedLeafId
+        && promotedLeafId
+        && selection.matchedLeafId !== promotedLeafId
+      ) {
+        return fail({
+          code: "CANDIDATE_STALE",
+          message: `Matched leaf '${selection.matchedLeafId}' does not match live leaf '${promotedLeafId}' for '${selection.skillId}'.`,
+        });
+      }
+      const resolvedRealPath = await fs.realpath(matchedOccurrences[0]!.realPath)
+        .catch(() => path.resolve(matchedOccurrences[0]!.realPath));
+      verifiedSelections.push({
+        selection,
+        occurrences: matchedOccurrences,
+        representativeSkill,
+        resolvedRealPath,
+        ...(promotedSourceId ? { serverMatchedSourceId: promotedSourceId } : {}),
+        ...(promotedLeafId ? { serverMatchedLeafId: promotedLeafId } : {}),
+        ...(promotedMatchKind ? { serverMatchKind: promotedMatchKind } : {}),
+      });
+    }
+
+    const buildPostCommitOutcome = async (
+      action: ResolveLocalScanGroupInput["action"],
+      absorbedSources: ResolveLocalScanGroupResult["absorbedSources"],
+      warnings: Warning[],
+      extra: { autoTag?: string; convertedGitSourceId?: string } = {},
+    ): Promise<Result<ResolveLocalScanGroupResult>> => {
+      const postScan = await this.scanLocalImportGroupsImpl(undefined, true);
+      if (!postScan.ok) {
+        const result: ResolveLocalScanGroupResult = {
+          operationId: input.operationId,
+          groupId: input.groupId,
+          action,
+          resolvedOccurrenceIds: [...requestedOccurrenceIds],
+          scanRevision: "",
+          postScanVerified: false,
+          absorbedSources,
+          ...(extra.autoTag ? { autoTag: extra.autoTag } : {}),
+          ...(extra.convertedGitSourceId ? { convertedGitSourceId: extra.convertedGitSourceId } : {}),
+        };
+        const receiptWarning = await this.persistLocalScanReceipt(input.operationId, requestDigest, result);
+        return ok(result, [
+          ...warnings,
+          ...(receiptWarning ? [receiptWarning] : []),
+          {
+            code: "POST_COMMIT_RESCAN_FAILED",
+            message: `Operation committed, but post-commit rescan failed: ${postScan.errors[0]?.message ?? "unknown error"}`,
+          },
+        ]);
+      }
+      const residual = this.findResidualOccurrenceIds(postScan.data.localScanGroups, requestedOccurrenceIds);
+      if (residual.length > 0) {
+        return fail({
+          code: "POST_COMMIT_RESIDUAL_OCCURRENCES",
+          message: `Resolved occurrences still appear after rescan: ${residual.join(", ")}`,
+        }, warnings);
+      }
+      const remainingGroup = postScan.data.localScanGroups.find((group) => group.id === input.groupId);
+      const result: ResolveLocalScanGroupResult = {
+        operationId: input.operationId,
+        groupId: input.groupId,
+        action,
+        resolvedOccurrenceIds: [...requestedOccurrenceIds],
+        scanRevision: postScan.data.scanRevision,
+        postScanVerified: true,
+        ...(remainingGroup ? { remainingGroup } : {}),
+        absorbedSources,
+        ...(extra.autoTag ? { autoTag: extra.autoTag } : {}),
+        ...(extra.convertedGitSourceId ? { convertedGitSourceId: extra.convertedGitSourceId } : {}),
+      };
+      const receiptWarning = await this.persistLocalScanReceipt(input.operationId, requestDigest, result);
+      return ok(result, receiptWarning ? [...warnings, receiptWarning] : warnings);
+    };
+
+    // 1. Ignore: zero disk mutations, persist occurrence fingerprints into desktop workspace store.
+    if (input.action === "ignore") {
+      const now = new Date().toISOString();
+      await this.desktopWorkspaceStore.update((current) => {
+        const ignored = { ...(current.ignoredLocalScanOccurrences ?? {}) };
+        for (const item of verifiedSelections) {
+          for (const occ of item.occurrences) {
+            ignored[occ.fingerprint] = {
+              entryPath: occ.entryPath,
+              entryKind: occ.entryKind,
+              ...(occ.linkText !== undefined ? { linkText: occ.linkText } : {}),
+              contentHash: occ.contentHash,
+              fingerprint: occ.fingerprint,
+              updatedAt: now,
+            };
+          }
+        }
+        return {
+          ...current,
+          ignoredLocalScanOccurrences: ignored,
+        };
+      });
+      return buildPostCommitOutcome("ignore", [], []);
+    }
+
+    // 2. Cleanup: atomic transaction, never mutates manifest/bindings, blocks drift unless explicitly confirmed.
+    if (input.action === "cleanup") {
+      const bySourceId = new Map<string, VerifiedSelection[]>();
+      for (const item of verifiedSelections) {
+        const matchedSourceId = item.selection.matchedSourceId;
+        if (!matchedSourceId) {
+          return fail({
+            code: "ABSORB_TARGET_SOURCE_REQUIRED",
+            message: `matchedSourceId is required to clean up '${item.selection.skillId}'.`,
+          });
+        }
+        if (!item.serverMatchedSourceId || item.serverMatchedSourceId !== matchedSourceId) {
+          return fail({
+            code: "CANDIDATE_STALE",
+            message: `The installed skill match for '${item.selection.skillId}' changed. Scan again and retry.`,
+          });
+        }
+        if (
+          (item.serverMatchKind === "name-drift" || item.selection.matchKind === "name-drift")
+          && input.allowDriftCleanup !== true
+        ) {
+          return fail({
+            code: "DRIFT_CLEANUP_REQUIRES_CONFIRMATION",
+            message: `Skill '${item.selection.skillId}' differs from the installed version and cannot be cleaned up as an exact duplicate without explicit confirmation.`,
+          });
+        }
+        const bucket = bySourceId.get(matchedSourceId) ?? [];
+        bucket.push(item);
+        bySourceId.set(matchedSourceId, bucket);
+      }
+
+      const absorbedSources: ResolveLocalScanGroupResult["absorbedSources"] = [];
+      const warnings: Warning[] = [];
+      for (const [sourceId, items] of bySourceId.entries()) {
+        const verifiedSkills: Array<AbsorbLocalScanSkillItem & { resolvedPath: string }> = items.map((item) => ({
+          candidateId: item.selection.candidateId ?? item.representativeSkill.candidateId,
+          skillPath: item.representativeSkill.path,
+          expectedContentHash: item.selection.expectedContentHash,
+          displayName: item.representativeSkill.displayName,
+          explicitRemovalOccurrences: item.occurrences,
+          observedTargetPaths: item.occurrences.flatMap((occ) =>
+            occ.readerTargetIds.map((target) => ({
+              target,
+              rootPath: occ.rootPath,
+              targetPath: occ.entryPath,
+            })),
+          ),
+          resolvedPath: item.resolvedRealPath,
+        }));
+        const cleaned = await this.cleanupOverlapExternalCopies(sourceId, verifiedSkills, {
+          transactionTag: input.operationId,
+          explicitRemovalMode: true,
+        });
+        if (!cleaned.ok) {
+          return fail(cleaned.errors, [...warnings, ...cleaned.warnings]);
+        }
+        warnings.push(...cleaned.warnings);
+        absorbedSources.push(...cleaned.data.absorbedSources);
+      }
+
+      return buildPostCommitOutcome("cleanup", absorbedSources, warnings);
+    }
+
+    // 3. Takeover or Import: validate deploy targets & security review first.
+    const allDeployTargets = uniqueNonEmptyStrings(
+      verifiedSelections.flatMap((item) => item.selection.deployTargetIds),
+    );
+    const unavailableTargets = allDeployTargets.filter((target) => !availableTargets.has(target));
+    if (unavailableTargets.length > 0) {
+      return fail({
+        code: "TARGET_NOT_AVAILABLE",
+        message: `Target(s) unavailable: ${unavailableTargets.join(", ")}.`,
+      });
+    }
+
+    const securitySummaries: Array<{ key: string; summary: SecurityScanSummary }> = [];
+    const seenVariantKeys = new Set<string>();
+    for (const item of verifiedSelections) {
+      const key = `${item.selection.variantId}:${item.selection.expectedContentHash}`;
+      if (seenVariantKeys.has(key)) continue;
+      seenVariantKeys.add(key);
+      try {
+        const report = await this.securityScanner.scanSkillDirectory(item.resolvedRealPath);
+        const summary = this.securityScanner.summary(report);
+        if (summary.status === "failed") {
+          return fail({
+            code: "SECURITY_SCAN_FAILED",
+            message: `Security scan failed for '${item.selection.skillId}'.`,
+          });
+        }
+        securitySummaries.push({ key, summary });
+      } catch (error) {
+        return fail({
+          code: "SECURITY_SCAN_FAILED",
+          message: `Security scan failed for '${item.selection.skillId}': ${String(error)}`,
+        });
+      }
+    }
+    const securityDigest = this.computeLocalScanSecurityDigest(securitySummaries);
+    if (securityDigest && input.acknowledgedSecurityDigest !== securityDigest) {
+      return fail({
+        code: "SECURITY_REVIEW_REQUIRED",
+        message: `Security warnings require review before continuing (${securityDigest}).`,
+      });
+    }
+
+    // 3a. Takeover (attach to installed source)
+    if (input.action === "takeover") {
+      const bySourceId = new Map<string, VerifiedSelection[]>();
+      for (const item of verifiedSelections) {
+        const matchedSourceId = item.selection.matchedSourceId;
+        if (!matchedSourceId) {
+          return fail({
+            code: "ABSORB_TARGET_SOURCE_REQUIRED",
+            message: `matchedSourceId is required to take over '${item.selection.skillId}'.`,
+          });
+        }
+        if (!item.serverMatchedSourceId || item.serverMatchedSourceId !== matchedSourceId) {
+          return fail({
+            code: "CANDIDATE_STALE",
+            message: `The installed skill match for '${item.selection.skillId}' changed. Scan again and retry.`,
+          });
+        }
+        if (
+          (item.serverMatchKind === "name-drift" || item.selection.matchKind === "name-drift")
+          && item.selection.driftDecision !== "use-installed"
+        ) {
+          return fail({
+            code: "DRIFT_CONFIRMATION_REQUIRED",
+            message: `Drifted skill '${item.selection.skillId}' requires explicit confirmation before takeover.`,
+          });
+        }
+        const bucket = bySourceId.get(matchedSourceId) ?? [];
+        bucket.push(item);
+        bySourceId.set(matchedSourceId, bucket);
+      }
+
+      const absorbedSources: ResolveLocalScanGroupResult["absorbedSources"] = [];
+      const warnings: Warning[] = [];
+      for (const [sourceId, items] of bySourceId.entries()) {
+        const targetIds = uniqueNonEmptyStrings(items.flatMap((item) => item.selection.deployTargetIds));
+        const verifiedSkills: Array<AbsorbLocalScanSkillItem & { resolvedPath: string }> = items.map((item) => ({
+          candidateId: item.selection.candidateId ?? item.representativeSkill.candidateId,
+          skillPath: item.representativeSkill.path,
+          expectedContentHash: item.selection.expectedContentHash,
+          displayName: item.representativeSkill.displayName,
+          ...(item.serverMatchedLeafId ? { matchedLeafId: item.serverMatchedLeafId } : {}),
+          targetIds: item.selection.deployTargetIds,
+          explicitRemovalOccurrences: item.occurrences,
+          observedTargetPaths: item.occurrences.flatMap((occ) =>
+            occ.readerTargetIds.map((target) => ({
+              target,
+              rootPath: occ.rootPath,
+              targetPath: occ.entryPath,
+            })),
+          ),
+          resolvedPath: item.resolvedRealPath,
+        }));
+        const absorbed = await this.absorbIntoInstalledSource(
+          sourceId,
+          verifiedSkills,
+          targetIds,
+          {},
+          { transactionTag: input.operationId, explicitRemovalMode: true },
+        );
+        if (!absorbed.ok) {
+          return fail(absorbed.errors, [...warnings, ...absorbed.warnings]);
+        }
+        warnings.push(...absorbed.warnings);
+        absorbedSources.push(...absorbed.data.absorbedSources);
+      }
+
+      return buildPostCommitOutcome("takeover", absorbedSources, warnings);
+    }
+
+    // 3b. Import (create managed source(s))
+    const verifiedSkills: Array<AbsorbLocalScanSkillItem & { resolvedPath: string }> = verifiedSelections.map((item) => ({
+      candidateId: item.selection.candidateId ?? item.representativeSkill.candidateId,
+      skillPath: item.representativeSkill.path,
+      expectedContentHash: item.selection.expectedContentHash,
+      displayName: item.representativeSkill.displayName,
+      targetIds: item.selection.deployTargetIds,
+      explicitRemovalOccurrences: item.occurrences,
+      observedTargetPaths: item.occurrences.flatMap((occ) =>
+        occ.readerTargetIds.map((target) => ({
+          target,
+          rootPath: occ.rootPath,
+          targetPath: occ.entryPath,
+        })),
+      ),
+      resolvedPath: item.resolvedRealPath,
+    }));
+
+    const absorbedSources: ResolveLocalScanGroupResult["absorbedSources"] = [];
+    const warnings: Warning[] = [];
+    let resolvedAutoTag: string | undefined;
+
+    if (input.commitStrategy === "individual-sources-with-tag") {
+      const autoTag = input.autoTag?.trim() || "local-imported";
+      resolvedAutoTag = autoTag;
+      for (const skill of verifiedSkills) {
+        const skillTargets = uniqueNonEmptyStrings(skill.targetIds ?? allDeployTargets);
+        const managed = await this.absorbIntoManagedSource(
+          [skill],
+          skillTargets,
+          {},
+          skill.displayName ?? path.basename(skill.resolvedPath),
+          { transactionTag: `${input.operationId}-${skill.displayName ?? "skill"}`, explicitRemovalMode: true },
+        );
+        if (!managed.ok) {
+          return fail(managed.errors, [...warnings, ...managed.warnings]);
+        }
+        warnings.push(...managed.warnings);
+        absorbedSources.push(...managed.data);
+      }
+      const uniqueSourceIds = uniqueNonEmptyStrings(absorbedSources.map((item) => item.sourceId));
+      if (uniqueSourceIds.length > 0 && autoTag) {
+        await this.desktopWorkspaceStore.update((current) => {
+          const tagsByGroupKey = { ...current.groupTags.tagsByGroupKey };
+          for (const sourceId of uniqueSourceIds) {
+            const key = `source:${sourceId}`;
+            const existing = tagsByGroupKey[key] ?? [];
+            const existingIds = new Set(existing.map((tag) => tag.tagId ?? tag.title));
+            if (!existingIds.has(autoTag)) {
+              tagsByGroupKey[key] = [
+                ...existing,
+                { title: autoTag, accentRawValue: "accent", tagId: autoTag },
+              ];
+            }
+          }
+          return {
+            ...current,
+            groupTags: { ...current.groupTags, tagsByGroupKey },
+          };
+        });
+      }
+    } else {
+      const managed = await this.absorbIntoManagedSource(
+        verifiedSkills,
+        allDeployTargets,
+        {},
+        input.displayName,
+        { transactionTag: input.operationId, explicitRemovalMode: true },
+      );
+      if (!managed.ok) {
+        return fail(managed.errors, [...warnings, ...managed.warnings]);
+      }
+      warnings.push(...managed.warnings);
+      absorbedSources.push(...managed.data);
+    }
+
+    let convertedGitSourceId: string | undefined;
+    if (input.gitUpstreamLocator?.trim()) {
+      const createdLocalIds = uniqueNonEmptyStrings(absorbedSources.map((item) => item.sourceId));
+      if (createdLocalIds.length > 0) {
+        // Call internal impl directly (we are already inside runAuditedMutation) to avoid mutationQueue deadlock!
+        const converted = await this.convertLocalSourcesToGitImpl({
+          gitLocator: input.gitUpstreamLocator.trim(),
+          localSourceIds: createdLocalIds,
+        });
+        if (converted.ok) {
+          convertedGitSourceId = converted.data.targetSourceId;
+          warnings.push(...converted.warnings);
+        } else {
+          warnings.push({
+            code: "LOCAL_TO_GIT_CONVERSION_SKIPPED",
+            message: converted.errors[0]?.message ?? "Unable to convert imported local source to Git repository.",
+          });
+        }
+      }
+    }
+
+    return buildPostCommitOutcome("import", absorbedSources, warnings, {
+      ...(resolvedAutoTag ? { autoTag: resolvedAutoTag } : {}),
+      ...(convertedGitSourceId ? { convertedGitSourceId } : {}),
+    });
+  }
+
+  private localScanReceiptsPath(): string {
+    return path.join(this.stateStore.rootPath, "local-scan-receipts.json");
+  }
+
+  private computeResolveRequestDigest(input: ResolveLocalScanGroupInput): string {
+    const normalized = {
+      groupId: input.groupId,
+      scanRevision: input.scanRevision ?? null,
+      action: input.action,
+      commitStrategy: input.commitStrategy ?? null,
+      displayName: input.displayName ?? null,
+      autoTag: input.autoTag ?? null,
+      gitUpstreamLocator: input.gitUpstreamLocator ?? null,
+      acknowledgedSecurityDigest: input.acknowledgedSecurityDigest ?? null,
+      allowDriftCleanup: input.allowDriftCleanup ?? null,
+      selections: [...input.selections]
+        .map((sel) => ({
+          skillId: sel.skillId,
+          variantId: sel.variantId,
+          occurrenceIds: [...sel.occurrenceIds].sort(),
+          expectedContentHash: sel.expectedContentHash,
+          deployTargetIds: [...sel.deployTargetIds].sort(),
+          matchedSourceId: sel.matchedSourceId ?? null,
+          matchedLeafId: sel.matchedLeafId ?? null,
+          matchKind: sel.matchKind ?? null,
+          driftDecision: sel.driftDecision ?? null,
+        }))
+        .sort((a, b) => Buffer.compare(Buffer.from(`${a.skillId}:${a.variantId}`, "utf8"), Buffer.from(`${b.skillId}:${b.variantId}`, "utf8"))),
+    };
+    return crypto.createHash("sha256").update(JSON.stringify(normalized), "utf8").digest("hex");
+  }
+
+  private async readPersistedLocalScanReceipt(
+    operationId: string,
+  ): Promise<{ requestDigest: string; result: ResolveLocalScanGroupResult } | undefined> {
+    const file = await readJsonFile<{
+      receipts?: Record<string, { requestDigest: string; result: ResolveLocalScanGroupResult; createdAt: string }>;
+    } | undefined>(this.localScanReceiptsPath(), undefined).catch(() => undefined);
+    return file?.receipts?.[operationId];
+  }
+
+  private async persistLocalScanReceipt(
+    operationId: string,
+    requestDigest: string,
+    result: ResolveLocalScanGroupResult,
+  ): Promise<Warning | undefined> {
+    this.resolvedLocalScanOperations.set(operationId, { requestDigest, result });
+    const receiptPath = this.localScanReceiptsPath();
+    try {
+      const existing = await readJsonFile<{
+        receipts?: Record<string, { requestDigest: string; result: ResolveLocalScanGroupResult; createdAt: string }>;
+      } | undefined>(receiptPath, undefined).catch(() => undefined);
+      const receipts = { ...(existing?.receipts ?? {}) };
+      receipts[operationId] = {
+        requestDigest,
+        result,
+        createdAt: new Date().toISOString(),
+      };
+      const entries = Object.entries(receipts)
+        .sort((a, b) => b[1].createdAt.localeCompare(a[1].createdAt))
+        .slice(0, 50);
+      await writeJsonFile(receiptPath, { receipts: Object.fromEntries(entries) });
+      return undefined;
+    } catch (error) {
+      return {
+        code: "LOCAL_SCAN_RECEIPT_WRITE_FAILED",
+        message: `Unable to persist idempotency receipt for '${operationId}': ${String(error)}`,
+      };
+    }
+  }
+
+  private async readIgnoredLocalScanFingerprints(): Promise<Set<string>> {
+    const workspace = await this.desktopWorkspaceStore.readReadonly().catch(() => undefined);
+    const fingerprints = new Set<string>();
+    for (const [key, entry] of Object.entries(workspace?.ignoredLocalScanOccurrences ?? {})) {
+      fingerprints.add(entry.fingerprint || key);
+    }
+    return fingerprints;
+  }
+
+  private async verifyOccurrenceMatchesDisk(
+    occurrence: LocalScanOccurrence,
+    expectedContentHash: string,
+  ): Promise<boolean> {
+    if (occurrence.contentHash !== expectedContentHash) {
+      return false;
+    }
+    const ownership = await this.resolveLocalImportTargetOwnership(occurrence.entryPath);
+    if (!ownership) {
+      return false;
+    }
+    const stats = await fs.lstat(occurrence.entryPath).catch(() => undefined);
+    if (!stats) {
+      return false;
+    }
+    if (occurrence.entryKind === "symlink") {
+      if (!stats.isSymbolicLink()) return false;
+      const linkText = await fs.readlink(occurrence.entryPath).catch(() => undefined);
+      if (linkText !== occurrence.linkText) return false;
+      const resolved = await fs.realpath(occurrence.entryPath).catch(() => undefined);
+      if (!resolved || !(await pathExists(path.join(resolved, "SKILL.md")))) return false;
+      const currentHash = await hashDirectory(resolved, { symlinkPolicy: "preserve-safe" }).catch(() => undefined);
+      return currentHash === expectedContentHash;
+    }
+    if (!stats.isDirectory() || stats.isSymbolicLink()) return false;
+    if (!(await pathExists(path.join(occurrence.entryPath, "SKILL.md")))) return false;
+    const currentHash = await hashDirectory(occurrence.entryPath, { symlinkPolicy: "preserve-safe" }).catch(() => undefined);
+    return currentHash === expectedContentHash;
+  }
+
+  private findResidualOccurrenceIds(
+    groups: LocalScanGroup[],
+    requestedOccurrenceIds: ReadonlySet<string>,
+  ): string[] {
+    const residual: string[] = [];
+    for (const group of groups) {
+      for (const skill of group.skills) {
+        for (const variant of skill.variants) {
+          for (const occ of variant.occurrences ?? []) {
+            if (requestedOccurrenceIds.has(occ.occurrenceId)) {
+              residual.push(occ.occurrenceId);
+            }
+          }
+        }
+      }
+    }
+    return residual;
+  }
+
+  private aggregateSecuritySummaries(
+    summaries: SecurityScanSummary[],
+  ): SecurityScanSummary | undefined {
+    if (summaries.length === 0) return undefined;
+    let status: SecurityScanSummary["status"] = "clean";
+    let coverage: SecurityScanSummary["coverage"] = "complete";
+    let warningCount = 0;
+    let noteCount = 0;
+    const findings: NonNullable<SecurityScanSummary["findings"]> = [];
+    for (const summary of summaries) {
+      warningCount += summary.warningCount;
+      noteCount += summary.noteCount;
+      if (summary.coverage === "partial") coverage = "partial";
+      if (summary.status === "failed") {
+        status = "failed";
+      } else if (summary.status === "warnings" && status !== "failed") {
+        status = "warnings";
+      } else if (summary.status === "partial" && status === "clean") {
+        status = "partial";
+      }
+      if (summary.findings) {
+        findings.push(...summary.findings);
+      }
+    }
+    if (warningCount > 0 && status === "clean") {
+      status = "warnings";
+    }
+    const rootContentHash = crypto
+      .createHash("sha256")
+      .update(summaries.map((s) => s.rootContentHash).sort().join("\n"), "utf8")
+      .digest("hex");
+    return {
+      status,
+      coverage,
+      warningCount,
+      noteCount,
+      rootContentHash,
+      scannerRevision: summaries[0]!.scannerRevision,
+      ...(findings.length > 0 ? { findings } : {}),
+    };
+  }
+
+  private computeLocalScanSecurityDigest(
+    entries: Array<{ key: string; summary: SecurityScanSummary }>,
+  ): string | undefined {
+    const requiringReview = entries
+      .filter(({ summary }) =>
+        summary.status === "warnings"
+        || summary.status === "partial"
+        || summary.warningCount > 0
+        || summary.coverage === "partial",
+      )
+      .sort((left, right) =>
+        Buffer.compare(Buffer.from(left.key, "utf8"), Buffer.from(right.key, "utf8")),
+      );
+    if (requiringReview.length === 0) return undefined;
+    const hash = crypto.createHash("sha256");
+    for (const { key, summary } of requiringReview) {
+      hash.update(`${key}\0${summary.status}\0${summary.coverage}\0${summary.warningCount}\0${summary.noteCount}\0${summary.rootContentHash}\n`);
+    }
+    return `sec:${hash.digest("hex").slice(0, 24)}`;
   }
 
   private async absorbLocalScanSkillImpl(
@@ -2673,6 +3510,17 @@ export class SkillFlowApp {
 
     const state = await this.stateStore.readState();
     const targetIds = uniqueNonEmptyStrings(input.targetIds);
+    if (input.mode !== "cleanup-only") {
+      const missingTargets = input.skills.some(
+        (skill) => uniqueNonEmptyStrings(skill.targetIds ?? targetIds).length === 0,
+      );
+      if (missingTargets) {
+        return fail({
+          code: "DEPLOY_TARGETS_REQUIRED",
+          message: `At least one deployment target is required for ${input.mode}.`,
+        });
+      }
+    }
     const availableTargets = new Set(await this.getAvailableTargets());
     const unavailableTargets = targetIds.filter((target) => !availableTargets.has(target));
     if (unavailableTargets.length > 0) {
@@ -2714,6 +3562,29 @@ export class SkillFlowApp {
           code: "CANDIDATE_STALE",
           message: "The external Skill changed before migration. Scan again and retry.",
         });
+      }
+      if (input.mode !== "cleanup-only") {
+        try {
+          const report = await this.securityScanner.scanSkillDirectory(resolvedPath);
+          const summary = this.securityScanner.summary(report);
+          if (summary.status === "failed") {
+            return fail({
+              code: "SECURITY_SCAN_FAILED",
+              message: `Security scan failed for '${item.displayName ?? path.basename(resolvedPath)}'.`,
+            });
+          }
+          if (summary.status === "warnings" || summary.status === "partial" || summary.warningCount > 0 || summary.coverage === "partial") {
+            return fail({
+              code: "SECURITY_REVIEW_REQUIRED",
+              message: `Security warnings require review via resolve-local-scan-group for '${item.displayName ?? path.basename(resolvedPath)}'.`,
+            });
+          }
+        } catch (error) {
+          return fail({
+            code: "SECURITY_SCAN_FAILED",
+            message: `Security scan failed for '${item.displayName ?? path.basename(resolvedPath)}': ${String(error)}`,
+          });
+        }
       }
       verifiedSkills.push({ ...item, resolvedPath });
     }
@@ -2814,6 +3685,7 @@ export class SkillFlowApp {
     verifiedSkills: Array<AbsorbLocalScanSkillItem & { resolvedPath: string }>,
     targetIds: DeploymentTargetId[],
     strategyOverrides: Partial<Record<DeploymentTargetId, "symlink" | "copy">>,
+    options?: { transactionTag?: string; explicitRemovalMode?: boolean },
   ): Promise<Result<AbsorbLocalScanResult>> {
     const state = await this.stateStore.readState();
     const existingSource = state.manifest.sources.find((candidate) => candidate.id === targetSourceId);
@@ -2839,6 +3711,10 @@ export class SkillFlowApp {
       leafs: LeafRecord[],
       skill: AbsorbLocalScanSkillItem & { resolvedPath: string },
     ): LeafRecord | undefined => {
+      if (skill.matchedLeafId) {
+        const direct = leafs.find((leaf) => leaf.id === skill.matchedLeafId);
+        if (direct) return direct;
+      }
       const exactLeaf = leafs.find((leaf) => leaf.contentHash === skill.expectedContentHash);
       if (exactLeaf) return exactLeaf;
       const nameKey = (skill.displayName ?? path.basename(skill.resolvedPath)).trim().toLowerCase();
@@ -2850,6 +3726,7 @@ export class SkillFlowApp {
     };
 
     const matchedLeafBySkill = new Map<string, LeafRecord>();
+    let widenedRequestedPath = false;
     for (const skill of verifiedSkills) {
       let nameLeaf = findMatchingLeaf(sourceLeafs, skill);
       if (!nameLeaf && !refreshedSourceLeafs && existingLock.localPath && (await pathExists(existingLock.localPath))) {
@@ -2862,6 +3739,24 @@ export class SkillFlowApp {
         refreshedSourceLeafs = rescanned.leafs;
         sourceLeafs = rescanned.leafs.filter((leaf) => leaf.valid);
         nameLeaf = findMatchingLeaf(sourceLeafs, skill);
+        // If an installed source had a narrow requestedPath (e.g. single subdir) and the absorbed
+        // skill lives elsewhere in the same repo checkout, widen to the full repository.
+        if (!nameLeaf && existingSource.requestedPath) {
+          const fullRescanned = await this.inventoryService.scanSource(
+            targetSourceId,
+            existingLock.localPath,
+            existingSource.displayName || targetSourceId,
+            {},
+          );
+          const fullValid = fullRescanned.leafs.filter((leaf) => leaf.valid);
+          const fullMatch = findMatchingLeaf(fullValid, skill);
+          if (fullMatch) {
+            refreshedSourceLeafs = fullRescanned.leafs;
+            sourceLeafs = fullValid;
+            nameLeaf = fullMatch;
+            widenedRequestedPath = true;
+          }
+        }
       }
       if (!nameLeaf) {
         return fail({
@@ -2869,16 +3764,25 @@ export class SkillFlowApp {
           message: `No matching skill leaf was found in installed source '${targetSourceId}' for '${skill.displayName ?? path.basename(skill.resolvedPath)}'.`,
         });
       }
+      if (existingSource.requestedPath) {
+        const normalizedPrefix = existingSource.requestedPath.replace(/^\.\/+/, "").replace(/\/+$/, "").toLowerCase();
+        const leafRel = (nameLeaf.relativePath ?? "").replace(/^\.\/+/, "").toLowerCase();
+        if (normalizedPrefix && leafRel !== normalizedPrefix && !leafRel.startsWith(`${normalizedPrefix}/`)) {
+          widenedRequestedPath = true;
+        }
+      }
       matchedLeafBySkill.set(skill.resolvedPath, nameLeaf);
     }
 
-    const transactionTag = `absorb-${process.pid}-${crypto.randomUUID()}`;
+    const transactionTag = options?.transactionTag ?? `absorb-${process.pid}-${crypto.randomUUID()}`;
+    const explicitRemovalMode = options?.explicitRemovalMode === true;
     const backupInfo = await this.backupUnmanagedTargetDirectories(
       targetSourceId,
       verifiedSkills,
       matchedLeafBySkill,
       targetIds,
       transactionTag,
+      explicitRemovalMode,
     );
     const isLiveLocal = existingSource.localMode === "live" || existingLock.localMode === "live";
 
@@ -2900,6 +3804,12 @@ export class SkillFlowApp {
               ...nextLockFile.leafInventory.filter((leaf) => leaf.sourceId !== targetSourceId),
               ...refreshedSourceLeafs,
             ];
+            if (nextLockFile.sources[targetSourceId]) {
+              nextLockFile.sources[targetSourceId] = {
+                ...nextLockFile.sources[targetSourceId]!,
+                leafIds: refreshedSourceLeafs.filter((leaf) => leaf.valid).map((leaf) => leaf.id),
+              };
+            }
           }
           const nextPreferences = this.applyStrategyOverridesToPreferences(
             freshState.preferences,
@@ -2907,33 +3817,86 @@ export class SkillFlowApp {
           );
           const installed = nextManifest.sources.find(source => source.id === targetSourceId)!;
           installed.enabled = true;
+          if (widenedRequestedPath && installed.requestedPath) {
+            delete installed.requestedPath;
+          }
           const currentBinding = nextManifest.bindings[targetSourceId] ?? {
             sourceId: targetSourceId,
             selectionMode: "selected" as const,
             selectedLeafIds: [],
             enabledTargets: [],
           };
+          const liveLeafByLowerId = new Map<string, string>(
+            nextLockFile.leafInventory
+              .filter((leaf) => leaf.sourceId === targetSourceId && leaf.valid)
+              .map((leaf) => [leaf.id.toLowerCase(), leaf.id]),
+          );
+          const canonicalExistingSelected = currentBinding.selectedLeafIds.map(
+            (id) => liveLeafByLowerId.get(id.toLowerCase()) ?? id,
+          );
           const matchedLeafIds = [...new Set([...matchedLeafBySkill.values()].map((leaf) => leaf.id))];
+          const matchedLeafIdSet = new Set(matchedLeafIds);
+          const allActiveLeafIdsForSource = currentBinding.selectionMode === "all"
+            ? nextLockFile.leafInventory
+                .filter((leaf) => leaf.sourceId === targetSourceId && leaf.valid)
+                .map((leaf) => leaf.id)
+            : uniqueNonEmptyStrings([...canonicalExistingSelected, ...matchedLeafIds]);
+          const addsNewGroupTarget = targetIds.some((t) => !currentBinding.enabledTargets.includes(t));
+          const isPartialLeafSubset = allActiveLeafIdsForSource.some((id) => !matchedLeafIdSet.has(id));
+          const hasPerSkillTargetVariation = verifiedSkills.some((skill) => {
+            if (!skill.targetIds || skill.targetIds.length === 0) return false;
+            const skillSet = uniqueNonEmptyStrings(skill.targetIds);
+            return skillSet.length !== targetIds.length || skillSet.some((t) => !targetIds.includes(t));
+          });
+
           const nextEnabledTargets = uniqueNonEmptyStrings([
             ...currentBinding.enabledTargets,
             ...targetIds,
           ]);
           const nextSelectedLeafIds = currentBinding.selectionMode === "all"
             ? []
-            : uniqueNonEmptyStrings([...currentBinding.selectedLeafIds, ...matchedLeafIds]);
+            : uniqueNonEmptyStrings([...canonicalExistingSelected, ...matchedLeafIds]);
+          let nextEnabledTargetsByLeafId = currentBinding.enabledTargetsByLeafId
+            ? { ...currentBinding.enabledTargetsByLeafId }
+            : undefined;
+          // Preserve existing destinations for unselected sibling leaves so partial takeover never deploys unrelated skills.
+          if (addsNewGroupTarget && isPartialLeafSubset) {
+            nextEnabledTargetsByLeafId = { ...(nextEnabledTargetsByLeafId ?? {}) };
+            for (const leafId of allActiveLeafIdsForSource) {
+              if (matchedLeafIdSet.has(leafId)) continue;
+              if (!nextEnabledTargetsByLeafId[leafId]) {
+                nextEnabledTargetsByLeafId[leafId] = [...currentBinding.enabledTargets];
+              }
+            }
+          }
+          if (nextEnabledTargetsByLeafId || hasPerSkillTargetVariation) {
+            nextEnabledTargetsByLeafId = { ...(nextEnabledTargetsByLeafId ?? {}) };
+            for (const skill of verifiedSkills) {
+              const leaf = matchedLeafBySkill.get(skill.resolvedPath);
+              if (!leaf) continue;
+              const baseTargets = nextEnabledTargetsByLeafId[leaf.id] ?? currentBinding.enabledTargets;
+              const skillTargets = skill.targetIds && skill.targetIds.length > 0 ? skill.targetIds : targetIds;
+              nextEnabledTargetsByLeafId[leaf.id] = uniqueNonEmptyStrings([
+                ...baseTargets,
+                ...skillTargets,
+              ]);
+            }
+          }
           nextManifest.bindings[targetSourceId] = {
             ...currentBinding,
             enabledTargets: nextEnabledTargets,
             selectedLeafIds: nextSelectedLeafIds,
+            ...(nextEnabledTargetsByLeafId ? { enabledTargetsByLeafId: nextEnabledTargetsByLeafId } : {}),
           };
 
           const absorbLeafByPhysicalPath = new Map<string, string>();
           for (const skill of verifiedSkills) {
             const leaf = matchedLeafBySkill.get(skill.resolvedPath)!;
             for (const observed of skill.observedTargetPaths ?? []) {
-              if (!targetIds.includes(observed.target)) continue;
+              if (!explicitRemovalMode && !targetIds.includes(observed.target)) continue;
               const key = await this.physicalEntryKey(observed.targetPath);
-              if (backupInfo.backedUpPhysicalPaths.has(key) || (await fs.lstat(observed.targetPath)).isSymbolicLink()) {
+              const lstat = await fs.lstat(observed.targetPath).catch(() => undefined);
+              if (backupInfo.backedUpPhysicalPaths.has(key) || lstat?.isSymbolicLink()) {
                 absorbLeafByPhysicalPath.set(key, leaf.id);
               }
             }
@@ -2951,15 +3914,49 @@ export class SkillFlowApp {
             return fail(planned.errors, planned.warnings);
           }
 
-          const { cleanActions, replaceablePaths } = await this.prepareAbsorbActions(
+          const preparedAbsorb = await this.prepareAbsorbActions(
             planned.data.actions,
             verifiedSkills,
             backupInfo.backedUpPhysicalPaths,
+            {
+              lockFile: nextLockFile,
+              enabledTargets: nextEnabledTargets,
+              explicitRemovalMode,
+              transactionTag,
+            },
           );
+          if (!preparedAbsorb.ok) {
+            return fail(preparedAbsorb.errors, planned.warnings);
+          }
+          const { cleanActions, replaceablePaths } = preparedAbsorb.data;
+          const blockedRequired = cleanActions.filter(
+            (action) =>
+              action.kind === "blocked"
+              && matchedLeafIds.includes(action.leafId)
+              && targetIds.includes(action.target),
+          );
+          if (blockedRequired.length > 0) {
+            return fail({
+              code: "ABSORB_DEPLOYMENT_BLOCKED",
+              message: `Deployment to ${blockedRequired.map((a) => `${a.target}:${a.targetPath}`).join(", ")} is blocked. External copies were kept intact.`,
+            }, planned.warnings);
+          }
+
           await transaction.prepareTargetMutations(
             this.deduplicateActionsForRecovery(cleanActions, replaceablePaths),
           );
-          await this.clearReplaceableUnmanagedTargets(replaceablePaths);
+          await transaction.preparePathRemovalMutations(
+            [...replaceablePaths.values()].map((entry) => ({
+              path: entry.targetPath,
+              sourceId: targetSourceId,
+              target: entry.target,
+              rootKind: entry.rootKind,
+            })),
+          );
+          const clearResult = await this.clearReplaceableUnmanagedTargets(replaceablePaths);
+          if (!clearResult.ok) {
+            return fail(clearResult.errors, planned.warnings);
+          }
 
           const applied = await this.deploymentReconciler.apply({
             lockFile: nextLockFile,
@@ -2971,6 +3968,25 @@ export class SkillFlowApp {
             return fail(applied.errors, [...planned.warnings, ...applied.warnings]);
           }
 
+          const activeProjections = nextLockFile.projections.filter(
+            (projection) => projection.sourceId === targetSourceId && projection.status === "active",
+          );
+          for (const skill of verifiedSkills) {
+            const leaf = matchedLeafBySkill.get(skill.resolvedPath)!;
+            const requiredTargets = skill.targetIds && skill.targetIds.length > 0 ? skill.targetIds : targetIds;
+            for (const requiredTarget of requiredTargets) {
+              const hasActive = activeProjections.some(
+                (projection) => projection.leafId === leaf.id && projection.target === requiredTarget,
+              );
+              if (!hasActive) {
+                return fail({
+                  code: "ABSORB_DEPLOYMENT_INCOMPLETE",
+                  message: `Required deployment for '${leaf.linkName}' on '${requiredTarget}' did not become active.`,
+                }, [...planned.warnings, ...applied.warnings]);
+              }
+            }
+          }
+
           await this.stateStore.writeState({
             ...freshState,
             manifest: nextManifest,
@@ -2978,9 +3994,6 @@ export class SkillFlowApp {
             preferences: nextPreferences,
           });
 
-          const activeProjections = nextLockFile.projections.filter(
-            (projection) => projection.sourceId === targetSourceId && projection.status === "active",
-          );
           return ok({
             mode: "link-to-installed",
             absorbedSources: verifiedSkills.map((skill) => {
@@ -3011,6 +4024,7 @@ export class SkillFlowApp {
   private async cleanupOverlapExternalCopies(
     targetSourceId: string,
     verifiedSkills: Array<AbsorbLocalScanSkillItem & { resolvedPath: string }>,
+    options?: { transactionTag?: string; explicitRemovalMode?: boolean },
   ): Promise<Result<AbsorbLocalScanResult>> {
     const state = await this.stateStore.readState();
     const existingSource = state.manifest.sources.find((candidate) => candidate.id === targetSourceId);
@@ -3028,87 +4042,218 @@ export class SkillFlowApp {
       });
     }
 
-    const transactionTag = `cleanup-overlap-${process.pid}-${crypto.randomUUID()}`;
-    const managedPhysicalKeys = new Set<string>();
-    for (const projection of state.lockFile.projections) {
-      if (projection.status === "active") {
-        managedPhysicalKeys.add(await this.physicalEntryKey(projection.targetPath));
-      }
-    }
-    for (const projection of state.lockFile.routerProjections ?? []) {
-      if (projection.status === "active") {
-        managedPhysicalKeys.add(await this.physicalEntryKey(projection.routerPath));
-        for (const stubPath of projection.stubPaths) {
-          managedPhysicalKeys.add(await this.physicalEntryKey(stubPath));
-        }
-      }
-    }
-    for (const lockedSource of Object.values(state.lockFile.sources)) {
-      if (lockedSource.localPath) {
-        managedPhysicalKeys.add(await this.physicalEntryKey(lockedSource.localPath));
-      }
-    }
+    const transactionTag = options?.transactionTag ?? `cleanup-overlap-${process.pid}-${crypto.randomUUID()}`;
+    const explicitRemovalMode = options?.explicitRemovalMode === true;
+    const isLiveLocal = existingSource.localMode === "live" || existingLock.localMode === "live";
 
-    const removedPhysicalKeys = new Set<string>();
-    const backupIdsBySkillPath = new Map<string, string[]>();
-    for (const skill of verifiedSkills) {
-      const candidateTargetPaths = new Set<string>();
-      for (const observed of skill.observedTargetPaths ?? []) {
-        const ownership = await this.resolveLocalImportTargetOwnership(observed.targetPath);
-        if (ownership) {
-          candidateTargetPaths.add(path.resolve(observed.targetPath));
-        }
-      }
-      const skillOwnership = await this.resolveLocalImportTargetOwnership(skill.skillPath);
-      if (skillOwnership) {
-        candidateTargetPaths.add(path.resolve(skill.skillPath));
-      }
-
-      const backupIds: string[] = [];
-      for (const targetPath of candidateTargetPaths) {
-        const physicalKey = await this.physicalEntryKey(targetPath);
-        if (managedPhysicalKeys.has(physicalKey) || removedPhysicalKeys.has(physicalKey)) {
-          continue;
-        }
-        const stats = await fs.lstat(targetPath).catch(() => undefined);
-        if (!stats) {
-          continue;
-        }
-        if (stats.isSymbolicLink()) {
-          await fs.unlink(targetPath);
-          removedPhysicalKeys.add(physicalKey);
-        } else if (stats.isDirectory()) {
-          const currentHash = await hashDirectory(targetPath, { symlinkPolicy: "preserve-safe" }).catch(() => undefined);
-          if (currentHash !== skill.expectedContentHash) {
-            continue;
-          }
-          const manifest = await this.backupStore.archive({
-            sourceId: targetSourceId,
-            scope: "global-target",
-            originalPath: targetPath,
-            reason: "pre-update",
-            transactionId: transactionTag,
-            originalContentHash: skill.expectedContentHash,
-          });
-          backupIds.push(manifest.backupId);
-          await removePath(targetPath);
-          removedPhysicalKeys.add(physicalKey);
-        }
-      }
-      backupIdsBySkillPath.set(skill.resolvedPath, backupIds);
-    }
-
-    return ok({
-      mode: "cleanup-only",
-      absorbedSources: verifiedSkills.map((skill) => ({
+    return this.protectedGroupOperationService.execute<AbsorbLocalScanResult, void>(
+      {
+        kind: "update",
         sourceId: targetSourceId,
-        sourcePath: existingLock.localPath,
-        leafId: "",
-        leafPath: existingLock.localPath,
-        backupIds: backupIdsBySkillPath.get(skill.resolvedPath) ?? [],
-        targetPaths: [],
-      })),
-    });
+        sourceKind: existingSource.kind,
+        ...(isLiveLocal ? { checkoutOwnership: "live-readonly" as const } : {}),
+      },
+      {
+        promote: async () => ok(undefined),
+        apply: async (_promoted, transaction) => {
+          const freshState = await this.stateStore.readState();
+          const managedPhysicalKeys = new Set<string>();
+          for (const projection of freshState.lockFile.projections) {
+            if (projection.status === "active") {
+              managedPhysicalKeys.add(await this.physicalEntryKey(projection.targetPath));
+            }
+          }
+          for (const projection of freshState.lockFile.routerProjections ?? []) {
+            if (projection.status === "active") {
+              managedPhysicalKeys.add(await this.physicalEntryKey(projection.routerPath));
+              for (const stubPath of projection.stubPaths) {
+                managedPhysicalKeys.add(await this.physicalEntryKey(stubPath));
+              }
+            }
+          }
+          for (const lockedSource of Object.values(freshState.lockFile.sources)) {
+            if (lockedSource.localPath) {
+              managedPhysicalKeys.add(await this.physicalEntryKey(lockedSource.localPath));
+            }
+          }
+
+          type PlannedCleanupRemoval = {
+            targetPath: string;
+            physicalKey: string;
+            isSymlink: boolean;
+            expectedLinkText?: string;
+            expectedContentHash: string;
+            target: DeploymentTargetId;
+            rootKind: "primary" | "compatibility" | "shared";
+            skillResolvedPath: string;
+          };
+          const plannedRemovals: PlannedCleanupRemoval[] = [];
+          const seenKeys = new Set<string>();
+
+          for (const skill of verifiedSkills) {
+            const candidatePaths: Array<{
+              targetPath: string;
+              expectedEntryKind?: "directory" | "symlink";
+              expectedLinkText?: string;
+              preferredTarget?: DeploymentTargetId;
+              preferredRootKind?: "primary" | "compatibility" | "shared";
+            }> = [];
+            if (explicitRemovalMode && skill.explicitRemovalOccurrences && skill.explicitRemovalOccurrences.length > 0) {
+              for (const occ of skill.explicitRemovalOccurrences) {
+                candidatePaths.push({
+                  targetPath: path.resolve(occ.entryPath),
+                  expectedEntryKind: occ.entryKind,
+                  ...(occ.linkText !== undefined ? { expectedLinkText: occ.linkText } : {}),
+                  ...(occ.readerTargetIds[0] ? { preferredTarget: occ.readerTargetIds[0] } : {}),
+                  preferredRootKind: occ.rootKind,
+                });
+              }
+            } else {
+              for (const observed of skill.observedTargetPaths ?? []) {
+                candidatePaths.push({
+                  targetPath: path.resolve(observed.targetPath),
+                  preferredTarget: observed.target,
+                });
+              }
+              candidatePaths.push({ targetPath: path.resolve(skill.skillPath) });
+            }
+
+            for (const candidate of candidatePaths) {
+              const ownership = await this.resolveLocalImportTargetOwnership(candidate.targetPath);
+              if (!ownership) continue;
+              const physicalKey = await this.physicalEntryKey(candidate.targetPath);
+              if (managedPhysicalKeys.has(physicalKey) || seenKeys.has(physicalKey)) {
+                continue;
+              }
+              const stats = await fs.lstat(candidate.targetPath).catch(() => undefined);
+              if (!stats) continue;
+              if (candidate.expectedEntryKind === "symlink" && !stats.isSymbolicLink()) {
+                return fail({
+                  code: "CANDIDATE_STALE",
+                  message: `Expected symlink at '${candidate.targetPath}' was replaced by a non-symlink before cleanup.`,
+                });
+              }
+              if (candidate.expectedEntryKind === "directory" && (!stats.isDirectory() || stats.isSymbolicLink())) {
+                return fail({
+                  code: "CANDIDATE_STALE",
+                  message: `Expected directory at '${candidate.targetPath}' was replaced before cleanup.`,
+                });
+              }
+              if (stats.isSymbolicLink()) {
+                const actualLinkText = await fs.readlink(candidate.targetPath).catch(() => undefined);
+                if (candidate.expectedLinkText !== undefined && actualLinkText !== candidate.expectedLinkText) {
+                  return fail({
+                    code: "CANDIDATE_STALE",
+                    message: `External symlink '${candidate.targetPath}' changed before cleanup.`,
+                  });
+                }
+                const resolved = await fs.realpath(candidate.targetPath).catch(() => undefined);
+                const actualHash = resolved
+                  ? await hashDirectory(resolved, { symlinkPolicy: "preserve-safe" }).catch(() => undefined)
+                  : undefined;
+                if (actualHash !== skill.expectedContentHash) {
+                  return fail({
+                    code: "CANDIDATE_STALE",
+                    message: `External symlink '${candidate.targetPath}' content changed before cleanup.`,
+                  });
+                }
+                seenKeys.add(physicalKey);
+                plannedRemovals.push({
+                  targetPath: candidate.targetPath,
+                  physicalKey,
+                  isSymlink: true,
+                  ...(actualLinkText !== undefined ? { expectedLinkText: actualLinkText } : {}),
+                  expectedContentHash: skill.expectedContentHash,
+                  target: candidate.preferredTarget ?? ownership.target,
+                  rootKind: candidate.preferredRootKind ?? ownership.rootKind,
+                  skillResolvedPath: skill.resolvedPath,
+                });
+              } else if (stats.isDirectory()) {
+                const currentHash = await hashDirectory(candidate.targetPath, { symlinkPolicy: "preserve-safe" }).catch(() => undefined);
+                if (currentHash !== skill.expectedContentHash) {
+                  return fail({
+                    code: "CANDIDATE_STALE",
+                    message: `External directory '${candidate.targetPath}' changed before cleanup.`,
+                  });
+                }
+                seenKeys.add(physicalKey);
+                plannedRemovals.push({
+                  targetPath: candidate.targetPath,
+                  physicalKey,
+                  isSymlink: false,
+                  expectedContentHash: skill.expectedContentHash,
+                  target: candidate.preferredTarget ?? ownership.target,
+                  rootKind: candidate.preferredRootKind ?? ownership.rootKind,
+                  skillResolvedPath: skill.resolvedPath,
+                });
+              }
+            }
+          }
+
+          await transaction.preparePathRemovalMutations(
+            plannedRemovals.map((entry) => ({
+              path: entry.targetPath,
+              sourceId: targetSourceId,
+              target: entry.target,
+              rootKind: entry.rootKind,
+            })),
+          );
+
+          const backupIdsBySkillPath = new Map<string, string[]>();
+          for (const entry of plannedRemovals) {
+            if (entry.isSymlink) {
+              const linkNow = await fs.readlink(entry.targetPath).catch(() => undefined);
+              if (entry.expectedLinkText !== undefined && linkNow !== entry.expectedLinkText) {
+                return fail({
+                  code: "CANDIDATE_STALE",
+                  message: `External symlink '${entry.targetPath}' changed before unlink.`,
+                });
+              }
+              await fs.unlink(entry.targetPath);
+            } else {
+              const hashNow = await hashDirectory(entry.targetPath, { symlinkPolicy: "preserve-safe" }).catch(() => undefined);
+              if (hashNow !== entry.expectedContentHash) {
+                return fail({
+                  code: "CANDIDATE_STALE",
+                  message: `External directory '${entry.targetPath}' changed before archival.`,
+                });
+              }
+              const manifest = await this.backupStore.archive({
+                sourceId: targetSourceId,
+                scope: "global-target",
+                originalPath: entry.targetPath,
+                reason: "pre-update",
+                transactionId: transactionTag,
+                originalContentHash: entry.expectedContentHash,
+              });
+              const hashAfterArchive = await hashDirectory(entry.targetPath, { symlinkPolicy: "preserve-safe" }).catch(() => undefined);
+              if (hashAfterArchive !== entry.expectedContentHash) {
+                return fail({
+                  code: "CANDIDATE_STALE",
+                  message: `External directory '${entry.targetPath}' changed between archival and removal.`,
+                });
+              }
+              const list = backupIdsBySkillPath.get(entry.skillResolvedPath) ?? [];
+              list.push(manifest.backupId);
+              backupIdsBySkillPath.set(entry.skillResolvedPath, list);
+              await removePath(entry.targetPath);
+            }
+          }
+
+          return ok({
+            mode: "cleanup-only",
+            absorbedSources: verifiedSkills.map((skill) => ({
+              sourceId: targetSourceId,
+              sourcePath: existingLock.localPath,
+              leafId: "",
+              leafPath: existingLock.localPath,
+              backupIds: backupIdsBySkillPath.get(skill.resolvedPath) ?? [],
+              targetPaths: [],
+            })),
+          });
+        },
+      },
+    );
   }
 
   private async absorbIntoManagedSource(
@@ -3116,6 +4261,7 @@ export class SkillFlowApp {
     targetIds: DeploymentTargetId[],
     strategyOverrides: Partial<Record<DeploymentTargetId, "symlink" | "copy">>,
     displayNameOverride?: string,
+    options?: { transactionTag?: string; explicitRemovalMode?: boolean },
   ): Promise<Result<AbsorbLocalScanResult["absorbedSources"]>> {
     let stagingDir: string | undefined;
     let sourceLocator = verifiedSkills[0]!.resolvedPath;
@@ -3189,13 +4335,15 @@ export class SkillFlowApp {
         preparation.sourceKind,
         preparation.sourceId,
       );
-      const transactionTag = `absorb-${process.pid}-${crypto.randomUUID()}`;
+      const transactionTag = options?.transactionTag ?? `absorb-${process.pid}-${crypto.randomUUID()}`;
+      const explicitRemovalMode = options?.explicitRemovalMode === true;
       const backupInfo = await this.backupUnmanagedTargetDirectories(
         preparation.sourceId,
         verifiedSkills,
         undefined,
         targetIds,
         transactionTag,
+        explicitRemovalMode,
       );
 
       type AbsorbPromotion = {
@@ -3259,11 +4407,26 @@ export class SkillFlowApp {
             const selectedLeafIds = uniqueNonEmptyStrings(
               [...matchedLeafBySkill.values()].map((leaf) => leaf.id),
             );
+            const hasDistinctPerLeafTargets = verifiedSkills.length > 1
+              && verifiedSkills.some((skill) => {
+                const skillTargets = uniqueNonEmptyStrings(skill.targetIds ?? targetIds);
+                return skillTargets.length !== targetIds.length
+                  || skillTargets.some((t) => !targetIds.includes(t));
+              });
+            const enabledTargetsByLeafId = hasDistinctPerLeafTargets
+              ? Object.fromEntries(
+                  verifiedSkills.map((skill) => [
+                    matchedLeafBySkill.get(skill.resolvedPath)!.id,
+                    uniqueNonEmptyStrings(skill.targetIds ?? targetIds),
+                  ]),
+                )
+              : undefined;
             nextManifest.bindings[promoted.sourceId] = {
               sourceId: promoted.sourceId,
               selectionMode: "selected",
               selectedLeafIds,
               enabledTargets: targetIds,
+              ...(enabledTargetsByLeafId ? { enabledTargetsByLeafId } : {}),
             };
 
             const adapters = this.createAdaptersForPreferences(nextPreferences);
@@ -3278,15 +4441,49 @@ export class SkillFlowApp {
               return fail(planned.errors, [...promoted.warnings, ...planned.warnings]);
             }
 
-            const { cleanActions, replaceablePaths } = await this.prepareAbsorbActions(
+            const preparedAbsorb = await this.prepareAbsorbActions(
               planned.data.actions,
               verifiedSkills,
               backupInfo.backedUpPhysicalPaths,
+              {
+                lockFile: nextLockFile,
+                enabledTargets: targetIds,
+                explicitRemovalMode,
+                transactionTag,
+              },
             );
+            if (!preparedAbsorb.ok) {
+              return fail(preparedAbsorb.errors, [...promoted.warnings, ...planned.warnings]);
+            }
+            const { cleanActions, replaceablePaths } = preparedAbsorb.data;
+            const blockedRequired = cleanActions.filter(
+              (action) =>
+                action.kind === "blocked"
+                && selectedLeafIds.includes(action.leafId)
+                && targetIds.includes(action.target),
+            );
+            if (blockedRequired.length > 0) {
+              return fail({
+                code: "ABSORB_DEPLOYMENT_BLOCKED",
+                message: `Deployment to ${blockedRequired.map((a) => `${a.target}:${a.targetPath}`).join(", ")} is blocked. External copies were kept intact.`,
+              }, [...promoted.warnings, ...planned.warnings]);
+            }
+
             await transaction.prepareTargetMutations(
               this.deduplicateActionsForRecovery(cleanActions, replaceablePaths),
             );
-            await this.clearReplaceableUnmanagedTargets(replaceablePaths);
+            await transaction.preparePathRemovalMutations(
+              [...replaceablePaths.values()].map((entry) => ({
+                path: entry.targetPath,
+                sourceId: promoted.sourceId,
+                target: entry.target,
+                rootKind: entry.rootKind,
+              })),
+            );
+            const clearResult = await this.clearReplaceableUnmanagedTargets(replaceablePaths);
+            if (!clearResult.ok) {
+              return fail(clearResult.errors, [...promoted.warnings, ...planned.warnings]);
+            }
 
             const applied = await this.deploymentReconciler.apply({
               lockFile: nextLockFile,
@@ -3298,6 +4495,25 @@ export class SkillFlowApp {
               return fail(applied.errors, [...promoted.warnings, ...planned.warnings, ...applied.warnings]);
             }
 
+            const activeProjections = nextLockFile.projections.filter(
+              (projection) => projection.sourceId === promoted.sourceId && projection.status === "active",
+            );
+            for (const skill of verifiedSkills) {
+              const leaf = matchedLeafBySkill.get(skill.resolvedPath)!;
+              const requiredTargets = skill.targetIds && skill.targetIds.length > 0 ? skill.targetIds : targetIds;
+              for (const requiredTarget of requiredTargets) {
+                const hasActive = activeProjections.some(
+                  (projection) => projection.leafId === leaf.id && projection.target === requiredTarget,
+                );
+                if (!hasActive) {
+                  return fail({
+                    code: "ABSORB_DEPLOYMENT_INCOMPLETE",
+                    message: `Required deployment for '${leaf.linkName}' on '${requiredTarget}' did not become active.`,
+                  }, [...promoted.warnings, ...planned.warnings, ...applied.warnings]);
+                }
+              }
+            }
+
             await this.stateStore.writeState({
               ...freshState,
               manifest: nextManifest,
@@ -3305,9 +4521,6 @@ export class SkillFlowApp {
               preferences: nextPreferences,
             });
 
-            const activeProjections = nextLockFile.projections.filter(
-              (projection) => projection.sourceId === promoted.sourceId && projection.status === "active",
-            );
             const sourcePath = nextLockFile.sources[promoted.sourceId]?.localPath ?? canonicalCheckoutPath;
             return ok(
               verifiedSkills.map((skill) => {
@@ -3386,6 +4599,7 @@ export class SkillFlowApp {
     matchedLeafBySkill: ReadonlyMap<string, LeafRecord> | undefined,
     targetIds: DeploymentTargetId[],
     transactionId: string,
+    explicitRemovalMode = false,
   ): Promise<{
     backedUpPhysicalPaths: Set<string>;
     backupIdsBySkillPath: Map<string, string[]>;
@@ -3396,15 +4610,21 @@ export class SkillFlowApp {
 
     for (const skill of verifiedSkills) {
       const candidateTargetPaths = new Set<string>();
-      for (const observed of skill.observedTargetPaths ?? []) {
-        if (enabledSet.size === 0 || enabledSet.has(observed.target)) {
-          candidateTargetPaths.add(path.resolve(observed.targetPath));
+      if (explicitRemovalMode && skill.explicitRemovalOccurrences && skill.explicitRemovalOccurrences.length > 0) {
+        for (const occ of skill.explicitRemovalOccurrences) {
+          candidateTargetPaths.add(path.resolve(occ.entryPath));
         }
-      }
-      // Also check if skillPath itself is inside an enabled agent target root.
-      const ownership = await this.resolveLocalImportTargetOwnership(skill.skillPath);
-      if (ownership && (enabledSet.size === 0 || enabledSet.has(ownership.target))) {
-        candidateTargetPaths.add(path.resolve(skill.skillPath));
+      } else {
+        for (const observed of skill.observedTargetPaths ?? []) {
+          if (enabledSet.has(observed.target)) {
+            candidateTargetPaths.add(path.resolve(observed.targetPath));
+          }
+        }
+        // Also check if skillPath itself is inside an enabled agent target root.
+        const ownership = await this.resolveLocalImportTargetOwnership(skill.skillPath);
+        if (ownership && enabledSet.has(ownership.target)) {
+          candidateTargetPaths.add(path.resolve(skill.skillPath));
+        }
       }
 
       const backupIds: string[] = [];
@@ -3419,6 +4639,10 @@ export class SkillFlowApp {
           continue;
         }
         if (stats.isDirectory()) {
+          const actualHash = await hashDirectory(targetPath, { symlinkPolicy: "preserve-safe" }).catch(() => undefined);
+          if (actualHash !== skill.expectedContentHash) {
+            continue;
+          }
           const leafId = matchedLeafBySkill?.get(skill.resolvedPath)?.id;
           const manifest = await this.backupStore.archive({
             sourceId,
@@ -3427,7 +4651,7 @@ export class SkillFlowApp {
             originalPath: targetPath,
             reason: "pre-update",
             transactionId,
-            originalContentHash: skill.expectedContentHash,
+            originalContentHash: actualHash,
           });
           backedUpPhysicalPaths.add(physicalKey);
           backupIds.push(manifest.backupId);
@@ -3443,20 +4667,46 @@ export class SkillFlowApp {
     actions: DeploymentAction[],
     verifiedSkills: Array<AbsorbLocalScanSkillItem & { resolvedPath: string }>,
     backedUpPhysicalPaths: ReadonlySet<string>,
-  ): Promise<{
+    secondaryCleanupContext?: {
+      lockFile: LockFile;
+      enabledTargets: DeploymentTargetId[];
+      explicitRemovalMode?: boolean;
+      transactionTag?: string;
+    },
+  ): Promise<Result<{
     cleanActions: DeploymentAction[];
-    replaceablePaths: Map<string, { targetPath: string; isSymlink: boolean }>;
-  }> {
+    replaceablePaths: Map<string, {
+      targetPath: string;
+      isSymlink: boolean;
+      target: DeploymentTargetId;
+      rootKind: "primary" | "compatibility" | "shared";
+      expectedContentHash?: string;
+      expectedLinkText?: string;
+    }>;
+  }>> {
     const knownCandidateHashes = new Set(verifiedSkills.map((skill) => skill.expectedContentHash));
     const observedKeys = new Set<string>();
+    const verifiedOccurrenceByKey = new Map<string, LocalScanOccurrence>();
     for (const skill of verifiedSkills) {
       observedKeys.add(await this.physicalEntryKey(skill.skillPath));
       for (const observed of skill.observedTargetPaths ?? []) {
         observedKeys.add(await this.physicalEntryKey(observed.targetPath));
       }
+      for (const occ of skill.explicitRemovalOccurrences ?? []) {
+        const key = await this.physicalEntryKey(occ.entryPath);
+        observedKeys.add(key);
+        verifiedOccurrenceByKey.set(key, occ);
+      }
     }
 
-    const replaceablePaths = new Map<string, { targetPath: string; isSymlink: boolean }>();
+    const replaceablePaths = new Map<string, {
+      targetPath: string;
+      isSymlink: boolean;
+      target: DeploymentTargetId;
+      rootKind: "primary" | "compatibility" | "shared";
+      expectedContentHash?: string;
+      expectedLinkText?: string;
+    }>();
     const cleanActions: DeploymentAction[] = [];
 
     for (const action of actions) {
@@ -3466,47 +4716,89 @@ export class SkillFlowApp {
       }
 
       const physicalKey = await this.physicalEntryKey(action.targetPath);
+      const originalOcc = verifiedOccurrenceByKey.get(physicalKey);
       const stats = await fs.lstat(action.targetPath).catch(() => undefined);
       let shouldReplaceInPlace = false;
 
       if (stats?.isSymbolicLink()) {
-        // External symlink at target path: replace symlink itself without touching its target.
+        // External symlink at target path: preserve original verified linkText & reject retargeting.
+        const linkText = await fs.readlink(action.targetPath).catch(() => undefined);
+        if (originalOcc) {
+          if (originalOcc.entryKind !== "symlink" || originalOcc.linkText !== linkText) {
+            return fail({
+              code: "CANDIDATE_STALE",
+              message: `External symlink at '${action.targetPath}' was modified before replacement.`,
+            });
+          }
+        }
         const resolvedLink = await fs.realpath(action.targetPath).catch(() => undefined);
         const linkHash = resolvedLink
           ? await hashDirectory(resolvedLink, { symlinkPolicy: "preserve-safe" }).catch(() => undefined)
           : undefined;
+        if (originalOcc && linkHash !== originalOcc.contentHash) {
+          return fail({
+            code: "CANDIDATE_STALE",
+            message: `External symlink content at '${action.targetPath}' changed before replacement.`,
+          });
+        }
         if (
           observedKeys.has(physicalKey)
           || (linkHash !== undefined && knownCandidateHashes.has(linkHash))
         ) {
           shouldReplaceInPlace = true;
           if (!replaceablePaths.has(physicalKey)) {
-            replaceablePaths.set(physicalKey, { targetPath: action.targetPath, isSymlink: true });
+            replaceablePaths.set(physicalKey, {
+              targetPath: action.targetPath,
+              isSymlink: true,
+              target: action.target,
+              rootKind: "primary",
+              ...(linkHash ? { expectedContentHash: linkHash } : {}),
+              ...(originalOcc?.linkText !== undefined
+                ? { expectedLinkText: originalOcc.linkText }
+                : linkText !== undefined
+                  ? { expectedLinkText: linkText }
+                  : {}),
+            });
           }
         }
       } else if (stats?.isDirectory()) {
-        if (backedUpPhysicalPaths.has(physicalKey)) {
+        const currentHash = await hashDirectory(action.targetPath, { symlinkPolicy: "preserve-safe" }).catch(() => undefined);
+        if (originalOcc && (originalOcc.entryKind !== "directory" || currentHash !== originalOcc.contentHash)) {
+          return fail({
+            code: "CANDIDATE_STALE",
+            message: `External directory at '${action.targetPath}' changed before replacement.`,
+          });
+        }
+        if (backedUpPhysicalPaths.has(physicalKey) && currentHash && knownCandidateHashes.has(currentHash)) {
           shouldReplaceInPlace = true;
           if (!replaceablePaths.has(physicalKey)) {
-            replaceablePaths.set(physicalKey, { targetPath: action.targetPath, isSymlink: false });
-          }
-        } else {
-          // If an unmanaged directory exists at the target path with a verified candidate hash, back it up now.
-          const currentHash = await hashDirectory(action.targetPath, { symlinkPolicy: "preserve-safe" }).catch(() => undefined);
-          if (currentHash && knownCandidateHashes.has(currentHash)) {
-            await this.backupStore.archive({
-              sourceId: action.sourceId,
-              leafId: action.leafId,
-              scope: "global-target",
-              originalPath: action.targetPath,
-              reason: "pre-update",
-              transactionId: `absorb-inline-${process.pid}-${crypto.randomUUID()}`,
-              originalContentHash: currentHash,
+            replaceablePaths.set(physicalKey, {
+              targetPath: action.targetPath,
+              isSymlink: false,
+              target: action.target,
+              rootKind: "primary",
+              expectedContentHash: currentHash,
             });
-            shouldReplaceInPlace = true;
-            if (!replaceablePaths.has(physicalKey)) {
-              replaceablePaths.set(physicalKey, { targetPath: action.targetPath, isSymlink: false });
-            }
+          }
+        } else if (currentHash && knownCandidateHashes.has(currentHash)) {
+          await this.backupStore.archive({
+            sourceId: action.sourceId,
+            leafId: action.leafId,
+            scope: "global-target",
+            originalPath: action.targetPath,
+            reason: "pre-update",
+            transactionId: secondaryCleanupContext?.transactionTag ?? `absorb-inline-${process.pid}-${crypto.randomUUID()}`,
+            originalContentHash: currentHash,
+          });
+          shouldReplaceInPlace = true;
+          if (!replaceablePaths.has(physicalKey)) {
+            replaceablePaths.set(physicalKey, {
+              targetPath: action.targetPath,
+              isSymlink: false,
+              target: action.target,
+              rootKind: "primary",
+              expectedContentHash: currentHash,
+            });
           }
         }
       }
@@ -3519,22 +4811,194 @@ export class SkillFlowApp {
       }
     }
 
-    return { cleanActions, replaceablePaths };
+    // Also clear unmanaged copies located in secondary/shared roots or explicit selected occurrences
+    // (e.g. ~/.agents/skills/<name> and ~/.hermes/skills/<name> when deploying only to ~/.codex/skills/<name>),
+    // while strictly protecting active SkillFlow projections and live local source roots.
+    if (secondaryCleanupContext) {
+      const enabledSet = new Set(secondaryCleanupContext.enabledTargets);
+      const explicitRemovalMode = secondaryCleanupContext.explicitRemovalMode === true;
+      const protectedPhysicalKeys = new Set<string>();
+      for (const action of actions) {
+        protectedPhysicalKeys.add(await this.physicalEntryKey(action.targetPath));
+      }
+      for (const projection of secondaryCleanupContext.lockFile.projections) {
+        if (projection.status === "active") {
+          protectedPhysicalKeys.add(await this.physicalEntryKey(projection.targetPath));
+        }
+      }
+      for (const projection of secondaryCleanupContext.lockFile.routerProjections ?? []) {
+        if (projection.status === "active") {
+          protectedPhysicalKeys.add(await this.physicalEntryKey(projection.routerPath));
+          for (const stubPath of projection.stubPaths) {
+            protectedPhysicalKeys.add(await this.physicalEntryKey(stubPath));
+          }
+        }
+      }
+      for (const lockedSource of Object.values(secondaryCleanupContext.lockFile.sources)) {
+        if (lockedSource.localPath) {
+          protectedPhysicalKeys.add(await this.physicalEntryKey(lockedSource.localPath));
+        }
+      }
+
+      for (const skill of verifiedSkills) {
+        const candidateRemovals: Array<{
+          targetPath: string;
+          expectedEntryKind?: "directory" | "symlink";
+          preferredTarget?: DeploymentTargetId;
+          preferredRootKind?: "primary" | "compatibility" | "shared";
+          expectedLinkText?: string;
+        }> = [];
+        if (explicitRemovalMode && skill.explicitRemovalOccurrences && skill.explicitRemovalOccurrences.length > 0) {
+          for (const occ of skill.explicitRemovalOccurrences) {
+            candidateRemovals.push({
+              targetPath: path.resolve(occ.entryPath),
+              expectedEntryKind: occ.entryKind,
+              ...(occ.readerTargetIds[0] ? { preferredTarget: occ.readerTargetIds[0] } : {}),
+              preferredRootKind: occ.rootKind,
+              ...(occ.linkText !== undefined ? { expectedLinkText: occ.linkText } : {}),
+            });
+          }
+        } else {
+          for (const observed of skill.observedTargetPaths ?? []) {
+            if (enabledSet.has(observed.target)) {
+              candidateRemovals.push({
+                targetPath: path.resolve(observed.targetPath),
+                preferredTarget: observed.target,
+              });
+            }
+          }
+          const skillOwnership = await this.resolveLocalImportTargetOwnership(skill.skillPath);
+          if (skillOwnership && enabledSet.has(skillOwnership.target)) {
+            candidateRemovals.push({
+              targetPath: path.resolve(skill.skillPath),
+              preferredTarget: skillOwnership.target,
+              preferredRootKind: skillOwnership.rootKind,
+            });
+          }
+        }
+
+        for (const candidate of candidateRemovals) {
+          const ownership = await this.resolveLocalImportTargetOwnership(candidate.targetPath);
+          if (!ownership) {
+            continue;
+          }
+          const physicalKey = await this.physicalEntryKey(candidate.targetPath);
+          if (replaceablePaths.has(physicalKey) || protectedPhysicalKeys.has(physicalKey)) {
+            continue;
+          }
+          const stats = await fs.lstat(candidate.targetPath).catch(() => undefined);
+          if (!stats) continue;
+          if (candidate.expectedEntryKind === "symlink" && !stats.isSymbolicLink()) {
+            return fail({
+              code: "CANDIDATE_STALE",
+              message: `Expected symlink at '${candidate.targetPath}' was replaced by a non-symlink before removal.`,
+            });
+          }
+          if (candidate.expectedEntryKind === "directory" && (!stats.isDirectory() || stats.isSymbolicLink())) {
+            return fail({
+              code: "CANDIDATE_STALE",
+              message: `Expected directory at '${candidate.targetPath}' was replaced before removal.`,
+            });
+          }
+          if (stats.isSymbolicLink()) {
+            const actualLinkText = await fs.readlink(candidate.targetPath).catch(() => undefined);
+            if (candidate.expectedLinkText !== undefined && actualLinkText !== candidate.expectedLinkText) {
+              return fail({
+                code: "CANDIDATE_STALE",
+                message: `External symlink at '${candidate.targetPath}' changed before removal.`,
+              });
+            }
+            const resolved = await fs.realpath(candidate.targetPath).catch(() => undefined);
+            const actualHash = resolved
+              ? await hashDirectory(resolved, { symlinkPolicy: "preserve-safe" }).catch(() => undefined)
+              : undefined;
+            if (actualHash !== skill.expectedContentHash) {
+              return fail({
+                code: "CANDIDATE_STALE",
+                message: `External symlink content at '${candidate.targetPath}' changed before removal.`,
+              });
+            }
+            replaceablePaths.set(physicalKey, {
+              targetPath: candidate.targetPath,
+              isSymlink: true,
+              target: candidate.preferredTarget ?? ownership.target,
+              rootKind: candidate.preferredRootKind ?? ownership.rootKind,
+              expectedContentHash: skill.expectedContentHash,
+              ...(actualLinkText !== undefined ? { expectedLinkText: actualLinkText } : {}),
+            });
+          } else if (stats.isDirectory() && backedUpPhysicalPaths.has(physicalKey)) {
+            const actualHash = await hashDirectory(candidate.targetPath, { symlinkPolicy: "preserve-safe" }).catch(() => undefined);
+            if (actualHash !== skill.expectedContentHash) {
+              return fail({
+                code: "CANDIDATE_STALE",
+                message: `External directory '${candidate.targetPath}' changed before removal.`,
+              });
+            }
+            replaceablePaths.set(physicalKey, {
+              targetPath: candidate.targetPath,
+              isSymlink: false,
+              target: candidate.preferredTarget ?? ownership.target,
+              rootKind: candidate.preferredRootKind ?? ownership.rootKind,
+              expectedContentHash: skill.expectedContentHash,
+            });
+          }
+        }
+      }
+    }
+
+    return ok({ cleanActions, replaceablePaths });
   }
 
   private async clearReplaceableUnmanagedTargets(
-    replaceablePaths: ReadonlyMap<string, { targetPath: string; isSymlink: boolean }>,
-  ): Promise<void> {
+    replaceablePaths: ReadonlyMap<string, {
+      targetPath: string;
+      isSymlink: boolean;
+      expectedContentHash?: string;
+      expectedLinkText?: string;
+    }>,
+  ): Promise<Result<void>> {
     for (const entry of replaceablePaths.values()) {
-      if (!(await pathExists(entry.targetPath))) {
+      const stats = await fs.lstat(entry.targetPath).catch(() => undefined);
+      if (!stats) {
         continue;
       }
       if (entry.isSymlink) {
+        if (!stats.isSymbolicLink()) {
+          return fail({
+            code: "CANDIDATE_STALE",
+            message: `Expected symlink at '${entry.targetPath}' changed before unlink.`,
+          });
+        }
+        if (entry.expectedLinkText !== undefined) {
+          const actualLinkText = await fs.readlink(entry.targetPath).catch(() => undefined);
+          if (actualLinkText !== entry.expectedLinkText) {
+            return fail({
+              code: "CANDIDATE_STALE",
+              message: `Symlink target at '${entry.targetPath}' changed before unlink.`,
+            });
+          }
+        }
         await fs.unlink(entry.targetPath);
       } else {
+        if (!stats.isDirectory() || stats.isSymbolicLink()) {
+          return fail({
+            code: "CANDIDATE_STALE",
+            message: `Expected directory at '${entry.targetPath}' changed before removal.`,
+          });
+        }
+        if (entry.expectedContentHash) {
+          const actualHash = await hashDirectory(entry.targetPath, { symlinkPolicy: "preserve-safe" }).catch(() => undefined);
+          if (actualHash !== entry.expectedContentHash) {
+            return fail({
+              code: "CANDIDATE_STALE",
+              message: `Directory content at '${entry.targetPath}' changed before removal.`,
+            });
+          }
+        }
         await removePath(entry.targetPath);
       }
     }
+    return ok(undefined);
   }
 
   private async physicalEntryKey(targetPath: string): Promise<string> {
@@ -4591,24 +6055,41 @@ export class SkillFlowApp {
   private async scanLocalImportGroupsImpl(
     localPath?: string,
     includeSecurityScan = false,
-  ): Promise<Result<{ localScanGroups: LocalScanGroup[] }>> {
+  ): Promise<Result<{ localScanGroups: LocalScanGroup[]; scanRevision: string }>> {
     try {
-      const { manifest, lockFile } = await this.readRuntimeAuthorityView();
+      const { manifest, lockFile, preferences } = await this.readRuntimeAuthorityView();
+      const ignoredOccurrenceFingerprints = await this.readIgnoredLocalScanFingerprints();
+      const availableTargets = new Set(await this.getAvailableTargets());
       const scanned = localPath
-        ? await this.scanSingleLocalImportSkill(localPath, manifest, lockFile)
+        ? await this.scanSingleLocalImportSkill(localPath, manifest, lockFile, preferences.customTargets)
         : await this.workspaceBootstrapService.scanUnmanagedLocalSkills(
           manifest,
           lockFile,
           undefined,
-          { includeHashMatchedExternalCopies: true },
+          {
+            includeHashMatchedExternalCopies: true,
+            ignoredOccurrenceFingerprints,
+            customTargets: preferences.customTargets,
+          },
         );
-      let localScanGroups = await this.buildLocalScanGroups(scanned, manifest, lockFile, Boolean(localPath));
+      let localScanGroups = await this.buildLocalScanGroups(
+        scanned,
+        manifest,
+        lockFile,
+        Boolean(localPath),
+        availableTargets,
+      );
       if (includeSecurityScan) {
         localScanGroups = await this.attachLocalSecurityScans(localScanGroups);
       }
 
+      const sortedGroups = localScanGroups.sort((left, right) => left.title.localeCompare(right.title));
+      const scanRevision = this.computeLocalScanRevision(sortedGroups, manifest, lockFile, ignoredOccurrenceFingerprints);
+      const groupsWithRevision = sortedGroups.map((group) => ({ ...group, scanRevision }));
+
       return ok({
-        localScanGroups: localScanGroups.sort((left, right) => left.title.localeCompare(right.title)),
+        localScanGroups: groupsWithRevision,
+        scanRevision,
       });
     } catch (error) {
       return fail({
@@ -4618,33 +6099,71 @@ export class SkillFlowApp {
     }
   }
 
+  private computeLocalScanRevision(
+    groups: LocalScanGroup[],
+    manifest: ManifestFile,
+    lockFile: LockFile,
+    ignoredFingerprints: ReadonlySet<string>,
+  ): string {
+    const hash = crypto.createHash("sha256");
+    const occurrenceFingerprints: string[] = [];
+    for (const group of groups) {
+      for (const skill of group.skills) {
+        for (const variant of skill.variants) {
+          for (const occ of variant.occurrences ?? []) {
+            occurrenceFingerprints.push(`${group.id}\0${skill.id}\0${variant.id}\0${occ.fingerprint}`);
+          }
+        }
+      }
+    }
+    occurrenceFingerprints.sort();
+    for (const fp of occurrenceFingerprints) {
+      hash.update(`${fp}\n`);
+    }
+    const ignoredSorted = [...ignoredFingerprints].sort();
+    hash.update(`ignored:${ignoredSorted.join(",")}\n`);
+    hash.update(`sources:${manifest.sources.map((s) => `${s.id}:${s.updatedAt}`).sort().join(",")}\n`);
+    hash.update(`projections:${lockFile.projections.filter((p) => p.status === "active").map((p) => `${p.sourceId}:${p.leafId}:${p.target}:${p.targetPath}`).sort().join(",")}\n`);
+    return `rev:${hash.digest("hex").slice(0, 24)}`;
+  }
+
   private async attachLocalSecurityScans(groups: LocalScanGroup[]): Promise<LocalScanGroup[]> {
     const result: LocalScanGroup[] = [];
     for (const group of groups) {
       const skills: LocalScanGroup["skills"] = [];
+      const groupSummaries: Array<{ key: string; summary: SecurityScanSummary }> = [];
       for (const skill of group.skills) {
         const variants: LocalScanSkillVariant[] = [];
         for (const variant of skill.variants) {
+          let summary: SecurityScanSummary;
           try {
             const report = await this.securityScanner.scanSkillDirectory(variant.path);
-            variants.push({ ...variant, securityScan: this.securityScanner.summary(report) });
+            summary = this.securityScanner.summary(report);
           } catch {
-            variants.push({
-              ...variant,
-              securityScan: {
-                status: "failed",
-                coverage: "partial",
-                warningCount: 1,
-                noteCount: 0,
-                rootContentHash: variant.contentHash,
-                scannerRevision: this.securityScanner.scannerRevision,
-              },
-            });
+            summary = {
+              status: "failed",
+              coverage: "partial",
+              warningCount: 1,
+              noteCount: 0,
+              rootContentHash: variant.contentHash,
+              scannerRevision: this.securityScanner.scannerRevision,
+            };
+          }
+          variants.push({ ...variant, securityScan: summary });
+          if (variant.importable) {
+            groupSummaries.push({ key: `${variant.id}:${variant.contentHash}`, summary });
           }
         }
         skills.push({ ...skill, variants });
       }
-      result.push({ ...group, skills });
+      const aggregatedSecurityScan = this.aggregateSecuritySummaries(groupSummaries.map((item) => item.summary));
+      const securityDigest = this.computeLocalScanSecurityDigest(groupSummaries);
+      result.push({
+        ...group,
+        skills,
+        ...(aggregatedSecurityScan ? { securityScan: aggregatedSecurityScan } : {}),
+        ...(securityDigest ? { securityDigest } : {}),
+      });
     }
     return result;
   }
@@ -4653,6 +6172,7 @@ export class SkillFlowApp {
     localPath: string,
     manifest: ManifestFile,
     lockFile: LockFile,
+    customTargets?: PreferencesFile["customTargets"],
   ): Promise<LocalSkillScanResult[]> {
     const resolvedPath = await this.resolveLocalImportSkillPath(localPath);
     if (!resolvedPath) {
@@ -4663,7 +6183,10 @@ export class SkillFlowApp {
       manifest,
       lockFile,
       undefined,
-      { includeHashMatchedExternalCopies: true },
+      {
+        includeHashMatchedExternalCopies: true,
+        ...(customTargets ? { customTargets } : {}),
+      },
     );
     const matchedUnmanagedSkill = unmanagedSkills.find((skill) => skill.path === resolvedPath);
     if (matchedUnmanagedSkill) {
@@ -4673,14 +6196,42 @@ export class SkillFlowApp {
     const metadata = await this.readLocalImportSkillMetadata(path.join(resolvedPath, "SKILL.md"));
     const displayName = path.basename(resolvedPath);
     const observedTargets = await this.detectLocalImportObservedTargets(resolvedPath);
+    const contentHash = await hashDirectory(resolvedPath, { symlinkPolicy: "preserve-safe" });
+    const lstat = await fs.lstat(resolvedPath).catch(() => undefined);
+    const entryKind: "directory" | "symlink" = lstat?.isSymbolicLink() ? "symlink" : "directory";
+    const linkText = entryKind === "symlink" ? await fs.readlink(resolvedPath).catch(() => undefined) : undefined;
+    const fingerprint = computeLocalScanOccurrenceFingerprint({
+      entryPath: resolvedPath,
+      entryKind,
+      ...(linkText !== undefined ? { linkText } : {}),
+      contentHash,
+    });
+    const rootKind: "primary" | "compatibility" | "shared" =
+      observedTargets[0]?.rootKind === "shared"
+        ? "shared"
+        : observedTargets[0]?.rootKind === "compatibility"
+          ? "compatibility"
+          : "primary";
     return [{
-      candidateId: `candidate:${crypto.createHash("sha256").update(`${resolvedPath}\n${await hashDirectory(resolvedPath, { symlinkPolicy: "preserve-safe" })}`, "utf8").digest("hex")}`,
+      candidateId: `candidate:${crypto.createHash("sha256").update(`${resolvedPath}\n${contentHash}`, "utf8").digest("hex")}`,
       path: resolvedPath,
       displayName,
       sourceId: deriveSourceId(resolvedPath),
-      contentHash: await hashDirectory(resolvedPath, { symlinkPolicy: "preserve-safe" }),
+      contentHash,
       importedFromTargets: observedTargets.map((target) => target.target),
       observedTargets,
+      occurrences: [{
+        occurrenceId: computeLocalScanOccurrenceId(fingerprint),
+        entryPath: resolvedPath,
+        realPath: resolvedPath,
+        entryKind,
+        ...(linkText !== undefined ? { linkText } : {}),
+        contentHash,
+        rootPath: observedTargets[0]?.rootPath ?? path.dirname(resolvedPath),
+        rootKind,
+        readerTargetIds: uniqueNonEmptyStrings(observedTargets.map((target) => target.target)),
+        fingerprint,
+      }],
       sharedRoots: [],
       suggestedTargetIds: [...new Set(observedTargets.map((target) => target.target))],
       title: metadata.title || displayName,
@@ -4748,6 +6299,7 @@ export class SkillFlowApp {
     manifest: ManifestFile,
     lockFile?: LockFile,
     explicitLocalPath = false,
+    availableTargets?: ReadonlySet<DeploymentTargetId>,
   ): Promise<LocalScanGroup[]> {
     const agentsSkillLock = await readAgentsSkillLock();
     const homeDir = path.resolve(process.env.HOME ?? os.homedir());
@@ -4766,6 +6318,7 @@ export class SkillFlowApp {
         skill: LocalSkillScanResult;
         matchKind?: "exact" | "name-drift";
         matchedSourceId?: string;
+        matchedLeafId?: string;
         alreadyManaged: boolean;
       }>;
     };
@@ -4840,6 +6393,7 @@ export class SkillFlowApp {
             skill,
             matchKind: l1.matchKind,
             matchedSourceId: l1.matchedSourceId,
+            ...(l1.matchedLeafId ? { matchedLeafId: l1.matchedLeafId } : {}),
             alreadyManaged: false,
           },
         );
@@ -5084,7 +6638,7 @@ export class SkillFlowApp {
     // merging into `trycua/cua` when `cua-driver` established the `trycua/cua` bucket).
     await this.corroborateUnsortedBucketsWithDiscoveredGitRepos(buckets);
 
-    return [...buckets.values()].map((bucket) => this.finalizeLocalScanGroup(bucket));
+    return [...buckets.values()].map((bucket) => this.finalizeLocalScanGroup(bucket, availableTargets, manifest));
   }
 
   private async corroborateUnsortedBucketsWithDiscoveredGitRepos(
@@ -5344,9 +6898,11 @@ export class SkillFlowApp {
     skill: LocalSkillScanResult,
     manifest: ManifestFile,
     lockFile?: LockFile,
-  ): { matchedSourceId: string; matchKind: "exact" | "name-drift" } | undefined {
+  ): { matchedSourceId: string; matchKind: "exact" | "name-drift"; matchedLeafId?: string } | undefined {
     const exactMatches = new Set<string>(skill.matchedInstalledSourceIds ?? []);
     const nameMatches = new Set<string>(skill.matchedInstalledByNameSourceIds ?? []);
+    const exactLeafIdsBySource = new Map<string, Set<string>>();
+    const nameLeafIdsBySource = new Map<string, Set<string>>();
 
     if (lockFile) {
       const eligibleSourceIds = new Set(
@@ -5373,6 +6929,9 @@ export class SkillFlowApp {
         if (!leaf.valid || !eligibleSourceIds.has(leaf.sourceId)) continue;
         if (skill.contentHash && leaf.contentHash === skill.contentHash) {
           exactMatches.add(leaf.sourceId);
+          const set = exactLeafIdsBySource.get(leaf.sourceId) ?? new Set<string>();
+          set.add(leaf.id);
+          exactLeafIdsBySource.set(leaf.sourceId, set);
           continue;
         }
         const leafNames = [leaf.linkName, leaf.name, leaf.title]
@@ -5380,12 +6939,18 @@ export class SkillFlowApp {
           .map((value) => value.trim().toLowerCase());
         if (leafNames.some((leafName) => skillNames.has(leafName))) {
           nameMatches.add(leaf.sourceId);
+          const set = nameLeafIdsBySource.get(leaf.sourceId) ?? new Set<string>();
+          set.add(leaf.id);
+          nameLeafIdsBySource.set(leaf.sourceId, set);
         }
       }
     }
 
     if (exactMatches.size === 1) {
-      return { matchedSourceId: [...exactMatches][0]!, matchKind: "exact" };
+      const matchedSourceId = [...exactMatches][0]!;
+      const leafIds = exactLeafIdsBySource.get(matchedSourceId);
+      const matchedLeafId = leafIds && leafIds.size === 1 ? [...leafIds][0] : undefined;
+      return { matchedSourceId, matchKind: "exact", ...(matchedLeafId ? { matchedLeafId } : {}) };
     }
     if (exactMatches.size > 1) {
       // Ambiguous exact match across multiple installed groups -> fall through for disambiguation.
@@ -5394,7 +6959,10 @@ export class SkillFlowApp {
 
     const driftOnlyMatches = [...nameMatches].filter((sourceId) => !exactMatches.has(sourceId));
     if (driftOnlyMatches.length === 1) {
-      return { matchedSourceId: driftOnlyMatches[0]!, matchKind: "name-drift" };
+      const matchedSourceId = driftOnlyMatches[0]!;
+      const leafIds = nameLeafIdsBySource.get(matchedSourceId);
+      const matchedLeafId = leafIds && leafIds.size === 1 ? [...leafIds][0] : undefined;
+      return { matchedSourceId, matchKind: "name-drift", ...(matchedLeafId ? { matchedLeafId } : {}) };
     }
     return undefined;
   }
@@ -5500,21 +7068,26 @@ export class SkillFlowApp {
     return undefined;
   }
 
-  private finalizeLocalScanGroup(bucket: {
-    id: string;
-    title: string;
-    provenance?: LocalScanProvenance;
-    commitStrategy?: LocalScanCommitStrategy;
-    autoTag?: string;
-    rootPath?: string;
-    alreadyManagedGroup?: boolean;
-    entries: Array<{
-      skill: LocalSkillScanResult;
-      matchKind?: "exact" | "name-drift";
-      matchedSourceId?: string;
-      alreadyManaged: boolean;
-    }>;
-  }): LocalScanGroup {
+  private finalizeLocalScanGroup(
+    bucket: {
+      id: string;
+      title: string;
+      provenance?: LocalScanProvenance;
+      commitStrategy?: LocalScanCommitStrategy;
+      autoTag?: string;
+      rootPath?: string;
+      alreadyManagedGroup?: boolean;
+      entries: Array<{
+        skill: LocalSkillScanResult;
+        matchKind?: "exact" | "name-drift";
+        matchedSourceId?: string;
+        matchedLeafId?: string;
+        alreadyManaged: boolean;
+      }>;
+    },
+    availableTargets?: ReadonlySet<DeploymentTargetId>,
+    manifest?: ManifestFile,
+  ): LocalScanGroup {
     // Step 3-4: Group variants PER SKILL so multiple distinct skills in one group
     // are NEVER misclassified as version-conflict.
     const entriesBySkillKey = new Map<string, typeof bucket.entries>();
@@ -5539,22 +7112,44 @@ export class SkillFlowApp {
           : "local-only";
       const isNameDrift = skillEntries.some((entry) => entry.matchKind === "name-drift");
       const matchedSourceId = firstEntry.matchedSourceId;
-      const matchKind = firstEntry.matchKind;
+      const matchedLeafId = firstEntry.matchedLeafId;
+      const matchKind = isNameDrift ? "name-drift" : firstEntry.matchKind;
 
       const variantsByHash = new Map<string, LocalScanSkillVariant>();
       for (const entry of skillEntries) {
+        const entryOccurrences = entry.skill.occurrences ?? [];
         const existing = variantsByHash.get(entry.skill.contentHash);
-        if (existing && (existing.importable || entry.alreadyManaged)) {
+        if (existing) {
+          const mergedByOccId = new Map<string, LocalScanOccurrence>();
+          for (const occ of [...(existing.occurrences ?? []), ...entryOccurrences]) {
+            const prev = mergedByOccId.get(occ.occurrenceId);
+            if (prev) {
+              mergedByOccId.set(occ.occurrenceId, {
+                ...prev,
+                readerTargetIds: uniqueNonEmptyStrings([...prev.readerTargetIds, ...occ.readerTargetIds]),
+              });
+            } else {
+              mergedByOccId.set(occ.occurrenceId, occ);
+            }
+          }
+          variantsByHash.set(entry.skill.contentHash, {
+            ...existing,
+            importable: existing.importable || !entry.alreadyManaged,
+            occurrences: [...mergedByOccId.values()],
+          });
           continue;
         }
         variantsByHash.set(entry.skill.contentHash, {
           id: `${skillId}:${entry.skill.contentHash}`,
           candidateId: entry.skill.candidateId,
           ...(entry.matchKind ? { matchKind: entry.matchKind } : {}),
+          ...(entry.matchedSourceId ? { matchedSourceId: entry.matchedSourceId } : {}),
+          ...(entry.matchedLeafId ? { matchedLeafId: entry.matchedLeafId } : {}),
           path: entry.skill.path,
           contentHash: entry.skill.contentHash,
           selectedByDefault: false,
           importable: !entry.alreadyManaged,
+          occurrences: [...entryOccurrences],
         });
       }
       const variants = [...variantsByHash.values()];
@@ -5574,6 +7169,7 @@ export class SkillFlowApp {
         variants,
         selectionRequired: skillStatus === "version-conflict" || isNameDrift,
         ...(matchedSourceId ? { matchedSourceId } : {}),
+        ...(matchedLeafId ? { matchedLeafId } : {}),
         ...(matchKind ? { matchKind } : {}),
         candidateIds: uniqueNonEmptyStrings(skillEntries.map((entry) => entry.skill.candidateId)),
       });
@@ -5587,16 +7183,46 @@ export class SkillFlowApp {
         ? "version-conflict"
         : "local-only";
 
-    const sourcePaths = new Map<string, ReturnType<typeof this.localScanSourcePath>>();
+    const sourcePaths = new Map<string, LocalScanSourcePath>();
     for (const entry of bucket.entries) {
-      const sourcePath = this.localScanSourcePath(entry.skill, entry.alreadyManaged);
-      sourcePaths.set(`${sourcePath.path}:${sourcePath.contentHash}`, sourcePath);
+      const occurrences = entry.skill.occurrences ?? [];
+      const key = `${entry.skill.path}:${entry.skill.contentHash}`;
+      const existing = sourcePaths.get(key);
+      const rawTargets = occurrences.length > 0
+        ? uniqueNonEmptyStrings(occurrences.flatMap((occ) => occ.readerTargetIds))
+        : entry.skill.importedFromTargets;
+      const filteredTargets = availableTargets
+        ? rawTargets.filter((t) => availableTargets.has(t))
+        : rawTargets;
+      const effectiveTargets = filteredTargets.length > 0 ? filteredTargets : rawTargets;
+      if (existing) {
+        const mergedTargets = uniqueNonEmptyStrings([...(existing.targets ?? []), ...effectiveTargets]);
+        sourcePaths.set(key, {
+          ...existing,
+          ...(mergedTargets[0] ? { target: mergedTargets[0] } : {}),
+          ...(mergedTargets.length > 0 ? { targets: mergedTargets } : {}),
+          alreadyManaged: existing.alreadyManaged && entry.alreadyManaged,
+        });
+      } else {
+        const firstOcc = occurrences[0];
+        sourcePaths.set(key, {
+          path: entry.skill.path,
+          ...(firstOcc ? { entryPath: firstOcc.entryPath, entryKind: firstOcc.entryKind, rootKind: firstOcc.rootKind } : {}),
+          kind: this.localScanSourceKind(entry.skill),
+          ...(effectiveTargets[0] ? { target: effectiveTargets[0] } : {}),
+          ...(effectiveTargets.length > 0 ? { targets: effectiveTargets } : {}),
+          contentHash: entry.skill.contentHash,
+          alreadyManaged: entry.alreadyManaged,
+        });
+      }
     }
 
     const importChoices = this.buildLocalScanImportChoicesForGroup(
       bucket,
       skills,
       groupStatus,
+      availableTargets,
+      manifest,
     );
 
     return {
@@ -5616,12 +7242,26 @@ export class SkillFlowApp {
     bucket: {
       id: string;
       rootPath?: string;
+      provenance?: LocalScanProvenance;
       entries: Array<{ skill: LocalSkillScanResult; matchedSourceId?: string }>;
     },
     skills: LocalScanSkill[],
     status: LocalScanGroupStatus,
+    availableTargets?: ReadonlySet<DeploymentTargetId>,
+    manifest?: ManifestFile,
   ): LocalScanImportChoice[] {
     if (status === "already-managed") return [];
+    const filterTargets = (targets: DeploymentTargetId[]): DeploymentTargetId[] => {
+      const unique = uniqueNonEmptyStrings(targets);
+      if (!availableTargets || availableTargets.size === 0) return unique;
+      return unique.filter((target) => availableTargets.has(target));
+    };
+    const installedOverlapTargets: DeploymentTargetId[] = (() => {
+      if (bucket.provenance?.tier !== "L1-installed" || !manifest) return [];
+      const installedBinding = manifest.bindings[bucket.provenance.matchedSourceId];
+      if (!installedBinding) return [];
+      return filterTargets(bindingTargets(installedBinding));
+    })();
     if (status === "version-conflict") {
       return skills.flatMap(({ id, variants }) => variants.flatMap(variant => {
         if (!variant.importable) return [];
@@ -5637,25 +7277,39 @@ export class SkillFlowApp {
           variant: "single-source" as const,
           detectedSkills: [this.localScanDetectedSkill(picked)],
           selectedSkills: this.importSkillSelectionsForRepoPaths([picked.displayName]),
-          enabledTargets: uniqueNonEmptyStrings(copies.flatMap(({ skill }) => skill.importedFromTargets)),
+          enabledTargets: filterTargets(copies.flatMap(({ skill }) => skill.importedFromTargets)),
         }];
       }));
     }
     const representativeBySkillKey = new Map<string, LocalSkillScanResult>();
-    const observedTargets = new Set<DeploymentTargetId>();
+    const primaryTargets = new Set<DeploymentTargetId>();
+    const allObservedTargets = new Set<DeploymentTargetId>();
     for (const entry of bucket.entries) {
       const key = this.localScanPerSkillKey(entry.skill);
       if (!representativeBySkillKey.has(key)) {
         representativeBySkillKey.set(key, entry.skill);
       }
+      for (const occ of entry.skill.occurrences ?? []) {
+        for (const target of occ.readerTargetIds) {
+          allObservedTargets.add(target);
+          if (occ.rootKind === "primary") {
+            primaryTargets.add(target);
+          }
+        }
+      }
       for (const target of entry.skill.importedFromTargets) {
-        observedTargets.add(target);
+        allObservedTargets.add(target);
       }
     }
     const uniqueSkills = [...representativeBySkillKey.values()];
     const first = uniqueSkills[0];
     const rootPath = bucket.rootPath ?? first?.path ?? "";
     const hasSelectionRequired = skills.some((skill) => skill.selectionRequired);
+    const defaultEnabledTargets = installedOverlapTargets.length > 0
+      ? installedOverlapTargets
+      : filterTargets(
+          primaryTargets.size > 0 ? [...primaryTargets] : [...allObservedTargets],
+        );
 
     return [{
       scanId: first?.sourceId ?? bucket.id,
@@ -5669,7 +7323,7 @@ export class SkillFlowApp {
         : this.importSkillSelectionsForRepoPaths(
             uniqueSkills.map((skill) => skill.displayName),
           ),
-      enabledTargets: [...observedTargets],
+      enabledTargets: defaultEnabledTargets,
     }];
   }
 
@@ -6241,31 +7895,56 @@ export class SkillFlowApp {
 
   private async resolveLocalImportTargetOwnership(
     localSkillPath: string,
-  ): Promise<{ target: DeploymentTargetId; rootPath: string } | undefined> {
+  ): Promise<{ target: DeploymentTargetId; rootPath: string; rootKind: "primary" | "compatibility" | "shared" } | undefined> {
     const { preferences } = await this.stateStore.readState();
     const detectedRoots = await Promise.all(
       this.createAdaptersForPreferences(preferences).map(async (adapter) => {
         const detection = await adapter.detect();
-        return { target: adapter.target, rootPath: path.resolve(detection.rootPath) };
+        return { target: adapter.target, rootPath: path.resolve(detection.rootPath), rootKind: "primary" as const };
       }),
     );
-    const candidates = [
+    const rootTargetCounts = new Map<string, Set<DeploymentTargetId>>();
+    const allScanCandidates: Array<{ target: DeploymentTargetId; rootPath: string; isCompat: boolean }> = [];
+    for (const target of TARGET_ORDER) {
+      const compatRoots = new Set(
+        TARGET_DEFINITIONS[target].compatReadRootCandidates.map((item) => path.resolve(item)),
+      );
+      for (const rootPath of getTargetScanRoots(target).map((item) => path.resolve(item))) {
+        const set = rootTargetCounts.get(rootPath) ?? new Set<DeploymentTargetId>();
+        set.add(target);
+        rootTargetCounts.set(rootPath, set);
+        allScanCandidates.push({ target, rootPath, isCompat: compatRoots.has(rootPath) });
+      }
+    }
+    for (const custom of preferences.customTargets ?? []) {
+      if (!custom.globalPath?.trim()) continue;
+      const rootPath = path.resolve(expandHomePath(custom.globalPath));
+      const set = rootTargetCounts.get(rootPath) ?? new Set<DeploymentTargetId>();
+      set.add(custom.id);
+      rootTargetCounts.set(rootPath, set);
+      allScanCandidates.push({ target: custom.id, rootPath, isCompat: false });
+    }
+    const candidates: Array<{ target: DeploymentTargetId; rootPath: string; rootKind: "primary" | "compatibility" | "shared" }> = [
       ...detectedRoots,
-      ...TARGET_ORDER.flatMap((target) =>
-        getTargetScanRoots(target).map((rootPath) => ({
-          target,
-          rootPath: path.resolve(rootPath),
-        })),
-      ),
+      ...allScanCandidates.map((entry) => ({
+        target: entry.target,
+        rootPath: entry.rootPath,
+        rootKind: ((rootTargetCounts.get(entry.rootPath)?.size ?? 0) > 1
+          ? "shared"
+          : entry.isCompat
+            ? "compatibility"
+            : "primary") as "primary" | "compatibility" | "shared",
+      })),
     ];
+    const resolvedInput = path.resolve(localSkillPath);
     for (const candidate of candidates) {
       const root = candidate.rootPath;
-      if (isPathInside(root, localSkillPath)) {
+      if (path.dirname(resolvedInput) === root) {
         return candidate;
       }
       const resolvedRoot = await fs.realpath(root).catch(() => root);
-      const resolvedLocalSkillPath = await fs.realpath(localSkillPath).catch(() => localSkillPath);
-      if (isPathInside(resolvedRoot, resolvedLocalSkillPath)) {
+      const resolvedParent = await fs.realpath(path.dirname(resolvedInput)).catch(() => path.dirname(resolvedInput));
+      if (resolvedParent === resolvedRoot) {
         return candidate;
       }
     }

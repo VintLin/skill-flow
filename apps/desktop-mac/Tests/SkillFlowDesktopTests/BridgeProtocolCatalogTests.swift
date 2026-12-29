@@ -26,6 +26,7 @@ final class BridgeProtocolCatalogTests: XCTestCase {
             "commit-import-source",
             "import-source",
             "absorb-local-scan-skill",
+            "resolve-local-scan-group",
             "external-update",
             "add",
             "check-updates",

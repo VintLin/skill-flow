@@ -366,6 +366,41 @@ final class PerformanceOptimizationTests: XCTestCase {
         XCTAssertTrue(
             afterToggle.first(where: { $0.id == "alpha" })?.targets.first(where: { $0.id == "claude-code" })?.isEnabled == true
         )
+
+        // Identical / empty enrichment batch does not bump groupCardsCacheRevision
+        let beforeNoOpEnrichmentRevision = model.groupCardsCacheRevision
+        model.applyCachedGroupCardEnrichment(["groupCardEnrichmentBySourceId": ["alpha": [:]]])
+        _ = model.groupCards
+        XCTAssertEqual(model.groupCardsCacheRevision, beforeNoOpEnrichmentRevision)
+
+        // Incremental enrichment patch updates only the targeted card's metadata and preserves skills/targets
+        model.applyCachedGroupCardEnrichment([
+            "groupCardEnrichmentBySourceId": [
+                "alpha": [
+                    "groupPath": "/tmp/alpha-checkout",
+                    "sourceMetadata": ["data": ["starCount": 420]],
+                ]
+            ]
+        ])
+        let afterEnrichment = model.groupCards
+        XCTAssertGreaterThan(model.groupCardsCacheRevision, beforeNoOpEnrichmentRevision)
+        let enrichedAlpha = try XCTUnwrap(afterEnrichment.first(where: { $0.id == "alpha" }))
+        XCTAssertEqual(enrichedAlpha.groupPath, "/tmp/alpha-checkout")
+        XCTAssertEqual(enrichedAlpha.stats.starCount, 420)
+        XCTAssertTrue(enrichedAlpha.targets.first(where: { $0.id == "claude-code" })?.isEnabled == true)
+
+        // Relocating groupPath while enrichment is buffered must keep the newest groupPath after flush
+        model.applyCachedGroupCardEnrichment([
+            "groupCardEnrichmentBySourceId": [
+                "alpha": [
+                    "groupPath": "/tmp/alpha-relocated",
+                ]
+            ]
+        ])
+        model.flushPendingEnrichmentPayloadsIfNeeded()
+        let relocatedAlpha = try XCTUnwrap(model.groupCards.first(where: { $0.id == "alpha" }))
+        XCTAssertEqual(relocatedAlpha.groupPath, "/tmp/alpha-relocated")
+        XCTAssertEqual(relocatedAlpha.stats.starCount, 420)
     }
 
     func testWorkspaceMemoryStoreCacheSeesIndependentExternalAtomicReplacementAndPreservesUnderWriteLock() throws {

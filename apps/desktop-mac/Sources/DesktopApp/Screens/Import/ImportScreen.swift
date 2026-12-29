@@ -105,6 +105,40 @@ struct ImportScreen: View {
                 .transition(.opacity)
                 .zIndex(60)
             }
+
+            if let confirmation = screenState.driftConfirmation {
+                ZStack {
+                    Color.black.opacity(theme == .dark ? 0.35 : 0.18)
+                        .ignoresSafeArea()
+                        .contentShape(Rectangle())
+                        .onTapGesture {
+                            container.cancelDriftConfirmation()
+                        }
+
+                    driftConfirmationDialog(confirmation)
+                        .frame(maxWidth: 440)
+                        .shadow(color: AppTheme.softShadow(for: theme), radius: 18, y: 8)
+                }
+                .transition(.opacity)
+                .zIndex(61)
+            }
+
+            if let batchReview = screenState.batchReviewConfirmation {
+                ZStack {
+                    Color.black.opacity(theme == .dark ? 0.35 : 0.18)
+                        .ignoresSafeArea()
+                        .contentShape(Rectangle())
+                        .onTapGesture {
+                            container.cancelBatchReviewConfirmation()
+                        }
+
+                    batchReviewConfirmationDialog(batchReview)
+                        .frame(maxWidth: 480)
+                        .shadow(color: AppTheme.softShadow(for: theme), radius: 18, y: 8)
+                }
+                .transition(.opacity)
+                .zIndex(62)
+            }
         }
     }
 
@@ -180,10 +214,14 @@ struct ImportScreen: View {
     ) -> some View {
         let selectableCards = container.selectableLocalScanCards(from: cards)
         let selectedCards = container.selectedLocalScanCards(from: cards)
+        let cleanableCards = isOverlap ? container.cleanableOverlapCards(from: cards) : []
+        let primaryReadyCards = container.actionablePrimaryLocalScanCards(from: cards)
         let isAllSelected = container.isAllLocalScanCardsSelected(from: cards)
         let hasSelection = !selectedCards.isEmpty
         let isBatchBusy = screenState.isRunningLocalScanBatch
         let canAct = hasSelection && !isBatchBusy
+        let canCleanup = !cleanableCards.isEmpty && !isBatchBusy
+        let canPrimaryAct = !primaryReadyCards.isEmpty && !isBatchBusy
 
         VStack(alignment: .leading, spacing: 10) {
             HStack {
@@ -228,6 +266,7 @@ struct ImportScreen: View {
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
+                        .disabled(isBatchBusy)
                         .fixedSize(horizontal: true, vertical: false)
                     }
 
@@ -235,7 +274,9 @@ struct ImportScreen: View {
 
                     if !selectableCards.isEmpty {
                         Button {
-                            container.ignoreSelectedLocalScanCards(from: cards)
+                            Task {
+                                await container.ignoreSelectedLocalScanCards(from: cards)
+                            }
                         } label: {
                             Text(
                                 hasSelection
@@ -263,19 +304,33 @@ struct ImportScreen: View {
                         .fixedSize(horizontal: true, vertical: false)
 
                         if isOverlap {
+                            let isCleaningNow = isBatchBusy && screenState.localScanBatchAction == .cleanup
                             Button {
                                 Task {
                                     await container.cleanupSelectedOverlapCards(from: cards)
                                 }
                             } label: {
-                                Text(
-                                    hasSelection
-                                        ? t("import.local.batch.cleanup_count", selectedCards.count)
-                                        : t("import.local.batch.cleanup")
-                                )
+                                HStack(spacing: 5) {
+                                    if isCleaningNow {
+                                        ProgressView()
+                                            .controlSize(.mini)
+                                            .scaleEffect(0.75)
+                                    }
+                                    Text(
+                                        isCleaningNow
+                                            ? t(
+                                                "import.local.batch.cleaning_progress",
+                                                screenState.localScanBatchCompletedCount,
+                                                max(1, screenState.localScanBatchTotalCount)
+                                            )
+                                            : (!cleanableCards.isEmpty
+                                                ? t("import.local.batch.cleanup_count", cleanableCards.count)
+                                                : t("import.local.batch.cleanup"))
+                                    )
+                                }
                                 .font(.system(size: 11.5, weight: .medium))
                                 .foregroundStyle(
-                                    canAct
+                                    (canCleanup || isCleaningNow)
                                         ? AppTheme.textPrimary(for: theme)
                                         : AppTheme.textMuted(for: theme).opacity(0.6)
                                 )
@@ -290,25 +345,48 @@ struct ImportScreen: View {
                                 }
                             }
                             .buttonStyle(.plain)
-                            .disabled(!canAct)
+                            .disabled(!canCleanup)
                             .fixedSize(horizontal: true, vertical: false)
-                            .help(t("import.local.batch.cleanup_help"))
+                            .help(
+                                (hasSelection && cleanableCards.isEmpty)
+                                    ? t("import.local.batch.cleanup_disabled_drift_help")
+                                    : t("import.local.batch.cleanup_help")
+                            )
                         }
 
+                        let isPrimaryRunningNow = isBatchBusy
+                            && ((isOverlap && screenState.localScanBatchAction == .takeover)
+                                || (!isOverlap && screenState.localScanBatchAction == .import))
                         Button {
                             Task {
-                                await container.importSelectedLocalScanCards(from: cards)
+                                await container.importSelectedLocalScanCards(from: cards, isOverlap: isOverlap)
                             }
                         } label: {
-                            Text(
-                                isOverlap
-                                    ? (hasSelection
-                                        ? t("import.local.batch.takeover_count", selectedCards.count)
-                                        : t("import.local.batch.takeover"))
-                                    : (hasSelection
-                                        ? t("import.local.batch.import_count", selectedCards.count)
-                                        : t("import.local.batch.import"))
-                            )
+                            HStack(spacing: 5) {
+                                if isPrimaryRunningNow {
+                                    ProgressView()
+                                        .controlSize(.mini)
+                                        .scaleEffect(0.75)
+                                        .tint(AppTheme.pageBackground(for: theme))
+                                }
+                                Text(
+                                    isPrimaryRunningNow
+                                        ? t(
+                                            isOverlap
+                                                ? "import.local.batch.taking_over_progress"
+                                                : "import.local.batch.importing_progress",
+                                            screenState.localScanBatchCompletedCount,
+                                            max(1, screenState.localScanBatchTotalCount)
+                                        )
+                                        : (isOverlap
+                                            ? (!primaryReadyCards.isEmpty
+                                                ? t("import.local.batch.takeover_count", primaryReadyCards.count)
+                                                : t("import.local.batch.takeover"))
+                                            : (!primaryReadyCards.isEmpty
+                                                ? t("import.local.batch.import_count", primaryReadyCards.count)
+                                                : t("import.local.batch.import")))
+                                )
+                            }
                             .font(.system(size: 11.5, weight: .semibold))
                             .foregroundStyle(AppTheme.pageBackground(for: theme))
                             .lineLimit(1)
@@ -316,12 +394,12 @@ struct ImportScreen: View {
                             .frame(height: 28)
                             .background(
                                 AppTheme.brand(for: accent, in: theme)
-                                    .opacity(canAct ? 1.0 : 0.42)
+                                    .opacity((canPrimaryAct || isPrimaryRunningNow) ? 1.0 : 0.42)
                             )
                             .clipShape(RoundedRectangle(cornerRadius: 7))
                         }
                         .buttonStyle(.plain)
-                        .disabled(!canAct)
+                        .disabled(!canPrimaryAct)
                         .fixedSize(horizontal: true, vertical: false)
                         .help(t(isOverlap ? "import.local.batch.takeover_help" : "import.local.discovery.manage_help"))
                     }
@@ -568,6 +646,156 @@ struct ImportScreen: View {
         .equatable()
     }
 
+    private func batchReviewConfirmationDialog(_ review: LocalScanBatchReviewConfirmation) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 8) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(AppTheme.statusWarning(for: theme))
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(t("import.local.batch_review.title", review.items.count))
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(AppTheme.textPrimary(for: theme))
+                    Text(t("import.local.batch_review.subtitle"))
+                        .font(.system(size: 11, weight: .regular))
+                        .foregroundStyle(AppTheme.textMuted(for: theme))
+                }
+            }
+
+            ScrollView(.vertical, showsIndicators: false) {
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(review.items) { item in
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(item.cardTitle)
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(AppTheme.textPrimary(for: theme))
+                            if item.warningCount > 0 {
+                                Text(t("import.local.batch_review.security_line", item.warningCount))
+                                    .font(.system(size: 11, weight: .regular))
+                                    .foregroundStyle(AppTheme.statusWarning(for: theme))
+                            }
+                            if !item.driftedSkillTitles.isEmpty {
+                                Text(t("import.local.batch_review.drift_line", item.driftedSkillTitles.joined(separator: "、")))
+                                    .font(.system(size: 11, weight: .regular))
+                                    .foregroundStyle(AppTheme.textMuted(for: theme))
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(9)
+                        .background(AppTheme.pageBackground(for: theme))
+                        .clipShape(RoundedRectangle(cornerRadius: 7))
+                    }
+                }
+            }
+            .frame(maxHeight: 220)
+
+            HStack(spacing: 8) {
+                Spacer(minLength: 0)
+                Button {
+                    container.cancelBatchReviewConfirmation()
+                } label: {
+                    Text(t("import.local.drift.cancel"))
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(AppTheme.textPrimary(for: theme))
+                        .padding(.horizontal, 12)
+                        .frame(height: 30)
+                        .background(AppTheme.surface(for: theme))
+                        .clipShape(RoundedRectangle(cornerRadius: 7))
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 7)
+                                .stroke(AppTheme.cardBorder(for: theme), lineWidth: 0.5)
+                        }
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    container.confirmBatchReviewConfirmation()
+                } label: {
+                    Text(t("import.local.batch_review.confirm"))
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(AppTheme.pageBackground(for: theme))
+                        .padding(.horizontal, 14)
+                        .frame(height: 30)
+                        .background(AppTheme.brand(for: accent, in: theme))
+                        .clipShape(RoundedRectangle(cornerRadius: 7))
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(18)
+        .background(AppTheme.surface(for: theme))
+        .clipShape(RoundedRectangle(cornerRadius: 12))
+        .overlay {
+            RoundedRectangle(cornerRadius: 12)
+                .stroke(AppTheme.cardBorder(for: theme), lineWidth: 0.75)
+        }
+    }
+
+    private func driftConfirmationDialog(_ confirmation: LocalScanDriftConfirmation) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 8) {
+                Image(systemName: "arrow.triangle.2.circlepath.circle.fill")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(AppTheme.statusWarning(for: theme))
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(t("import.local.drift.title"))
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(AppTheme.textPrimary(for: theme))
+                    Text(confirmation.cardTitle)
+                        .font(.system(size: 11, weight: .regular))
+                        .foregroundStyle(AppTheme.textMuted(for: theme))
+                        .lineLimit(1)
+                }
+            }
+
+            Text(t("import.local.drift.body", confirmation.driftedSkillTitles.joined(separator: "、")))
+                .font(.system(size: 12, weight: .regular))
+                .foregroundStyle(AppTheme.textMuted(for: theme))
+                .fixedSize(horizontal: false, vertical: true)
+
+            HStack(spacing: 8) {
+                Spacer(minLength: 0)
+                Button {
+                    container.cancelDriftConfirmation()
+                } label: {
+                    Text(t("import.local.drift.cancel"))
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(AppTheme.textPrimary(for: theme))
+                        .padding(.horizontal, 12)
+                        .frame(height: 30)
+                        .background(AppTheme.surface(for: theme))
+                        .clipShape(RoundedRectangle(cornerRadius: 7))
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 7)
+                                .stroke(AppTheme.cardBorder(for: theme), lineWidth: 0.5)
+                        }
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    container.confirmDriftConfirmation()
+                } label: {
+                    Text(t("import.local.drift.confirm"))
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(AppTheme.pageBackground(for: theme))
+                        .padding(.horizontal, 14)
+                        .frame(height: 30)
+                        .background(AppTheme.brand(for: accent, in: theme))
+                        .clipShape(RoundedRectangle(cornerRadius: 7))
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(18)
+        .background(AppTheme.surface(for: theme))
+        .clipShape(RoundedRectangle(cornerRadius: 12))
+        .overlay {
+            RoundedRectangle(cornerRadius: 12)
+                .stroke(AppTheme.cardBorder(for: theme), lineWidth: 0.75)
+        }
+    }
+
     private func securityReviewDialog(_ card: ImportViewModel.Card) -> some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 8) {
@@ -754,7 +982,10 @@ struct ImportScreen: View {
             LazyVGrid(columns: gridColumns, spacing: 12) {
                 ForEach(cards) { card in
                     if isLocalScanMode {
-                        localDiscoveryCard(card, phase: importPhases[card.id])
+                        localDiscoveryCard(
+                            card,
+                            phase: screenState.localScanCardPhases[card.id] ?? importPhases[card.id]
+                        )
                     } else {
                         importCard(card, phase: importPhases[card.id])
                             .task(id: Self.skillDetailsPrefetchTaskKey(for: card)) {
@@ -782,13 +1013,17 @@ struct ImportScreen: View {
         let selectedSkillIds = Set(ImportSkillSelectionResolver.selectedSkillIds(for: card.skills, draft: draft))
         let enabledTargetIds = Set(draft.enabledTargetIds)
         let allPaths: [String] = {
+            let occurrencePaths = card.localDetectedSkills.flatMap(\.entryPaths)
+            if !occurrencePaths.isEmpty {
+                return Array(NSOrderedSet(array: occurrencePaths)) as? [String] ?? occurrencePaths
+            }
             let candidatePaths = matchedCandidates.map(\.path)
             if !candidatePaths.isEmpty {
                 return Array(NSOrderedSet(array: candidatePaths)) as? [String] ?? candidatePaths
             }
             return card.locator.isEmpty ? [] : [card.locator]
         }()
-        let primaryPath = matchedCandidates.flatMap(\.sharedRoots).first ?? allPaths.first
+        let primaryPath = allPaths.first ?? matchedCandidates.flatMap(\.sharedRoots).first
         let provenanceSubtitle = localScanProvenanceSubtitle(for: card)
         let descriptionText = provenanceSubtitle
             ?? matchedCandidates.first?.description.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
@@ -854,6 +1089,9 @@ struct ImportScreen: View {
         let isL1InstalledMatch = card.localProvenance?.tier == "L1"
             || card.localProvenance?.tier == "L1-installed"
         let isActionDisabled = card.isInstalledLocally
+            || screenState.isRunningLocalScanBatch
+            || (!card.skills.isEmpty && selectedSkillIds.isEmpty)
+            || draft.enabledTargetIds.isEmpty
             || effectiveScan?.status == "failed"
             || (card.requiresLocalVariantSelection && container.selectedLocalChoice(for: card) == nil)
         let resolvableGitLocator = LocalScanTakeoverMode.resolvableGitLocator(from: card.localProvenance)
@@ -923,15 +1161,15 @@ struct ImportScreen: View {
                 let latest = container.latestCard(id: card.id, fallback: card)
                 container.toggleAllTargets(for: latest)
             },
-            actionButtonTitle: card.isInstalledLocally ? t("import.local.discovery.managed_badge") : nil,
+            actionButtonTitle: nil,
             actionButtonHelpText: card.isInstalledLocally
-                ? t("import.local.discovery.managed_badge")
+                ? t(isL1InstalledMatch ? "import.local.discovery.taken_over_badge" : "import.local.discovery.managed_badge")
                 : t("import.local.discovery.manage_help"),
             actionButtonIcon: .checkmark,
             isActionButtonDisabled: isActionDisabled,
             onActionButton: card.isInstalledLocally ? {} : nil,
             selectionChecked: card.isInstalledLocally ? nil : isChecked,
-            isSelectionDisabled: isActionDisabled,
+            isSelectionDisabled: isActionDisabled || screenState.isRunningLocalScanBatch,
             onToggleSelection: card.isInstalledLocally
                 ? nil
                 : {
@@ -963,8 +1201,12 @@ struct ImportScreen: View {
         guard let provenance = card.localProvenance else { return nil }
         switch provenance.tier {
         case "L1", "L1-installed":
+            let driftedCount = card.localDetectedSkills.filter { $0.importable && $0.matchKind == "name-drift" }.count
             if let label = provenance.label?.nonEmpty ?? provenance.matchedSourceId?.nonEmpty {
-                return t("import.local.provenance.l1_takeover_named", label)
+                if driftedCount > 0 {
+                    return t("import.local.provenance.l1_takeover_named_drift", label, driftedCount)
+                }
+                return t("import.local.provenance.l1_takeover_named_exact", label)
             }
             return t("import.local.provenance.l1_takeover")
         case "L2", "L2-installer":

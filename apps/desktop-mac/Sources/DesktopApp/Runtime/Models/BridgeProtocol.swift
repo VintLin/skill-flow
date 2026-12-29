@@ -31,6 +31,7 @@ enum BridgeCommand: String, Codable, Sendable, CaseIterable {
     case adoptExternalSource = "adopt-external-source"
     case migrateExternalSkill = "migrate-external-skill"
     case absorbLocalScanSkill = "absorb-local-scan-skill"
+    case resolveLocalScanGroup = "resolve-local-scan-group"
     case configureExternalSource = "configure-external-source"
     case externalStatus = "external-status"
     case externalUpdate = "external-update"
@@ -106,6 +107,7 @@ extension BridgeCommand {
              .importSource,
              .migrateExternalSkill,
              .absorbLocalScanSkill,
+             .resolveLocalScanGroup,
              .confirmPortableSyncCommit,
              .update,
              .syncProjectScope,
@@ -170,6 +172,7 @@ extension BridgeCommand {
              .commitImportSource,
              .importSource,
              .absorbLocalScanSkill,
+             .resolveLocalScanGroup,
              .externalUpdate,
              .add,
              .checkUpdates,

@@ -309,7 +309,7 @@ final class ImportViewModelTests: XCTestCase {
         XCTAssertEqual(card.headerMetaLine, "Source: 2 agent paths")
         XCTAssertEqual(card.targets.map(\.id), ["codex", "cursor"])
         XCTAssertEqual(card.targets.filter(\.selectedByDefault).map(\.id), ["codex", "cursor"])
-        XCTAssertEqual(card.targets.filter(\.isLocked).map(\.id), ["codex", "cursor"])
+        XCTAssertEqual(card.targets.filter(\.isLocked).map(\.id), [])
         XCTAssertTrue(card.requiresLocalVariantSelection)
     }
 
@@ -380,7 +380,7 @@ final class ImportViewModelTests: XCTestCase {
 
         XCTAssertEqual(card.targets.map(\.id), ["codex", "cursor"])
         XCTAssertEqual(card.targets.filter(\.selectedByDefault).map(\.id), ["codex", "cursor"])
-        XCTAssertEqual(card.targets.filter(\.isLocked).map(\.id), ["cursor"])
+        XCTAssertEqual(card.targets.filter(\.isLocked).map(\.id), [])
     }
 
     func testLocalScanCardIncludesSourceTargetsWhenNoFallbackTargetsAreVisible() {
@@ -414,7 +414,7 @@ final class ImportViewModelTests: XCTestCase {
 
         XCTAssertEqual(card.targets.map(\.id), ["cursor"])
         XCTAssertEqual(card.targets.filter(\.selectedByDefault).map(\.id), ["cursor"])
-        XCTAssertEqual(card.targets.filter(\.isLocked).map(\.id), ["cursor"])
+        XCTAssertEqual(card.targets.filter(\.isLocked).map(\.id), [])
     }
 
     func testLocalScanCardWithLocalChoiceRemainsImportableWithoutDefaultSelection() {
