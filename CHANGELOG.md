@@ -4,6 +4,20 @@ All notable changes to `skill-flow` will be documented in this file.
 
 ## Unreleased
 
+## v1.10.2 - 2026-12-29
+
+### Fixed
+
+- **Complete "Agent 已有" (Local Agent Scan) Overhaul & Reliability Fixes**:
+  - Replaced legacy per-candidate absorption with an atomic group-level `resolve-local-scan-group` command backed by unified `LocalScanOccurrence` tracking across primary, compatibility, and shared Agent directories (including symlinks).
+  - Eliminated post-takeover "bounce-back" where managed groups reappeared in Local Scan by verifying physical occurrence cleanup, preserving recovery-journal ownership across compatibility/shared roots, persisting cross-process idempotency receipts (`local-scan-receipts.json`), and storing fingerprint-based ignores in `desktop.json`.
+  - Closed destructive edge cases: blocked empty skill selections and empty deploy target sets, enforced server-side matched-leaf validation (L1–L4.5) and UTF-8 byte-order security digest parity across TS and Swift, re-verified entry kind and directory hash immediately prior to removal, fixed Git-conversion lock reentrancy deadlock, isolated per-leaf deploy targets on partial selections, and forced refresh on unverified post-scan states.
+- **Improved "Agent 已有" UX & Smart Controls**:
+  - Aligned L1 overlap cards' default enabled Agents with their existing Home `manifest.bindings` instead of auto-checking unrelated shared-root Agents.
+  - Surfaced exact vs. local-drift status directly in L1 card subtitles (`内容一致` / `含 N 项差异`), consolidated batch security + drift prompts into a single snapshot-bound pre-flight confirmation dialog, replaced capsule status badges with 28×28 rounded-square indicators, and automatically gated Cleanup/Take Over buttons when no cleanable exact copies or enabled target Agents are selected.
+- **Home Scroll, Hover Recovery & Enrichment Correctness**:
+  - Fixed scroll-wheel axis lock sticking, added automatic hover recovery once vertical scrolling settles, kept 120ms enrichment batching from overwriting fresher `groupPath` or re-adding removed sources, keyed Home prefetch to the actual visible source IDs, synchronized horizontal skill-row expansion closures, and scoped wheel monitoring to the owning window.
+
 ## v1.10.1 - 2026-12-28
 
 ### Fixed
