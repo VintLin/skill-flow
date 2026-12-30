@@ -874,7 +874,6 @@ describe.sequential("import page flow", () => {
       status: "local-only",
       provenance: { tier: "L5-unsorted" },
       commitStrategy: "individual-sources-with-tag",
-      autoTag: "local-imported",
       sourcePaths: [{
         path: localPath,
         kind: "target-agent",

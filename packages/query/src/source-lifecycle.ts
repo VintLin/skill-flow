@@ -1,3 +1,5 @@
+import crypto from "node:crypto";
+import fs from "node:fs/promises";
 import { normalizedRelativePath, resolveLeafGroupOwner } from "@skill-flow/core-engine/services/group-projection-service";
 import type { SkillRouterPlan } from "@skill-flow/core-engine/services/skill-router";
 import path from "node:path";
@@ -5,7 +7,7 @@ import type {
   ChannelAdapter,
 } from "@skill-flow/integration/adapters/channel-adapters";
 import { fail, ok } from "@skill-flow/integration/utils/result";
-import { isPathInside, pathExists, removePath } from "@skill-flow/integration/utils/fs";
+import { ensureDir, hashDirectory, isPathInside, pathExists, removePath } from "@skill-flow/integration/utils/fs";
 import type {
   DeploymentTargetId,
   DraftBinding,
@@ -17,17 +19,22 @@ import type {
   PreferencesFile,
   Result,
   ProjectScope,
+  SourceRemovalDisposition,
   SourceUpdateResult,
   SourceUpdateResultItem,
   SourceUpdateProgress,
   Warning,
 } from "@skill-flow/domain/types";
+import { BackupStore } from "@skill-flow/core-engine/services/backup-store";
 import { ExternalSourceLifecycle } from "@skill-flow/core-engine/services/external-source-lifecycle";
 import {
   ProtectedGroupOperationService,
 } from "@skill-flow/core-engine/services/protected-group-operation-service";
 import { SecurityScanner } from "@skill-flow/core-engine/services/security-scanner";
-import { SourceAuthorityService } from "@skill-flow/core-engine/services/source-authority-service";
+import {
+  SourceAuthorityService,
+  type PreservedSourceBackup,
+} from "@skill-flow/core-engine/services/source-authority-service";
 import {
   SourceCheckoutService,
   validateLiveLocalPath,
@@ -51,10 +58,16 @@ type AddSourceLifecycleResult = {
   projected: boolean;
 };
 
+export type SourceUninstallOptions = {
+  disposition?: SourceRemovalDisposition;
+};
+
 export type SourceUninstallResult = {
   removed: string[];
   removedRefs: Array<{ id: string; locator: string; displayName: string }>;
   warnings: string[];
+  preservedBackups?: PreservedSourceBackup[];
+  restoredPaths?: Array<{ sourceId: string; restoredPath: string }>;
 };
 export type SourceRepairStateResult = {
   repairedSourceIds: string[];
@@ -63,6 +76,7 @@ export type SourceRepairStateResult = {
 
 type SourceLifecycleDependencies = {
   stateStore: StateStore;
+  backupStore?: BackupStore;
   sourceAuthorityService: SourceAuthorityService;
   sourceCheckoutService?: SourceCheckoutService;
   securityScanner?: SecurityScanner;
@@ -141,15 +155,55 @@ export class SourceLifecycle {
     );
   }
 
-  async uninstall(sourceIds: string[]): Promise<Result<SourceUninstallResult>> {
+  async uninstall(
+    sourceIds: string[],
+    options: SourceUninstallOptions = {},
+  ): Promise<Result<SourceUninstallResult>> {
     const {
       stateStore,
+      backupStore,
       deploymentReconciler,
       createAdaptersForPreferences,
       sourceAuthorityService,
     } = this.dependencies;
     const state = await stateStore.readState();
     const warnings: string[] = [];
+    const uninstallTxId = `uninstall-${process.pid}-${crypto.randomUUID()}`;
+    const resolvedBackupStore = backupStore ?? new BackupStore({
+      rootPath: path.join(stateStore.rootPath, "backups"),
+    });
+
+    // Preflight: preserve managed local checkouts BEFORE touching any target projections.
+    for (const sourceId of sourceIds) {
+      const source = state.manifest.sources.find((item) => item.id === sourceId);
+      const lock = state.lockFile.sources[sourceId];
+      if (
+        source?.kind === "local"
+        && source.ownership !== "external"
+        && lock?.ownership !== "external"
+        && source.localMode !== "live"
+        && lock?.localMode !== "live"
+        && lock?.localPath
+        && await pathExists(lock.localPath)
+      ) {
+        try {
+          await resolvedBackupStore.archive({
+            sourceId,
+            scope: "source-checkout",
+            originalPath: lock.localPath,
+            reason: "pre-remove",
+            retentionClass: "pinned",
+            transactionId: uninstallTxId,
+          });
+        } catch (error) {
+          return fail({
+            code: "SOURCE_BACKUP_FAILED",
+            message: `Refusing to remove local source '${sourceId}' because preserving its files failed: ${String(error)}`,
+          });
+        }
+      }
+    }
+
     const removedRefs = sourceIds
       .map((sourceId) => state.manifest.sources.find((source) => source.id === sourceId))
       .filter((source): source is ManifestFile["sources"][number] => Boolean(source))
@@ -166,6 +220,10 @@ export class SourceLifecycle {
     });
 
     for (const sourceId of sourceIds) {
+      const sourceLock = state.lockFile.sources[sourceId];
+      const checkoutRoot = sourceLock?.localPath
+        ? await fs.realpath(sourceLock.localPath).catch(() => path.resolve(sourceLock.localPath))
+        : undefined;
       const projections = state.lockFile.projections.filter(
         (projection) => projection.sourceId === sourceId,
       );
@@ -191,6 +249,44 @@ export class SourceLifecycle {
             )
           );
           if (!hasPersistentOwner) {
+            const stat = await fs.lstat(projection.targetPath).catch(() => undefined);
+            if (stat?.isSymbolicLink() && checkoutRoot) {
+              const resolvedTarget = await fs.realpath(projection.targetPath).catch(async () => {
+                const rawLink = await fs.readlink(projection.targetPath);
+                return path.resolve(path.dirname(projection.targetPath), rawLink);
+              });
+              if (resolvedTarget !== checkoutRoot && !isPathInside(checkoutRoot, resolvedTarget)) {
+                warnings.push(
+                  `Refusing to remove symlink at ${projection.targetPath} because it points outside managed checkout ${checkoutRoot}.`,
+                );
+                continue;
+              }
+            } else if (stat && !stat.isSymbolicLink()) {
+              let shouldPreserveTarget = projection.strategy === "symlink";
+              if (!shouldPreserveTarget && projection.strategy === "copy" && stat.isDirectory()) {
+                const leaf = state.lockFile.leafInventory.find((item) => item.id === projection.leafId);
+                if (leaf?.contentHash) {
+                  const currentHash = await hashDirectory(projection.targetPath, {
+                    symlinkPolicy: "preserve-safe",
+                  }).catch(() => undefined);
+                  if (currentHash && currentHash !== leaf.contentHash) {
+                    shouldPreserveTarget = true;
+                  }
+                }
+              }
+              if (shouldPreserveTarget) {
+                await resolvedBackupStore.archive({
+                  sourceId: projection.sourceId,
+                  leafId: projection.leafId,
+                  scope: projection.projectId ? "project-target" : "global-target",
+                  originalPath: projection.targetPath,
+                  target: projection.target,
+                  reason: "changed-here",
+                  retentionClass: "pinned",
+                  transactionId: uninstallTxId,
+                });
+              }
+            }
             await removePath(projection.targetPath);
           }
         } catch (error) {
@@ -214,7 +310,10 @@ export class SourceLifecycle {
 
     let removed;
     try {
-      removed = await sourceAuthorityService.removeSource(sourceIds);
+      removed = await sourceAuthorityService.removeSource(sourceIds, {
+        transactionId: uninstallTxId,
+        ...(options.disposition ? { disposition: options.disposition } : {}),
+      });
     } catch (error) {
       return fail({
         code: "GROUP_DELETE_INCOMPLETE",
@@ -225,9 +324,54 @@ export class SourceLifecycle {
       return fail(removed.errors, removed.warnings);
     }
 
+    const restoredPaths: Array<{ sourceId: string; restoredPath: string }> = [];
+    const restorationWarnings: Warning[] = [];
+    if (options.disposition === "restore-original" && removed.data.preservedBackups?.length) {
+      for (const preserved of removed.data.preservedBackups) {
+        const ref = removedRefs.find((item) => item.id === preserved.sourceId);
+        const targetOriginalPath = ref?.locator;
+        if (
+          !targetOriginalPath
+          || !path.isAbsolute(targetOriginalPath)
+          || isPathInside(stateStore.rootPath, targetOriginalPath)
+        ) {
+          restorationWarnings.push({
+            code: "LOCAL_RESTORE_PATH_UNSAFE",
+            message: `Preserved backup ${preserved.backupId} for '${preserved.sourceId}', but original path '${targetOriginalPath ?? ""}' is not eligible for automatic restore.`,
+          });
+          continue;
+        }
+        if (await pathExists(targetOriginalPath)) {
+          restorationWarnings.push({
+            code: "LOCAL_RESTORE_PATH_OCCUPIED",
+            message: `Preserved backup ${preserved.backupId} for '${preserved.sourceId}', but '${targetOriginalPath}' already exists.`,
+          });
+          continue;
+        }
+        try {
+          await ensureDir(path.dirname(targetOriginalPath));
+          await fs.cp(preserved.backupPath, targetOriginalPath, { recursive: true, dereference: false });
+          restoredPaths.push({ sourceId: preserved.sourceId, restoredPath: targetOriginalPath });
+        } catch (error) {
+          restorationWarnings.push({
+            code: "LOCAL_RESTORE_FAILED",
+            message: `Preserved backup ${preserved.backupId} for '${preserved.sourceId}', but restoring '${targetOriginalPath}' failed: ${String(error)}`,
+          });
+        }
+      }
+    }
+
     return ok(
-      { removed: removed.data.removed, removedRefs, warnings },
-      [...importedCleanupWarnings, ...removed.warnings],
+      {
+        removed: removed.data.removed,
+        removedRefs,
+        warnings,
+        ...(removed.data.preservedBackups?.length
+          ? { preservedBackups: removed.data.preservedBackups }
+          : {}),
+        ...(restoredPaths.length > 0 ? { restoredPaths } : {}),
+      },
+      [...importedCleanupWarnings, ...removed.warnings, ...restorationWarnings],
     );
   }
 

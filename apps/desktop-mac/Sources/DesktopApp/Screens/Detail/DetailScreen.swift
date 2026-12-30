@@ -457,34 +457,43 @@ struct DetailScreen: View {
                 )
             }
         }
-        .confirmationDialog(
-            t("virtual_group.linked_source.uninstall.confirm_title"),
-            isPresented: Binding(
-                get: { linkedSourceToUninstall != nil },
-                set: { if !$0 { linkedSourceToUninstall = nil } }
-            ),
-            titleVisibility: .visible
-        ) {
-            Button(t("group_card.action.delete"), role: .destructive) {
-                guard let target = linkedSourceToUninstall else { return }
-                linkedSourceToUninstall = nil
-                Task {
-                    await container.onDeleteLinkedSource?(target.sourceId)
-                }
-            }
-            Button(t("settings.action.cancel"), role: .cancel) {
-                linkedSourceToUninstall = nil
-            }
-        } message: {
+        .overlay {
             if let target = linkedSourceToUninstall {
-                Text(
-                    t(
-                        "virtual_group.linked_source.uninstall.confirm_message",
-                        target.displayName,
-                        detail?.title ?? groupId,
-                        target.assignedLeafCount
+                ZStack {
+                    Color.black.opacity(theme == .dark ? 0.35 : 0.18)
+                        .ignoresSafeArea()
+                        .contentShape(Rectangle())
+                        .onTapGesture {
+                            linkedSourceToUninstall = nil
+                        }
+
+                    SourceDeleteConfirmationDialog(
+                        title: t("virtual_group.linked_source.uninstall.confirm_title"),
+                        message: t(
+                            "virtual_group.linked_source.uninstall.confirm_message",
+                            target.displayName,
+                            detail?.title ?? groupId,
+                            target.assignedLeafCount
+                        ),
+                        sourceLocator: target.locator,
+                        isManagedLocalSource: target.kind.lowercased() == "local" && !target.isLiveLocalSource,
+                        theme: theme,
+                        accent: accent,
+                        locale: locale,
+                        onCancel: {
+                            linkedSourceToUninstall = nil
+                        },
+                        onConfirm: { disposition in
+                            linkedSourceToUninstall = nil
+                            Task {
+                                await container.onDeleteLinkedSource?(target.sourceId, disposition)
+                            }
+                        }
                     )
-                )
+                    .frame(maxWidth: 380)
+                    .shadow(color: AppTheme.softShadow(for: theme), radius: 18, y: 8)
+                }
+                .transition(.opacity)
             }
         }
         .alert(

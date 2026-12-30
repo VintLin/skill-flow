@@ -82,7 +82,7 @@ final class DetailScreenContainer {
     var onEditVirtualGroupMembers: ((String) -> Void)?
     var onUpdateLinkedSource: ((String) async -> Void)?
     var onRelocateLinkedSource: ((String, String) async -> Void)?
-    var onDeleteLinkedSource: ((String) async -> Void)?
+    var onDeleteLinkedSource: ((String, SourceRemovalDisposition?) async -> Void)?
     var onOpenGroupDetail: ((String) -> Void)?
     var onUpgradeLegacyCollection: ((String) -> Void)?
     var localGitAssociationForSource: ((String) -> LocalGitAssociationGroup?)?
@@ -138,7 +138,7 @@ final class DetailScreenContainer {
         onEditVirtualGroupMembers: ((String) -> Void)? = nil,
         onUpdateLinkedSource: ((String) async -> Void)? = nil,
         onRelocateLinkedSource: ((String, String) async -> Void)? = nil,
-        onDeleteLinkedSource: ((String) async -> Void)? = nil,
+        onDeleteLinkedSource: ((String, SourceRemovalDisposition?) async -> Void)? = nil,
         onOpenGroupDetail: ((String) -> Void)? = nil,
         onUpgradeLegacyCollection: ((String) -> Void)? = nil,
         localGitAssociationForSource: ((String) -> LocalGitAssociationGroup?)? = nil,

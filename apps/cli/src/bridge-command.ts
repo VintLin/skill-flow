@@ -503,7 +503,19 @@ const bridgeCommandHandlers = {
   uninstall: async (app, request) => {
     const payload = expectObjectPayload(request.payload, "uninstall");
     const sourceIds = parseRequiredStringArray(payload.sourceIds, "uninstall.sourceIds");
-    return runBridgeResult(request, () => app.uninstall(sourceIds), { includeSuccessWarnings: false });
+    const rawDisposition = expectOptionalString(payload.disposition, "disposition", "uninstall");
+    let disposition: "backup" | "restore-original" | "trash" | undefined;
+    if (rawDisposition !== undefined) {
+      if (rawDisposition !== "backup" && rawDisposition !== "restore-original" && rawDisposition !== "trash") {
+        throw new Error("Field 'disposition' must be 'backup', 'restore-original', or 'trash'.");
+      }
+      disposition = rawDisposition;
+    }
+    return runBridgeResult(
+      request,
+      () => app.uninstall(sourceIds, disposition ? { disposition } : {}),
+      { includeSuccessWarnings: false },
+    );
   },
   "upsert-project": async (app, request) => {
     const payload = expectObjectPayload(request.payload, "upsert-project");

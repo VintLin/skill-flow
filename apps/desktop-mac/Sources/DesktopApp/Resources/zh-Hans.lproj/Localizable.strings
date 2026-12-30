@@ -97,6 +97,7 @@
 "import.recommendation.tag.education" = "学习";
 "import.recommendation.tag.knowledge" = "知识管理";
 "import.recommendation.tag.workflow" = "工作流";
+"import.recommendation.tag.local-imported" = "本地导入";
 "import.recommendation.description.anthropics_skills" = "Anthropic 官方技能合集，覆盖文档处理、网页界面、Web 测试、Claude API、MCP Server、GIF 和视觉设计等多类能力。";
 "import.recommendation.description.vercel_labs_agent_skills" = "Vercel 官方整理的前端开发技能包，适合 React、Next.js、移动端和部署相关工作，让 AI 更懂现代前端工程实践。";
 "import.recommendation.description.supabase_agent_skills" = "Supabase 官方数据库技能，适合 Postgres、Supabase、SQL 优化和权限设计，让 AI 给出更靠谱的数据库建议。";
@@ -230,6 +231,14 @@
 "group_card.action.delete_tags" = "删除标签";
 "group_card.action.done_delete_tags" = "取消";
 "group_card.action.delete" = "删除";
+"group_card.delete.confirm.title" = "从 Skill Flow 移除「%@」？";
+"group_card.delete.confirm.message.local_managed" = "将停止向已启用的 Agent 分发此技能组，并从 Skill Flow 移除。移除前会自动将当前本地文件完整备份到 ~/.skillflow/backups。";
+"group_card.delete.confirm.message.local_live" = "将停止向已启用的 Agent 分发此技能组，并从 Skill Flow 取消托管。您的原始本地文件夹不会被修改或删除。";
+"group_card.delete.confirm.message.git" = "将停止向已启用的 Agent 分发此技能组，并移除 Skill Flow 内的本地克隆副本。远程 Git 仓库不会受到影响。";
+"group_card.delete.confirm.message.external" = "将仅从 Skill Flow 中取消跟踪此外部技能组，不会修改或删除外部安装目录。";
+"group_card.delete.confirm.action.backup" = "移除并保留备份（推荐）";
+"group_card.delete.confirm.action.restore" = "移除并还原为独立文件夹";
+"group_card.delete.confirm.action.trash" = "移除并移到废纸篓";
 "import.action.preparing" = "正在准备...";
 "import.action.retry_prepare" = "重试";
 "group_card.loading.downloading" = "正在下载...";
@@ -307,6 +316,9 @@
 "toast.update.summary.needs_review_count" = "待复核 %@";
 "toast.uninstall.no_group_selected" = "卸载失败：未选择分组。";
 "toast.uninstall.success" = "已移除 %@。";
+"toast.uninstall.success.backed_up" = "已移除 %@，当前文件已备份到 ~/.skillflow/backups。";
+"toast.uninstall.success.restored" = "已移除 %@，并已还原为原目录中的独立文件夹。";
+"toast.uninstall.success.trashed" = "已移除 %@，文件已移到废纸篓。";
 "toast.uninstall.failed" = "卸载失败：%@";
 "toast.operation.source_not_found" = "所选分组已不存在。问题码：%@。";
 "toast.operation.collection_not_found" = "所选组合已不存在。问题码：%@。";

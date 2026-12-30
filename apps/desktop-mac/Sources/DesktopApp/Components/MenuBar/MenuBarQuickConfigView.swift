@@ -13,6 +13,7 @@ struct MenuBarQuickConfigView: View {
     @State private var hoveredGroupId: String?
     @State private var hoverExpandTask: Task<Void, Never>?
     @State private var isUpdateDetailPresented = false
+    @State private var sourceToDelete: GroupCardModel?
 
     private let hoverExpandDelay: Duration = .milliseconds(500)
     private var theme: DesktopThemeMode {
@@ -59,7 +60,7 @@ struct MenuBarQuickConfigView: View {
                             },
                             canDelete: !card.isVirtualGroup && !card.isLegacyFrozenCollection,
                             onDelete: {
-                                Task { await viewModel.deleteSource(sourceId: card.id) }
+                                sourceToDelete = card
                             },
                             onToggleSkill: { skillId, enabled in
                                 Task { await viewModel.setSkillEnabled(skillId, enabled: enabled, sourceId: card.id) }
@@ -113,6 +114,40 @@ struct MenuBarQuickConfigView: View {
                 topBar
                 Spacer(minLength: 0)
                 actionBar
+            }
+
+            if let target = sourceToDelete {
+                ZStack {
+                    Color.black.opacity(theme == .dark ? 0.42 : 0.22)
+                        .contentShape(Rectangle())
+                        .onTapGesture {
+                            sourceToDelete = nil
+                        }
+
+                    SourceDeleteConfirmationDialog(
+                        card: target,
+                        theme: theme,
+                        accent: accent,
+                        locale: locale,
+                        isCompact: true,
+                        onCancel: {
+                            sourceToDelete = nil
+                        },
+                        onConfirm: { disposition in
+                            sourceToDelete = nil
+                            Task {
+                                await viewModel.deleteSource(
+                                    sourceId: target.id,
+                                    disposition: disposition
+                                )
+                            }
+                        }
+                    )
+                    .padding(.horizontal, 14)
+                    .shadow(color: AppTheme.softShadow(for: theme), radius: 14, y: 6)
+                }
+                .transition(.opacity)
+                .zIndex(25)
             }
 
             if isUpdateDetailPresented {

@@ -426,8 +426,8 @@ describe.sequential("Phase 2C live source safety, local scan 5-step pipeline, an
         status: "local-only",
         provenance: { tier: "L5-unsorted" },
         commitStrategy: "individual-sources-with-tag",
-        autoTag: "local-imported",
       });
+      expect(group.autoTag).toBeUndefined();
     }
 
     // Commit L5 skills as individual sources with autoTag
@@ -1413,5 +1413,60 @@ describe.sequential("Phase 2C live source safety, local scan 5-step pipeline, an
     } finally {
       await fs.rm(tempOrigin, { recursive: true, force: true });
     }
+  });
+
+  test("planSourceMutation returns removalPlans and uninstall restore-original restores edited local skill as standalone folder", async () => {
+    const app = new SkillFlowApp();
+    const codexSkillDir = path.join(process.env.SKILL_FLOW_TARGET_CODEX!, "solo-restore");
+    await fs.mkdir(codexSkillDir, { recursive: true });
+    await fs.writeFile(path.join(codexSkillDir, "SKILL.md"), skillDoc("solo-restore", "Initial content."), "utf8");
+
+    const scan = await app.scanLocalImportGroups();
+    expect(scan.ok).toBe(true);
+    if (!scan.ok) return;
+    const group = scan.data.localScanGroups.find((g) => g.title === "solo-restore");
+    expect(group).toBeDefined();
+    expect(group?.autoTag).toBeUndefined();
+
+    const absorbed = await app.absorbLocalScanSkill({
+      mode: "individual-sources-with-tag",
+      skills: [{
+        skillPath: group!.skills[0]!.variants[0]!.path,
+        expectedContentHash: group!.skills[0]!.variants[0]!.contentHash,
+        displayName: "solo-restore",
+      }],
+      targetIds: ["codex"],
+    });
+    expect(absorbed.ok).toBe(true);
+    if (!absorbed.ok) return;
+    const sourceId = absorbed.data.absorbedSources[0]!.sourceId;
+    const managedPath = absorbed.data.absorbedSources[0]!.sourcePath;
+
+    // User edits the managed copy after absorption.
+    await fs.writeFile(path.join(managedPath, "SKILL.md"), skillDoc("solo-restore", "Edited while managed."), "utf8");
+
+    const plan = await app.planSourceMutation({ operation: "uninstall", sourceIds: [sourceId] });
+    expect(plan.ok).toBe(true);
+    if (!plan.ok) return;
+    expect(plan.data.removalPlans).toEqual([
+      expect.objectContaining({
+        sourceId,
+        sourceKind: "local",
+        removalPolicy: "preserve-managed",
+        canRestoreOriginal: true,
+      }),
+    ]);
+
+    const removed = await app.uninstall([sourceId], { disposition: "restore-original" });
+    expect(removed.ok).toBe(true);
+    if (!removed.ok) return;
+    expect(removed.data.preservedBackups).toHaveLength(1);
+    expect(removed.data.restoredPaths).toEqual([{ sourceId, restoredPath: await fs.realpath(codexSkillDir) }]);
+
+    // Original path is now a real directory (not a symlink) containing the latest edited content.
+    const stat = await fs.lstat(codexSkillDir);
+    expect(stat.isDirectory()).toBe(true);
+    expect(stat.isSymbolicLink()).toBe(false);
+    await expect(fs.readFile(path.join(codexSkillDir, "SKILL.md"), "utf8")).resolves.toContain("Edited while managed.");
   });
 });

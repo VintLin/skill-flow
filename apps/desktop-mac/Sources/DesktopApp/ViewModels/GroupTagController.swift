@@ -133,6 +133,7 @@ final class GroupTagController {
         "education",
         "knowledge",
         "workflow",
+        "local-imported",
     ]
 
     private struct MigrationCacheKey: Equatable {
@@ -884,7 +885,9 @@ final class GroupTagController {
         guard let tagId = preference.tagId else {
             return preference.title
         }
-        return localizedTitle(forTagID: tagId, locale: locale)
+        let key = "import.recommendation.tag.\(tagId)"
+        let localized = L10n.string(key, locale: locale)
+        return localized == key ? preference.title : localized
     }
 
     private static func tagIdentities(_ preference: GroupTagPreference) -> [String] {

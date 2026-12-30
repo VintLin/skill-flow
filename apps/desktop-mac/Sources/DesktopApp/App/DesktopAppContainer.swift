@@ -221,8 +221,8 @@ final class DesktopAppContainer {
             onRelocateLinkedSource: { [weak mainViewModel] linkedSourceId, newPath in
                 _ = await mainViewModel?.relocateLocalSource(sourceId: linkedSourceId, newPath: newPath)
             },
-            onDeleteLinkedSource: { [weak mainViewModel] linkedSourceId in
-                await mainViewModel?.deleteSource(sourceId: linkedSourceId)
+            onDeleteLinkedSource: { [weak mainViewModel] linkedSourceId, disposition in
+                await mainViewModel?.deleteSource(sourceId: linkedSourceId, disposition: disposition)
             },
             onOpenGroupDetail: { [weak state = resolvedRuntime.state, weak mainViewModel] targetGroupId in
                 state?.view.currentRoute = .detail(sourceId: targetGroupId)

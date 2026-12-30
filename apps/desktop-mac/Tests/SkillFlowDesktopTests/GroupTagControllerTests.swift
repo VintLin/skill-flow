@@ -847,6 +847,44 @@ final class GroupTagControllerTests: XCTestCase {
         )
     }
 
+    func testLocalImportedAutoTagResolvesLocalizedTitle() {
+        let state = DesktopAppState()
+        state.groupTags.tagCollection = GroupTagCollection(tagsByGroupKey: [
+            "source:gemini-app": [
+                GroupTagPreference(title: "local-imported", accentRawValue: "accent", tagId: "local-imported")
+            ]
+        ])
+        let controller = makeController(state: state)
+
+        XCTAssertEqual(
+            controller.resolvedTags(forSourceId: "gemini-app", locale: Locale(identifier: "zh-Hans")).map(\.title),
+            ["本地导入"]
+        )
+        XCTAssertEqual(
+            controller.resolvedTags(forSourceId: "gemini-app", locale: Locale(identifier: "en")).map(\.title),
+            ["Local Import"]
+        )
+        XCTAssertEqual(
+            controller.resolvedTags(forSourceId: "gemini-app", locale: Locale(identifier: "ja")).map(\.title),
+            ["ローカル"]
+        )
+    }
+
+    func testUnknownTagIDFallsBackToPreferenceTitleInsteadOfRawLocalizationKey() {
+        let state = DesktopAppState()
+        state.groupTags.tagCollection = GroupTagCollection(tagsByGroupKey: [
+            "source:custom-auto": [
+                GroupTagPreference(title: "selected-variant", accentRawValue: "accent", tagId: "selected-variant")
+            ]
+        ])
+        let controller = makeController(state: state)
+
+        XCTAssertEqual(
+            controller.resolvedTags(forSourceId: "custom-auto", locale: Locale(identifier: "zh-Hans")).map(\.title),
+            ["selected-variant"]
+        )
+    }
+
     private func makeController(
         state: DesktopAppState = DesktopAppState(),
         recommendations: [ImportRecommendationEntry] = [],

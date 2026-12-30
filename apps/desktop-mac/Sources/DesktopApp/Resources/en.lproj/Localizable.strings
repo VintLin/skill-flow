@@ -97,6 +97,7 @@
 "import.recommendation.tag.education" = "Education";
 "import.recommendation.tag.knowledge" = "Knowledge";
 "import.recommendation.tag.workflow" = "Workflow";
+"import.recommendation.tag.local-imported" = "Local Import";
 "import.recommendation.description.anthropics_skills" = "Anthropic's official skill collection covers document handling, web interfaces, web testing, Claude API work, MCP servers, GIFs, and visual design.";
 "import.recommendation.description.vercel_labs_agent_skills" = "Vercel's official frontend skill pack fits React, Next.js, mobile, and deployment work, and helps AI understand modern frontend engineering practices better.";
 "import.recommendation.description.supabase_agent_skills" = "Supabase's official database skill fits Postgres, Supabase, SQL optimization, and permission design, and helps AI give more reliable database guidance.";
@@ -230,6 +231,14 @@
 "group_card.action.delete_tags" = "Delete Tags";
 "group_card.action.done_delete_tags" = "Cancel";
 "group_card.action.delete" = "Delete";
+"group_card.delete.confirm.title" = "Remove \"%@\" from Skill Flow?";
+"group_card.delete.confirm.message.local_managed" = "Deployments to enabled agents will be removed and this group will be unregistered from Skill Flow. A backup of the current local files will be preserved in ~/.skillflow/backups.";
+"group_card.delete.confirm.message.local_live" = "Deployments to enabled agents will be removed and this group will be unmanaged from Skill Flow. Your original local folder will not be modified or deleted.";
+"group_card.delete.confirm.message.git" = "Deployments to enabled agents will be removed and Skill Flow's local clone will be deleted. The remote Git repository will not be affected.";
+"group_card.delete.confirm.message.external" = "This external group will only be untracked from Skill Flow. Its external installation directory will not be modified or deleted.";
+"group_card.delete.confirm.action.backup" = "Remove & Keep Backup (Recommended)";
+"group_card.delete.confirm.action.restore" = "Remove & Restore Original Folder";
+"group_card.delete.confirm.action.trash" = "Remove & Move to Trash";
 "import.action.preparing" = "Preparing...";
 "import.action.retry_prepare" = "Retry";
 "group_card.loading.downloading" = "Downloading...";
@@ -307,6 +316,9 @@
 "toast.update.summary.needs_review_count" = "Needs review %@";
 "toast.uninstall.no_group_selected" = "Uninstall failed: no group selected.";
 "toast.uninstall.success" = "Removed %@.";
+"toast.uninstall.success.backed_up" = "Removed %@. Current files were backed up to ~/.skillflow/backups.";
+"toast.uninstall.success.restored" = "Removed %@ and restored the original standalone folder.";
+"toast.uninstall.success.trashed" = "Removed %@ and moved files to Trash.";
 "toast.uninstall.failed" = "Uninstall failed: %@";
 "toast.operation.source_not_found" = "The selected group no longer exists. Issue code: %@.";
 "toast.operation.collection_not_found" = "The selected collection no longer exists. Issue code: %@.";

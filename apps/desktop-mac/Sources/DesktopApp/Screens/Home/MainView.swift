@@ -407,6 +407,7 @@ struct MainView: View {
     @State private var organizerSearchQuery = ""
     @State private var addSourceToGroupTarget: GroupCardModel?
     @State private var virtualGroupToDissolve: GroupCardModel?
+    @State private var sourceToDelete: (sourceId: String, card: GroupCardModel)?
     @State private var homeScrollGate = HomeScrollInteractionGate()
     @FocusState private var focusedSearchField: SearchFieldFocus?
     private let importAutoPreviewLimit = 4
@@ -584,6 +585,40 @@ struct MainView: View {
                     }
                     .transition(.opacity)
                     .zIndex(62)
+                }
+
+                if let target = sourceToDelete {
+                    ZStack {
+                        Color.black.opacity(theme == .dark ? 0.35 : 0.18)
+                            .ignoresSafeArea()
+                            .contentShape(Rectangle())
+                            .onTapGesture {
+                                sourceToDelete = nil
+                            }
+
+                        SourceDeleteConfirmationDialog(
+                            card: target.card,
+                            theme: theme,
+                            accent: accent,
+                            locale: locale,
+                            onCancel: {
+                                sourceToDelete = nil
+                            },
+                            onConfirm: { disposition in
+                                sourceToDelete = nil
+                                Task {
+                                    await viewModel.deleteSource(
+                                        sourceId: target.sourceId,
+                                        disposition: disposition
+                                    )
+                                }
+                            }
+                        )
+                        .frame(maxWidth: 380)
+                        .shadow(color: AppTheme.softShadow(for: theme), radius: 18, y: 8)
+                    }
+                    .transition(.opacity)
+                    .zIndex(64)
                 }
 
                 if projectEditorDraft != nil {
@@ -2174,7 +2209,14 @@ struct MainView: View {
         }
         let onDeleteAction: () -> Void = {
             guard !isMultiRepoAuthorGroup else { return }
-            Task { await viewModel.deleteSource(sourceId: primarySourceId) }
+            let targetCard: GroupCardModel
+            if card.isAuthorGroup,
+               let rawCard = viewModel.groupCards.first(where: { $0.id == primarySourceId }) {
+                targetCard = rawCard
+            } else {
+                targetCard = card
+            }
+            sourceToDelete = (sourceId: primarySourceId, card: targetCard)
         }
         let onRelocateAction: (() -> Void)? = (!isMultiRepoAuthorGroup && card.isMissingAvailability)
             ? { presentRelocateLocalFolderPanel(sourceId: primarySourceId) }

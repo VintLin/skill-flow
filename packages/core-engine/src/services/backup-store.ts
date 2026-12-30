@@ -11,6 +11,7 @@ import {
   ensureDir,
   hashDirectory,
   readJsonFile,
+  removePath,
   writeJsonFile,
 } from "@skill-flow/integration/utils/fs";
 
@@ -23,6 +24,7 @@ export type BackupArchiveInput = {
   reason: BackupRecord["reason"];
   transactionId: string;
   originalContentHash?: string;
+  retentionClass?: BackupManifest["retentionClass"];
 };
 
 export type BackupStoreOptions = {
@@ -71,7 +73,18 @@ export class BackupStore {
     const recordPath = contentPath;
 
     await ensureDir(path.dirname(contentPath));
-    await fs.cp(input.originalPath, recordPath, { recursive: stat.isDirectory(), dereference: false });
+    try {
+      await fs.cp(input.originalPath, recordPath, { recursive: stat.isDirectory(), dereference: false });
+      if (currentHash) {
+        const archivedHash = await this.hashPath(recordPath, stat.isDirectory());
+        if (archivedHash !== currentHash) {
+          throw new Error(`Archive integrity check failed for '${input.originalPath}'.`);
+        }
+      }
+    } catch (error) {
+      await removePath(backupPath).catch(() => undefined);
+      throw error;
+    }
     const archivedAt = new Date().toISOString();
     const record: BackupRecord = {
       backupId,
@@ -93,7 +106,7 @@ export class BackupStore {
       sourceId: input.sourceId,
       createdAt: archivedAt,
       records: [record],
-      retentionClass: "normal",
+      retentionClass: input.retentionClass ?? "normal",
     };
     await writeJsonFile(manifestPath, manifest);
     return manifest;

@@ -23,6 +23,20 @@ export type SourceOwnership = "managed" | "external";
 /** How a local source is stored: copied into SkillFlow storage or linked live in-place. */
 export type LocalSourceMode = "copy" | "live";
 
+/** How a managed local copy entered SkillFlow: copied from an external folder, absorbed from an agent directory, or unknown legacy. */
+export type LocalImportMethod = "copied" | "absorbed" | "unknown";
+
+export type SourceRemovalPolicy = "preserve-external" | "preserve-managed" | "remove-reproducible";
+
+export type SourceRemovalDisposition = "backup" | "restore-original" | "trash";
+
+export type SourceCapabilities = {
+  canRefreshFromUpstream: boolean;
+  canProject: boolean;
+  canModifyCheckout: boolean;
+  removalPolicy: SourceRemovalPolicy;
+};
+
 /** Local filesystem / materialization availability state, decoupled from intentional removal. */
 export type SourceAvailabilityStatus = "available" | "missing" | "downloading" | "blocked";
 
@@ -811,6 +825,7 @@ export type SourceSummaryRecord = {
   kind: SourceKind;
   ownership?: SourceOwnership;
   localMode?: LocalSourceMode;
+  localImportMethod?: LocalImportMethod;
   syncId?: string;
   displayName: string;
   originalDisplayName: string;
@@ -827,6 +842,7 @@ export type SourceLockSummaryRecord = {
   kind: SourceKind;
   ownership?: SourceOwnership;
   localMode?: LocalSourceMode;
+  localImportMethod?: LocalImportMethod;
   availability?: SourceAvailabilityStatus;
   duplicateLeafs?: DuplicateLeafRecord[];
   displayName: string;
@@ -1435,6 +1451,7 @@ export type SourceManifestRecord = {
   kind: Exclude<SourceKind, "virtual-group">;
   ownership?: SourceOwnership;
   localMode?: LocalSourceMode;
+  localImportMethod?: LocalImportMethod;
   syncId?: string;
   locator: string;
   canonicalLocator: string;
@@ -1619,6 +1636,7 @@ export type SourceLockRecord = {
   localPath: string;
   ownership?: SourceOwnership;
   localMode?: LocalSourceMode;
+  localImportMethod?: LocalImportMethod;
   availability?: SourceAvailabilityStatus;
   duplicateLeafs?: DuplicateLeafRecord[];
   leafIds: SkillLeafId[];
@@ -2023,7 +2041,7 @@ export type BackupRecord = {
   backupPath: string;
   originalContentHash?: string;
   archivedAt: string;
-  reason: "pre-update" | "upstream-removed" | "changed-here" | "recovery-retention";
+  reason: "pre-update" | "pre-remove" | "upstream-removed" | "changed-here" | "recovery-retention";
   transactionId: string;
   manifestPath: string;
 };

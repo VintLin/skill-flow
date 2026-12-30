@@ -3,6 +3,7 @@ import path from "node:path";
 import { describe, expect, test, vi } from "vitest";
 import { StateStore } from "@skill-flow/storage/state-store";
 import { hashDirectory } from "@skill-flow/integration/utils/fs";
+import { BackupStore } from "../services/backup-store.js";
 import { InventoryService } from "../services/inventory-service.js";
 import { SourceAuthorityService } from "../services/source-authority-service.js";
 import { SourceCheckoutService } from "../services/source-checkout-service.js";
@@ -1516,5 +1517,68 @@ describe.sequential("SourceAuthorityService", () => {
 
     expect(committed.ok).toBe(false);
     await expect(fs.readFile(path.join(workspacePath, "keep.txt"), "utf8")).resolves.toBe("precious");
+  });
+
+  test("removing a managed local source preserves latest edited checkout in pinned BackupStore archive", async () => {
+    const localRepo = await createRepo(sandbox.sandboxRoot, {
+      "SKILL.md": skillDoc("local-note", "Original."),
+    });
+    const stateStore = new StateStore(sandbox.stateRoot);
+    await stateStore.init();
+    const checkoutService = new SourceCheckoutService({
+      sourceRoot: path.join(sandbox.stateRoot, "source"),
+      stateRoot: sandbox.stateRoot,
+      inventoryService: new InventoryService(),
+    });
+    const backupStore = new BackupStore({ rootPath: path.join(sandbox.stateRoot, "backups") });
+    const service = new SourceAuthorityService({ stateStore, checkoutService, backupStore });
+
+    const added = await service.addSource(localRepo, { sourceIdOverride: "local-note" });
+    expect(added.ok).toBe(true);
+    if (!added.ok) return;
+
+    // Simulate user editing the managed local checkout after import.
+    await fs.writeFile(path.join(added.data.lock.localPath, "SKILL.md"), skillDoc("local-note", "Edited after import."), "utf8");
+
+    const removed = await service.removeSource(["local-note"]);
+    expect(removed.ok).toBe(true);
+    if (!removed.ok) return;
+    expect(removed.data.removed).toEqual(["local-note"]);
+    expect(removed.data.preservedBackups).toHaveLength(1);
+
+    const preserved = removed.data.preservedBackups![0]!;
+    const manifest = await backupStore.inspect(preserved.backupId);
+    expect(manifest?.retentionClass).toBe("pinned");
+    expect(manifest?.records[0]?.reason).toBe("pre-remove");
+    await expect(fs.readFile(path.join(preserved.backupPath, "SKILL.md"), "utf8")).resolves.toContain("Edited after import.");
+  });
+
+  test("removing a managed local source aborts fail-closed when pre-remove backup fails", async () => {
+    const localRepo = await createRepo(sandbox.sandboxRoot, {
+      "SKILL.md": skillDoc("local-safe", "Precious."),
+    });
+    const stateStore = new StateStore(sandbox.stateRoot);
+    await stateStore.init();
+    const checkoutService = new SourceCheckoutService({
+      sourceRoot: path.join(sandbox.stateRoot, "source"),
+      stateRoot: sandbox.stateRoot,
+      inventoryService: new InventoryService(),
+    });
+    const backupStore = new BackupStore({ rootPath: path.join(sandbox.stateRoot, "backups") });
+    vi.spyOn(backupStore, "archive").mockRejectedValueOnce(new Error("backup disk full"));
+    const service = new SourceAuthorityService({ stateStore, checkoutService, backupStore });
+
+    const added = await service.addSource(localRepo, { sourceIdOverride: "local-safe" });
+    expect(added.ok).toBe(true);
+    if (!added.ok) return;
+
+    const removed = await service.removeSource(["local-safe"]);
+    expect(removed.ok).toBe(false);
+    if (removed.ok) return;
+    expect(removed.errors[0]?.code).toBe("SOURCE_BACKUP_FAILED");
+
+    // Both state registration and checkout files remain untouched.
+    expect((await stateStore.readState()).manifest.sources.map((s) => s.id)).toEqual(["local-safe"]);
+    await expect(fs.readFile(path.join(added.data.lock.localPath, "SKILL.md"), "utf8")).resolves.toContain("Precious.");
   });
 });

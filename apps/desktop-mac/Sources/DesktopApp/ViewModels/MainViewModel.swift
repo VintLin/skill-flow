@@ -3545,9 +3545,9 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
         )
     }
 
-    func deleteSource(sourceId: String) async {
+    func deleteSource(sourceId: String, disposition: SourceRemovalDisposition? = nil) async {
         do {
-            try await sourceManagement.deleteSource(sourceId: sourceId)
+            let response = try await sourceManagement.deleteSource(sourceId: sourceId, disposition: disposition)
             removeDetailState(for: sourceId)
             if selectedSourceId == sourceId { stateManager.selectSource(nil) }
             await synchronizeState(refreshDoctor: true)
@@ -3557,10 +3557,24 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
             } else {
                 requestPage(.home)
             }
-            showToast(style: .success, text: localizedText("toast.uninstall.success", sourceId))
+            showToast(style: .success, text: uninstallSuccessToastText(sourceId: sourceId, response: response))
         } catch {
             showOperationFailureToast(fallbackKey: "toast.uninstall.failed", fallbackArgument: error.localizedDescription, error: error)
         }
+    }
+
+    private func uninstallSuccessToastText(sourceId: String, response: BridgeResponse) -> PresentationText {
+        let data = response.data?.value as? [String: Any]
+        if let restoredPaths = data?["restoredPaths"] as? [[String: Any]], !restoredPaths.isEmpty {
+            return localizedText("toast.uninstall.success.restored", sourceId)
+        }
+        if let preservedBackups = data?["preservedBackups"] as? [[String: Any]], !preservedBackups.isEmpty {
+            if preservedBackups.contains(where: { ($0["trashedPath"] as? String)?.isEmpty == false }) {
+                return localizedText("toast.uninstall.success.trashed", sourceId)
+            }
+            return localizedText("toast.uninstall.success.backed_up", sourceId)
+        }
+        return localizedText("toast.uninstall.success", sourceId)
     }
 
     func requestPage(_ page: Page) {

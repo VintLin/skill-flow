@@ -406,9 +406,11 @@ final class SourceManagement {
         )
     }
 
-    func deleteSource(sourceId: String) async throws {
-        _ = try await bridgeClient.uninstall(sourceIds: [sourceId])
+    @discardableResult
+    func deleteSource(sourceId: String, disposition: SourceRemovalDisposition? = nil) async throws -> BridgeResponse {
+        let response = try await bridgeClient.uninstall(sourceIds: [sourceId], disposition: disposition)
         removeStateForSource(sourceId)
+        return response
     }
 
     func updateSourcesReturningResponse(_ sourceIds: [String], onProgress: UpdateProgressHandler? = nil) async throws -> BridgeResponse {

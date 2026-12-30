@@ -1000,9 +1000,13 @@ final class BridgeClient: @unchecked Sendable {
         }
     }
 
-    func uninstall(sourceIds: [String]) async throws -> BridgeResponse {
+    func uninstall(sourceIds: [String], disposition: SourceRemovalDisposition? = nil) async throws -> BridgeResponse {
         try await mutationCoordinator.runMutation {
-            try await self.send(command: .uninstall, payload: ["sourceIds": AnyCodable(sourceIds)])
+            var payload: [String: AnyCodable] = ["sourceIds": AnyCodable(sourceIds)]
+            if let disposition {
+                payload["disposition"] = AnyCodable(disposition.rawValue)
+            }
+            return try await self.send(command: .uninstall, payload: payload)
         }
     }
 

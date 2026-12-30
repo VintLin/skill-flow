@@ -97,6 +97,7 @@
 "import.recommendation.tag.education" = "学習";
 "import.recommendation.tag.knowledge" = "ナレッジ管理";
 "import.recommendation.tag.workflow" = "ワークフロー";
+"import.recommendation.tag.local-imported" = "ローカル";
 "import.recommendation.description.anthropics_skills" = "Anthropic 公式の Skill 集で、文書処理、Web UI、Web テスト、Claude API、MCP Server、GIF、ビジュアルデザインなど幅広い能力をカバーします。";
 "import.recommendation.description.vercel_labs_agent_skills" = "Vercel 公式のフロントエンド Skill パックで、React、Next.js、モバイル、デプロイ関連の作業に向いており、AI が現代的なフロントエンド実務をより理解しやすくなります。";
 "import.recommendation.description.supabase_agent_skills" = "Supabase 公式のデータベース Skill で、Postgres、Supabase、SQL 最適化、権限設計に向いており、AI がより信頼できるデータベース助言をしやすくなります。";
@@ -230,6 +231,14 @@
 "group_card.action.delete_tags" = "タグを削除";
 "group_card.action.done_delete_tags" = "キャンセル";
 "group_card.action.delete" = "削除";
+"group_card.delete.confirm.title" = "「%@」を Skill Flow から削除しますか？";
+"group_card.delete.confirm.message.local_managed" = "有効なエージェントへの配置を解除し、Skill Flow から削除します。現在のローカルファイルは削除前に ~/.skillflow/backups にバックアップされます。";
+"group_card.delete.confirm.message.local_live" = "有効なエージェントへの配置を解除し、Skill Flow の管理対象から外します。元のローカルフォルダは変更・削除されません。";
+"group_card.delete.confirm.message.git" = "有効なエージェントへの配置を解除し、Skill Flow 内のローカルクローンを削除します。リモートの Git リポジトリには影響しません。";
+"group_card.delete.confirm.message.external" = "この外部グループを Skill Flow の追跡対象から外します。外部のインストールディレクトリは変更・削除されません。";
+"group_card.delete.confirm.action.backup" = "削除してバックアップを保持（推奨）";
+"group_card.delete.confirm.action.restore" = "削除して元のフォルダに復元";
+"group_card.delete.confirm.action.trash" = "削除してゴミ箱へ移動";
 "import.action.preparing" = "準備中...";
 "import.action.retry_prepare" = "再試行";
 "group_card.loading.downloading" = "ダウンロード中...";
@@ -307,6 +316,9 @@
 "toast.update.partial" = "%@ グループを更新し、%@ 件は失敗しました。";
 "toast.uninstall.no_group_selected" = "アンインストール失敗: グループが選択されていません。";
 "toast.uninstall.success" = "%@ を削除しました。";
+"toast.uninstall.success.backed_up" = "%@ を削除しました。現在のファイルは ~/.skillflow/backups にバックアップされました。";
+"toast.uninstall.success.restored" = "%@ を削除し、元の独立フォルダに復元しました。";
+"toast.uninstall.success.trashed" = "%@ を削除し、ファイルをゴミ箱に移動しました。";
 "toast.uninstall.failed" = "アンインストール失敗: %@";
 "toast.operation.source_not_found" = "選択したグループはすでに存在しません。問題コード: %@。";
 "toast.operation.collection_not_found" = "選択した組み合わせはすでに存在しません。問題コード: %@。";

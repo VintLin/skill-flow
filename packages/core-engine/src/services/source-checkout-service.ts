@@ -9,6 +9,7 @@ import type {
   DeploymentTargetName,
   DuplicateLeafRecord,
   InvalidLeafRecord,
+  LocalImportMethod,
   LocalSourceMode,
   LockFile,
   Result,
@@ -168,6 +169,7 @@ export type PreparedSourceCheckout = {
   requestedPath?: string;
   kind: SourceCheckoutKind;
   localMode?: LocalSourceMode;
+  localImportMethod?: LocalImportMethod;
   sourceId: string;
   checkoutPath: string;
   leafs: LockFile["leafInventory"];

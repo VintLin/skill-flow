@@ -9,6 +9,12 @@ func usageColorIndex(for value: String) -> Int {
     return Int(hash & UInt64(Int.max))
 }
 
+enum SourceRemovalDisposition: String, Sendable, Equatable {
+    case backup = "backup"
+    case restoreOriginal = "restore-original"
+    case trash = "trash"
+}
+
 enum Page: Equatable {
     case home
     case importPage
@@ -596,6 +602,32 @@ struct GroupCardModel: Identifiable, Equatable {
     let movedOutGroups: [MovedOutGroupSummary]
     let legacyFrozenCollection: Bool
     let isExternalOwnership: Bool
+
+    var isManagedLocalSource: Bool {
+        guard !isExternalOwnership else { return false }
+        let normalizedKind = sourceKind.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let normalizedLocalMode = localMode?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return normalizedKind == "local" && normalizedLocalMode != "live"
+    }
+
+    func deleteConfirmationTitle(locale: Locale) -> String {
+        L10n.string("group_card.delete.confirm.title", locale: locale, arguments: [title])
+    }
+
+    func deleteConfirmationMessage(locale: Locale) -> String {
+        if isExternalOwnership {
+            return L10n.string("group_card.delete.confirm.message.external", locale: locale)
+        }
+        let normalizedKind = sourceKind.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let normalizedLocalMode = localMode?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if normalizedKind == "local" {
+            if normalizedLocalMode == "live" {
+                return L10n.string("group_card.delete.confirm.message.local_live", locale: locale)
+            }
+            return L10n.string("group_card.delete.confirm.message.local_managed", locale: locale)
+        }
+        return L10n.string("group_card.delete.confirm.message.git", locale: locale)
+    }
 
     init(
         id: String,

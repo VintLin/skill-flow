@@ -1,13 +1,17 @@
+import crypto from "node:crypto";
 import fs from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import type {
   Failure,
   LeafRecord,
   LockFile,
   Result,
+  SourceCapabilities,
   SourceRevision,
   SourceKind,
   SourceManifestRecord,
+  SourceRemovalDisposition,
   SourceRepairReason,
   SourceUpdateDiff,
   SourceUpdateFailureItem,
@@ -32,12 +36,69 @@ import {
   type SourceCheckoutService,
 } from "./source-checkout-service.js";
 import type { AddSourceOptions } from "./source-types.js";
+import { BackupStore } from "./backup-store.js";
 import { resolveManagedCheckoutOwnership } from "../internal/managed-checkout-policy.js";
 
 export type SourceAuthorityServiceOptions = {
   stateStore: StateStore;
   checkoutService: SourceCheckoutService;
+  backupStore?: BackupStore;
 };
+
+export type RemoveSourceOptions = {
+  /** Internal rollback only: skip pre-remove backup for uncommitted temporary checkouts. */
+  skipLocalBackup?: boolean;
+  transactionId?: string;
+  disposition?: SourceRemovalDisposition;
+};
+
+export type PreservedSourceBackup = {
+  sourceId: string;
+  backupId: string;
+  backupPath: string;
+  originalPath: string;
+  trashedPath?: string;
+};
+
+export function resolveSourceCapabilities(
+  source: Pick<SourceManifestRecord, "kind" | "ownership" | "localMode" | "localImportMethod">,
+  lock?: Pick<LockFile["sources"][string], "ownership" | "localMode" | "localImportMethod">,
+): SourceCapabilities {
+  const isExternal = source.ownership === "external" || lock?.ownership === "external";
+  const isLiveLocal = source.localMode === "live" || lock?.localMode === "live";
+  const importMethod = source.localImportMethod ?? lock?.localImportMethod;
+
+  if (isExternal) {
+    return {
+      canRefreshFromUpstream: false,
+      canProject: false,
+      canModifyCheckout: false,
+      removalPolicy: "preserve-external",
+    };
+  }
+  if (source.kind === "local") {
+    if (isLiveLocal) {
+      return {
+        canRefreshFromUpstream: true,
+        canProject: true,
+        canModifyCheckout: false,
+        removalPolicy: "preserve-external",
+      };
+    }
+    return {
+      canRefreshFromUpstream: importMethod !== "absorbed",
+      canProject: true,
+      canModifyCheckout: true,
+      removalPolicy: "preserve-managed",
+    };
+  }
+  return {
+    canRefreshFromUpstream: true,
+    canProject: true,
+    canModifyCheckout: true,
+    removalPolicy: "remove-reproducible",
+  };
+}
 
 export type AddSourceOptionsWithCheckout = AddSourceOptions & {
   checkoutPath?: string;
@@ -86,7 +147,13 @@ type SourceUpdatePrecheckItem = {
 };
 
 export class SourceAuthorityService {
-  constructor(private readonly options: SourceAuthorityServiceOptions) {}
+  private readonly backupStore: BackupStore;
+
+  constructor(private readonly options: SourceAuthorityServiceOptions) {
+    this.backupStore = options.backupStore ?? new BackupStore({
+      rootPath: path.join(options.stateStore.rootPath, "backups"),
+    });
+  }
 
   private withMutationLock<T>(task: () => Promise<T>): Promise<T> {
     return this.options.stateStore.withMutationLock(task);
@@ -229,10 +296,12 @@ export class SourceAuthorityService {
       });
     }
     const now = new Date().toISOString();
+    const resolvedImportMethod = prepared.localImportMethod;
     const source: SourceManifestRecord = {
       id: sourceId,
       kind: sourceKind,
       ...(prepared.localMode ? { localMode: prepared.localMode } : {}),
+      ...(resolvedImportMethod ? { localImportMethod: resolvedImportMethod } : {}),
       locator: manifestLocator,
       canonicalLocator: input.preparedCheckout.originLocator ?? manifestLocator,
       displayName: prepared.displayName,
@@ -247,6 +316,7 @@ export class SourceAuthorityService {
       revision: createSourceRevision(sourceKind, prepared.commitSha, now),
       localPath: checkoutPath,
       ...(prepared.localMode ? { localMode: prepared.localMode } : {}),
+      ...(resolvedImportMethod ? { localImportMethod: resolvedImportMethod } : {}),
       ...(isLiveLocal ? { availability: "available" as const } : {}),
       ...(prepared.duplicateLeafs && prepared.duplicateLeafs.length > 0
         ? { duplicateLeafs: prepared.duplicateLeafs }
@@ -349,14 +419,22 @@ export class SourceAuthorityService {
     return fail(failure);
   }
 
-  async removeSource(sourceIds: string[]): Promise<Result<{ removed: string[] }>> {
-    return this.withMutationLock(() => this.removeSourceUnlocked(sourceIds));
+  async removeSource(
+    sourceIds: string[],
+    options: RemoveSourceOptions = {},
+  ): Promise<Result<{ removed: string[]; preservedBackups?: PreservedSourceBackup[] }>> {
+    return this.withMutationLock(() => this.removeSourceUnlocked(sourceIds, options));
   }
 
-  private async removeSourceUnlocked(sourceIds: string[]): Promise<Result<{ removed: string[] }>> {
+  private async removeSourceUnlocked(
+    sourceIds: string[],
+    options: RemoveSourceOptions = {},
+  ): Promise<Result<{ removed: string[]; preservedBackups?: PreservedSourceBackup[] }>> {
     const state = await this.options.stateStore.readState();
     const removed: string[] = [];
     const checkoutsToRemove: string[] = [];
+    const preservedBackups: PreservedSourceBackup[] = [];
+    const removalTxId = options.transactionId ?? `remove-source-${process.pid}-${crypto.randomUUID()}`;
     const nextManifestSources = [...state.manifest.sources];
     const nextBindings = { ...state.manifest.bindings };
     const nextLockSources = { ...state.lockFile.sources };
@@ -372,12 +450,8 @@ export class SourceAuthorityService {
           message: `Skills group id '${sourceId}' is not registered.`,
         });
       }
-      if (
-        source.ownership === "external"
-        || lock.ownership === "external"
-        || source.localMode === "live"
-        || lock.localMode === "live"
-      ) {
+      const capabilities = resolveSourceCapabilities(source, lock);
+      if (capabilities.removalPolicy === "preserve-external") {
         delete nextLockSources[sourceId];
         delete nextBindings[sourceId];
         nextLeafInventory = nextLeafInventory.filter((leaf) => leaf.sourceId !== sourceId);
@@ -397,6 +471,39 @@ export class SourceAuthorityService {
           message: `Refusing to delete checkout with invalid managed path: ${lock.localPath}`,
         });
       }
+
+      if (
+        capabilities.removalPolicy === "preserve-managed"
+        && !options.skipLocalBackup
+        && await pathExists(ownership.data.checkoutPath)
+      ) {
+        try {
+          const archived = await this.backupStore.archive({
+            sourceId,
+            scope: "source-checkout",
+            originalPath: ownership.data.checkoutPath,
+            reason: "pre-remove",
+            retentionClass: "pinned",
+            transactionId: removalTxId,
+          });
+          const record = archived.records[0];
+          if (!record) {
+            throw new Error(`Backup manifest '${archived.backupId}' has no archived record.`);
+          }
+          preservedBackups.push({
+            sourceId,
+            backupId: archived.backupId,
+            backupPath: record.backupPath,
+            originalPath: ownership.data.checkoutPath,
+          });
+        } catch (error) {
+          return fail({
+            code: "SOURCE_BACKUP_FAILED",
+            message: `Refusing to remove local source '${sourceId}' because preserving its files failed: ${String(error)}`,
+          });
+        }
+      }
+
       checkoutsToRemove.push(ownership.data.checkoutPath);
 
       delete nextLockSources[sourceId];
@@ -438,6 +545,26 @@ export class SourceAuthorityService {
     }
     for (const checkoutPath of checkoutsToRemove) {
       try {
+        if (options.disposition === "trash") {
+          const trashDir = path.join(os.homedir(), ".Trash");
+          if (await pathExists(trashDir)) {
+            const trashTarget = path.join(
+              trashDir,
+              `${path.basename(checkoutPath)}-${Date.now()}-${crypto.randomUUID().slice(0, 8)}`,
+            );
+            try {
+              await fs.rename(checkoutPath, trashTarget);
+            } catch {
+              await fs.cp(checkoutPath, trashTarget, { recursive: true, dereference: false });
+              await removePath(checkoutPath);
+            }
+            const preserved = preservedBackups.find((item) => item.originalPath === checkoutPath);
+            if (preserved) {
+              preserved.trashedPath = trashTarget;
+            }
+            continue;
+          }
+        }
         await removePath(checkoutPath);
       } catch (error) {
         warnings.push({
@@ -447,7 +574,13 @@ export class SourceAuthorityService {
       }
     }
 
-    return ok({ removed }, warnings);
+    return ok(
+      {
+        removed,
+        ...(preservedBackups.length > 0 ? { preservedBackups } : {}),
+      },
+      warnings,
+    );
   }
 
   async updateSources(

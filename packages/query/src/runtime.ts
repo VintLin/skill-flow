@@ -231,7 +231,10 @@ import {
 } from "@skill-flow/core-engine/services/import-source-policy";
 import { RecentProjectService } from "@skill-flow/core-engine/services/recent-project-service";
 import { SkillUsageService } from "@skill-flow/core-engine/services/skill-usage-service";
-import { SourceAuthorityService } from "@skill-flow/core-engine/services/source-authority-service";
+import {
+  SourceAuthorityService,
+  resolveSourceCapabilities,
+} from "@skill-flow/core-engine/services/source-authority-service";
 import {
   SourceCheckoutService,
   validateLiveLocalPath,
@@ -278,6 +281,7 @@ import { DeploymentReconciler } from "./deployment-reconciler.js";
 import {
   SourceLifecycle,
   type SourceRepairStateResult,
+  type SourceUninstallOptions,
   type SourceUninstallResult,
 } from "./source-lifecycle.js";
 import { ProjectScopeRegistry } from "./project-scope-registry.js";
@@ -850,6 +854,7 @@ export class SkillFlowApp {
     this.sourceAuthorityService = new SourceAuthorityService({
       stateStore: this.stateStore,
       checkoutService: this.sourceCheckoutService,
+      backupStore: this.backupStore,
     });
     this.externalSourceLifecycle = new ExternalSourceLifecycle({
       stateStore: this.stateStore,
@@ -967,6 +972,7 @@ export class SkillFlowApp {
     this.deploymentReconciler = new DeploymentReconciler();
     this.sourceLifecycle = new SourceLifecycle({
       stateStore: this.stateStore,
+      backupStore: this.backupStore,
       sourceAuthorityService: this.sourceAuthorityService,
       sourceCheckoutService: this.sourceCheckoutService,
       securityScanner: this.securityScanner,
@@ -3229,7 +3235,7 @@ export class SkillFlowApp {
     let resolvedAutoTag: string | undefined;
 
     if (input.commitStrategy === "individual-sources-with-tag") {
-      const autoTag = input.autoTag?.trim() || "local-imported";
+      const autoTag = input.autoTag?.trim() || undefined;
       resolvedAutoTag = autoTag;
       for (const skill of verifiedSkills) {
         const skillTargets = uniqueNonEmptyStrings(skill.targetIds ?? allDeployTargets);
@@ -3257,7 +3263,7 @@ export class SkillFlowApp {
             if (!existingIds.has(autoTag)) {
               tagsByGroupKey[key] = [
                 ...existing,
-                { title: autoTag, accentRawValue: "accent", tagId: autoTag },
+                { title: autoTag, accentRawValue: "accent" },
               ];
             }
           }
@@ -3618,7 +3624,7 @@ export class SkillFlowApp {
     }
 
     if (input.mode === "individual-sources-with-tag") {
-      const autoTag = input.autoTag?.trim() || "local-imported";
+      const autoTag = input.autoTag?.trim() || undefined;
       const absorbedSources: AbsorbLocalScanResult["absorbedSources"] = [];
       const warnings: Warning[] = [];
       for (const skill of verifiedSkills) {
@@ -3647,7 +3653,7 @@ export class SkillFlowApp {
             if (!existingIds.has(autoTag)) {
               tagsByGroupKey[key] = [
                 ...existing,
-                { title: autoTag, accentRawValue: "accent", tagId: autoTag },
+                { title: autoTag, accentRawValue: "accent" },
               ];
             }
           }
@@ -3661,7 +3667,7 @@ export class SkillFlowApp {
       return ok({
         mode: input.mode,
         absorbedSources,
-        autoTag,
+        ...(autoTag ? { autoTag } : {}),
       }, warnings);
     }
 
@@ -6627,7 +6633,6 @@ export class SkillFlowApp {
           title: skillTitle,
           provenance: { tier: "L5-unsorted" },
           commitStrategy: "individual-sources-with-tag",
-          autoTag: "local-imported",
         },
         { skill, alreadyManaged: false },
       );
@@ -8926,6 +8931,18 @@ export class SkillFlowApp {
       affectedProjectionCount: number;
       targetIds: DeploymentTargetId[];
       requiresConfirmation: boolean;
+      removalPlans?: Array<{
+        sourceId: string;
+        displayName: string;
+        sourceKind: string;
+        localMode?: LocalSourceMode;
+        localImportMethod?: string;
+        removalPolicy: string;
+        checkoutPath?: string;
+        originalPath?: string;
+        canRestoreOriginal: boolean;
+        projectionCount: number;
+      }>;
     }>
   > {
     if (await this.hasActiveRecoveryJournal()) {
@@ -9057,6 +9074,33 @@ export class SkillFlowApp {
       affectedSet.has(projection.sourceId),
     ).length;
 
+    const removalPlans = input.operation === "uninstall"
+      ? removedSourceIds.map((sourceId) => {
+          const source = sourceMap.get(sourceId)!;
+          const lock = state.lockFile.sources[sourceId];
+          const capabilities = resolveSourceCapabilities(source, lock);
+          const originalPath = source.kind === "local" ? source.locator : undefined;
+          const canRestoreOriginal = capabilities.removalPolicy === "preserve-managed"
+            && Boolean(originalPath)
+            && path.isAbsolute(originalPath!)
+            && !isPathInside(this.stateStore.rootPath, originalPath!);
+          const localMode = source.localMode ?? lock?.localMode;
+          const localImportMethod = source.localImportMethod ?? lock?.localImportMethod;
+          return {
+            sourceId,
+            displayName: source.displayName,
+            sourceKind: source.kind,
+            ...(localMode ? { localMode } : {}),
+            ...(localImportMethod ? { localImportMethod } : {}),
+            removalPolicy: capabilities.removalPolicy,
+            ...(lock?.localPath ? { checkoutPath: lock.localPath } : {}),
+            ...(originalPath ? { originalPath } : {}),
+            canRestoreOriginal,
+            projectionCount: state.lockFile.projections.filter((p) => p.sourceId === sourceId).length,
+          };
+        })
+      : undefined;
+
     return ok(
       {
         operation: input.operation,
@@ -9067,6 +9111,7 @@ export class SkillFlowApp {
         affectedProjectionCount,
         targetIds: resolvedTargets,
         requiresConfirmation: input.operation === "uninstall",
+        ...(removalPlans ? { removalPlans } : {}),
       },
       [],
     );
@@ -10802,18 +10847,24 @@ export class SkillFlowApp {
     );
   }
 
-  async uninstall(sourceIds: string[]): Promise<
+  async uninstall(
+    sourceIds: string[],
+    options: SourceUninstallOptions = {},
+  ): Promise<
     Result<SourceUninstallResult>
   > {
     return this.runAuditedMutation(
       "uninstall",
-      { sourceIds },
-      () => this.uninstallImpl(sourceIds),
+      { sourceIds, ...(options.disposition ? { disposition: options.disposition } : {}) },
+      () => this.uninstallImpl(sourceIds, options),
     );
   }
 
-  private async uninstallImpl(sourceIds: string[]): Promise<Result<SourceUninstallResult>> {
-    const result = await this.sourceLifecycle.uninstall(sourceIds);
+  private async uninstallImpl(
+    sourceIds: string[],
+    options: SourceUninstallOptions = {},
+  ): Promise<Result<SourceUninstallResult>> {
+    const result = await this.sourceLifecycle.uninstall(sourceIds, options);
     if (!result.ok) {
       return result;
     }
@@ -12038,7 +12089,9 @@ export class SkillFlowApp {
       });
     }
 
-    return this.sourceAuthorityService.removeSource([sourceId]);
+    return this.sourceAuthorityService.removeSource([sourceId], {
+      skipLocalBackup: true,
+    });
   }
 
   private prepareAuthorityManifestForDraft(
@@ -13258,6 +13311,7 @@ export class SkillFlowApp {
     const workspaceBefore = await this.desktopWorkspaceStore.readReadonly();
     const conversionTxTag = `convert-local-git-${process.pid}-${crypto.randomUUID()}`;
     const archivedBackupIds: string[] = [];
+    const archivedBackupByLocalId = new Map<string, { backupId: string; backupPath: string; originalPath: string }>();
     for (const snap of localSnapshots) {
       const snapLock = matchAttempt.state.lockFile.sources[snap.source.id];
       const localPath = snapLock?.localPath;
@@ -13272,10 +13326,19 @@ export class SkillFlowApp {
             scope: "source-checkout",
             originalPath: localPath,
             reason: "pre-update",
+            retentionClass: "pinned",
             transactionId: conversionTxTag,
             ...(snap.contentHash ? { originalContentHash: snap.contentHash } : {}),
           });
           archivedBackupIds.push(archived.backupId);
+          const record = archived.records[0];
+          if (record) {
+            archivedBackupByLocalId.set(snap.source.id, {
+              backupId: archived.backupId,
+              backupPath: record.backupPath,
+              originalPath: localPath,
+            });
+          }
         }
       }
     }
@@ -13388,6 +13451,83 @@ export class SkillFlowApp {
     if (!applyResult.ok) {
       if (createdNewGitSource) {
         await this.rollbackPreparedSourceInternal(targetSourceId).catch(() => undefined);
+      }
+
+      // Restore the removed local sources and their original projections so failed Git conversion never drops local skills.
+      let restoredAllLocalSources = true;
+      try {
+        for (const snap of localSnapshots) {
+          const archived = archivedBackupByLocalId.get(snap.source.id);
+          if (archived && !(await pathExists(archived.originalPath)) && await pathExists(archived.backupPath)) {
+            await ensureDir(path.dirname(archived.originalPath));
+            await fs.cp(archived.backupPath, archived.originalPath, { recursive: true, dereference: false });
+          }
+        }
+
+        await this.stateStore.withMutationLock(async () => {
+          const latest = await this.stateStore.readState();
+          const nextSources = [...latest.manifest.sources];
+          const nextBindings = { ...latest.manifest.bindings };
+          const nextLockSources = { ...latest.lockFile.sources };
+          const nextLeafInventory = [...latest.lockFile.leafInventory];
+          for (const snap of localSnapshots) {
+            if (!nextSources.some((item) => item.id === snap.source.id)) {
+              nextSources.push(structuredClone(snap.source));
+            }
+            if (snap.binding) {
+              nextBindings[snap.source.id] = structuredClone(snap.binding);
+            }
+            const priorLock = matchAttempt.state.lockFile.sources[snap.source.id];
+            if (priorLock && !nextLockSources[snap.source.id]) {
+              nextLockSources[snap.source.id] = structuredClone(priorLock);
+            }
+            const priorLeafs = matchAttempt.state.lockFile.leafInventory.filter(
+              (leaf) => leaf.sourceId === snap.source.id,
+            );
+            for (const leaf of priorLeafs) {
+              if (!nextLeafInventory.some((existing) => existing.id === leaf.id)) {
+                nextLeafInventory.push(structuredClone(leaf));
+              }
+            }
+          }
+          await this.stateStore.writeState({
+            ...latest,
+            manifest: {
+              ...latest.manifest,
+              sources: nextSources,
+              bindings: nextBindings,
+            },
+            lockFile: {
+              ...latest.lockFile,
+              sources: nextLockSources,
+              leafInventory: nextLeafInventory,
+            },
+          });
+        });
+
+        for (const snap of localSnapshots) {
+          if (!snap.binding || snap.binding.enabledTargets.length === 0) continue;
+          const restoreDraft: DraftBinding = {
+            enabledTargets: [...snap.binding.enabledTargets],
+            selectedLeafIds: [...snap.binding.selectedLeafIds],
+            ...(snap.binding.enabledTargetsByLeafId
+              ? { enabledTargetsByLeafId: structuredClone(snap.binding.enabledTargetsByLeafId) }
+              : {}),
+          };
+          const reapplied = await this.applyDraftImpl(snap.source.id, restoreDraft, { kind: "global" });
+          if (!reapplied.ok) {
+            restoredAllLocalSources = false;
+          }
+        }
+      } catch {
+        restoredAllLocalSources = false;
+      }
+
+      if (restoredAllLocalSources) {
+        warnings.push({
+          code: "LOCAL_GIT_CONVERSION_RESTORED",
+          message: `Restored original local source(s) after Git deployment failed.`,
+        });
       }
       if (archivedBackupIds.length > 0) {
         warnings.push({
