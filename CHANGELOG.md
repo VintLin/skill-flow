@@ -4,6 +4,23 @@ All notable changes to `skill-flow` will be documented in this file.
 
 ## Unreleased
 
+## v1.10.3 - 2026-12-30
+
+### Fixed
+
+- **Safe Local Skill Removal & Data-Loss Prevention**:
+  - Extended `BackupStore` with `"pre-remove"` reason, `"pinned"` protected retention class, and post-copy hash integrity verification.
+  - Hardened `SourceAuthorityService.removeSource` and `SourceLifecycle.uninstall` so removing any managed local source (including legacy `localMode`-unset sources) preserves the latest edited checkout in a pinned backup before touching projections or state, aborting fail-closed if backup fails.
+  - Added pre-removal projection safety checks to refuse deleting symlinks repointed outside managed checkouts and to back up locally edited copy targets or user-replaced directories before cleanup.
+  - Restored original local sources, state records, and projections automatically if a local-to-Git conversion fails during Git deployment.
+- **Explicit Removal Dispositions & Unified Desktop Confirmation UI**:
+  - Added `LocalImportMethod`, `SourceCapabilities` (`resolveSourceCapabilities`), `SourceRemovalDisposition` (`"backup" | "restore-original" | "trash"`), and `removalPlans` in `planSourceMutation`.
+  - Replaced unconfirmed deletes and native `.confirmationDialog` prompts across Home (`MainView`), Menu Bar (`MenuBarQuickConfigView`), and Detail (`DetailScreen`) with a unified `AppTheme`-styled `SourceDeleteConfirmationDialog` showing the exact source path/locator and offering Backup / Restore Original Folder / Move to Trash choices for managed local skills.
+  - Updated post-uninstall toasts to accurately report whether files were backed up, restored to their original folder, or moved to Trash.
+- **Fixed `import.rec...` Group Tag Leak & Stopped System Tag Pollution**:
+  - Added `import.recommendation.tag.local-imported` localizations (`en`, `zh-Hans`, `ja`) and made `GroupTagController.displayTitle` fall back to `preference.title` for any unrecognized `tagId`.
+  - Stopped Local Scan L5 buckets and local absorption from injecting `"local-imported"` into user `groupTags` by default.
+
 ## v1.10.2 - 2026-12-29
 
 ### Fixed
