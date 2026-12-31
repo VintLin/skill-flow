@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -5,7 +6,7 @@ import { describe, expect, test, vi } from "vitest";
 import { StateStore } from "@skill-flow/storage/state-store";
 import { UpdateCheckCacheStore } from "@skill-flow/storage/update-check-cache-store";
 import { SkillFlowApp } from "../runtime.js";
-import { pathExists, useSkillFlowSandbox } from "./test-helpers.js";
+import { createRepo, pathExists, useSkillFlowSandbox } from "./test-helpers.js";
 
 describe.sequential("Doctor cache review", () => {
   const sandbox = useSkillFlowSandbox();
@@ -233,6 +234,28 @@ describe.sequential("Doctor cache review", () => {
       ok: false, errors: [{ code: "PLAN_CHANGED" }],
     });
     expect(await pathExists(dir)).toBe(true);
+  });
+
+  test("retains Git data used by worktrees outside an expired workspace", async () => {
+    simulateProcesses();
+    const primary = await checkout("work");
+    const repo = await createRepo(primary, { "README.md": "worktree" });
+    const linked = path.join(sandbox.sandboxRoot, "linked");
+    execFileSync("git", ["-C", repo, "worktree", "add", "--quiet", "--detach", linked]);
+    const separate = await checkout("work");
+    const project = path.join(sandbox.sandboxRoot, "project");
+    execFileSync("git", ["init", "--quiet", "--separate-git-dir", path.join(separate, "gitdir"), project]);
+    for (const dir of [primary, separate]) await fs.utimes(dir, new Date(0), new Date(0));
+
+    const plan = await preview();
+    expect(plan.entries).toMatchObject([
+      { disposition: "protected", reason: "REFERENCED" },
+      { disposition: "protected", reason: "REFERENCED" },
+    ]);
+    expect(await new SkillFlowApp().clearCache(plan.digest, ["work"])).toMatchObject({ ok: true, data: { removed: 0 } });
+    for (const dir of [linked, project]) {
+      expect(execFileSync("git", ["-C", dir, "status", "--porcelain"], { encoding: "utf8" })).toBe("");
+    }
   });
 
   test("a failed directory read prevents all deletion", async () => {

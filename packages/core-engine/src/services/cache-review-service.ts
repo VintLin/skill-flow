@@ -130,12 +130,19 @@ async function snapshotTree(entry: CacheEntry, stat: BigIntStats, device: bigint
       return;
     }
     if (info.isDirectory()) {
-      for (const name of (await fs.readdir(child)).sort()) {
+      const names = (await fs.readdir(child)).sort();
+      const gitDir = path.basename(child).toLowerCase() === ".git";
+      if ((gitDir && (names.includes("worktrees") || names.includes("commondir")))
+          || (!gitDir && names.includes("HEAD") && names.includes("objects") && names.includes("refs"))) {
+        entry.reason = "REFERENCED";
+      }
+      for (const name of names) {
         const nested = path.join(child, name);
         await visit(nested, await fs.lstat(nested, { bigint: true }));
       }
       if (stamp(await fs.lstat(child, { bigint: true })) !== stamp(info)) throw new Error("Directory changed");
     } else {
+      if (path.basename(child).toLowerCase() === ".git") entry.reason = "REFERENCED";
       entry.bytes += Number(info.size);
     }
     if (entry.group !== "legacy" && entry.group !== "git-objects") nodes.push({ file: child, stat: info });
@@ -195,7 +202,7 @@ async function scan(store: StateStore): Promise<Result<Scan>> {
       entries.push(entry);
       if (folder ? !stat.isDirectory() : !stat.isFile()) return;
       const nodes = await snapshotTree(entry, stat, base?.dev, hash);
-      if (!nodes) return;
+      if (!nodes || entry.reason === "REFERENCED") return;
       if (group === "git-objects") {
         entry.reason = "GIT_OBJECTS";
         return;
