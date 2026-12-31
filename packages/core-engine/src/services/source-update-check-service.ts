@@ -1,4 +1,6 @@
 import path from "node:path";
+import fs from "node:fs/promises";
+import os from "node:os";
 import type {
   Diagnostic,
   LeafRecord,
@@ -37,6 +39,14 @@ export type SourceUpdateCheckServiceOptions = {
   checkoutService: SourceCheckoutService;
   cacheStore: UpdateCheckCacheStore;
 };
+
+async function createPreviewDirectory() {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "skill-flow-preview-"));
+  return {
+    checkoutPath: path.join(directory, `.check-${process.pid}-${crypto.randomUUID()}`),
+    [Symbol.asyncDispose]: () => removePath(directory),
+  };
+}
 
 export class SourceUpdateCheckService {
   constructor(private readonly options: SourceUpdateCheckServiceOptions) {}
@@ -126,6 +136,7 @@ export class SourceUpdateCheckService {
       };
     }
 
+    await using preview = options.persistCache === false ? await createPreviewDirectory() : undefined;
     const existingSources = state.manifest.sources.map((candidate) => ({
       id: candidate.id,
       kind: candidate.kind,
@@ -140,6 +151,7 @@ export class SourceUpdateCheckService {
       existingSources,
       suffix: "check",
       allowEmptyLeafs: true,
+      ...(preview ? { checkoutPath: preview.checkoutPath } : {}),
     });
     if (!prepared.ok) {
       return {
@@ -197,7 +209,7 @@ export class SourceUpdateCheckService {
         diagnostics,
       };
     } finally {
-      await removePath(prepared.data.checkoutPath).catch(() => {});
+      if (!preview) await removePath(prepared.data.checkoutPath).catch(() => {});
     }
   }
 
