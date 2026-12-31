@@ -1,26 +1,31 @@
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { StateStore } from "@skill-flow/storage/state-store";
 import { UpdateCheckCacheStore } from "@skill-flow/storage/update-check-cache-store";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { SourceAuthorityService } from "../services/source-authority-service.js";
 import { SourceCheckoutService } from "../services/source-checkout-service.js";
 import { SourceUpdateCheckService } from "../services/source-update-check-service.js";
-import { useSkillFlowSandbox } from "./test-helpers.js";
+import { createRepo, skillDoc, useSkillFlowSandbox } from "./test-helpers.js";
 
 describe("interrupted update checks", () => {
   const sandbox = useSkillFlowSandbox();
+  let checkoutService: SourceCheckoutService;
+  let stateStore: StateStore;
   let checker: SourceUpdateCheckService;
   let work: string;
   const deadPid = 1234567;
   const abandoned = () => `check-${deadPid}-${randomUUID()}`;
 
   beforeEach(async () => {
-    const stateStore = new StateStore(sandbox.stateRoot);
+    stateStore = new StateStore(sandbox.stateRoot);
     await stateStore.init();
+    checkoutService = new SourceCheckoutService({ sourceRoot: path.join(sandbox.stateRoot, "source") });
     checker = new SourceUpdateCheckService({
       stateStore,
-      checkoutService: new SourceCheckoutService({ sourceRoot: path.join(sandbox.stateRoot, "source") }),
+      checkoutService,
       cacheStore: new UpdateCheckCacheStore(sandbox.stateRoot),
     });
     work = path.join(sandbox.stateRoot, "catalog", "update-checks", "work");
@@ -69,12 +74,38 @@ describe("interrupted update checks", () => {
     for (const dir of keep) expect(await fs.readFile(path.join(dir, "payload"), "utf8")).toBe("keep");
   });
 
-  test("does not follow a redirected workspace root", async () => {
+  test("cleans the whole workspace even if preparing a Git source throws", async () => {
+    const repo = await createRepo(sandbox.sandboxRoot, { "test/SKILL.md": skillDoc("test", "Example") });
+    const authority = new SourceAuthorityService({ stateStore, checkoutService });
+    expect((await authority.addSource(pathToFileURL(repo).href)).ok).toBe(true);
+    const lock = await fs.readFile(path.join(sandbox.stateRoot, "lock.json"));
+    const prepare = checkoutService.prepareSourceCheckout.bind(checkoutService);
+    let interrupted: string | undefined;
+    vi.spyOn(checkoutService, "prepareSourceCheckout").mockImplementationOnce(async (locator, input) => {
+      const result = await prepare(locator, input);
+      if (!result.ok) throw new Error("Fixture failed");
+      interrupted = result.data.checkoutPath;
+      throw new Error("interrupted");
+    });
+
+    expect(await checker.check()).toMatchObject({ ok: true, data: { items: [{ status: "check-failed" }] } });
+    expect(interrupted).toBeDefined();
+    await expect(fs.stat(interrupted!)).rejects.toMatchObject({ code: "ENOENT" });
+    expect(await fs.readdir(work)).toEqual([]);
+    expect(await checker.check()).toMatchObject({ ok: true, data: { items: [{ status: "up-to-date" }] } });
+    expect(await fs.readdir(work)).toEqual([]);
+    expect(await fs.readFile(path.join(sandbox.stateRoot, "lock.json"))).toEqual(lock);
+  });
+
+  test.each(["catalog", "update-checks", "work"])("does not follow a redirected %s directory", async (part) => {
     const outside = path.join(sandbox.sandboxRoot, "outside");
-    const protectedDir = await leftover(outside, abandoned());
-    await fs.mkdir(path.dirname(work), { recursive: true });
-    await fs.symlink(outside, work, "junction");
-    await checker.check();
+    const parts = ["catalog", "update-checks", "work"];
+    const split = parts.indexOf(part) + 1;
+    const link = path.join(sandbox.stateRoot, ...parts.slice(0, split));
+    const protectedDir = await leftover(path.join(outside, ...parts.slice(split)), abandoned());
+    await fs.mkdir(path.dirname(link), { recursive: true });
+    await fs.symlink(outside, link, "junction");
+    expect((await checker.check()).ok).toBe(false);
     expect(await fs.readFile(path.join(protectedDir, "payload"), "utf8")).toBe("keep");
   });
 });
