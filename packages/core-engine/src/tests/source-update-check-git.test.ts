@@ -7,6 +7,7 @@ import * as gitUtils from "@skill-flow/integration/utils/git";
 import { StateStore } from "@skill-flow/storage/state-store";
 import { UpdateCheckCacheStore } from "@skill-flow/storage/update-check-cache-store";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { discardGitUpdateCache } from "../services/git-update-checkout.js";
 import { SourceAuthorityService } from "../services/source-authority-service.js";
 import { SourceCheckoutService } from "../services/source-checkout-service.js";
 import { SourceUpdateCheckService } from "../services/source-update-check-service.js";
@@ -44,7 +45,10 @@ describe.sequential("Git source update checks", () => {
     });
   });
 
-  afterEach(() => vi.unstubAllEnvs());
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+  });
 
   async function addGitSource(id = "example", originBranch?: string) {
     const repo = await createRepo(sandbox.sandboxRoot, {
@@ -200,5 +204,136 @@ describe.sequential("Git source update checks", () => {
     expect(result.items[1]?.diagnostics.length).toBeGreaterThan(0);
     expect(git.mock.calls.some(([args]) => args[0] === "ls-remote" && args.includes(missingBranch.locator) && args.includes("refs/heads/release"))).toBe(true);
     expect(http).not.toHaveBeenCalled();
+  });
+
+  function cacheRoot() {
+    return path.join(sandbox.stateRoot, "catalog", "update-checks", "git-objects");
+  }
+
+  test("keeps one pending cache per source, drops it on rollback or uninstall, and guards newer cache from stale discard", async () => {
+    const git = vi.spyOn(gitUtils, "git");
+    const { repo, lock, locator } = await addGitSource();
+    const initialCommit = await gitUtils.git(["rev-parse", "HEAD"], { cwd: repo });
+
+    await writeRepoFiles(repo, { "skills/alpha/SKILL.md": skillDoc("alpha", "Pending B") });
+    await commit(repo);
+    git.mockClear();
+    expect(unwrap(await checker.check()).items[0]?.status).toBe("update-available");
+    const slotKeys = await fs.readdir(cacheRoot());
+    expect(slotKeys).toHaveLength(1);
+
+    const revisionB = unwrap(await checker.check()).items[0]!.upstreamRevision;
+    if (!revisionB || revisionB.provider !== "git" || !revisionB.commit) throw new Error("Expected Git upstream revision");
+    const pendingB = revisionB.commit;
+    git.mockClear();
+    const repeated = unwrap(await checker.check()).items[0]!;
+    expect(repeated.status).toBe("update-available");
+    expect(remoteTransfers(git.mock.calls, locator)).toEqual([]);
+
+    await writeRepoFiles(repo, { "skills/alpha/SKILL.md": skillDoc("alpha", "Pending C") });
+    await commit(repo);
+    const commitC = await gitUtils.git(["rev-parse", "HEAD"], { cwd: repo });
+    expect(unwrap(await checker.check()).items[0]?.status).toBe("update-available");
+    expect(await fs.readdir(cacheRoot())).toEqual(slotKeys);
+    expect((await fs.readFile(path.join(cacheRoot(), slotKeys[0]!, "commit"), "utf8"))).toBe(commitC);
+    expect(commitC).not.toBe(pendingB);
+
+    await discardGitUpdateCache({ stateRoot: sandbox.stateRoot, sourceId: "example", commit: pendingB });
+    expect((await fs.readFile(path.join(cacheRoot(), slotKeys[0]!, "commit"), "utf8"))).toBe(commitC);
+    await discardGitUpdateCache({ stateRoot: sandbox.stateRoot, sourceId: "example", commit: commitC });
+    expect(await fs.readdir(cacheRoot())).toEqual([]);
+
+    await gitUtils.git(["checkout", "-B", "release", initialCommit], { cwd: repo });
+    await writeRepoFiles(repo, { "skills/alpha/SKILL.md": skillDoc("alpha", "Branch B only") });
+    await commit(repo);
+    const branchBCommit = await gitUtils.git(["rev-parse", "HEAD"], { cwd: repo });
+    await gitUtils.git(["checkout", "-b", "other-branch", initialCommit], { cwd: repo });
+    await writeRepoFiles(repo, { "skills/alpha/SKILL.md": skillDoc("alpha", "Other branch") });
+    await commit(repo);
+    const otherCommit = await gitUtils.git(["rev-parse", "HEAD"], { cwd: repo });
+
+    const state = await stateStore.readState();
+    await stateStore.writeLock({
+      ...state.lockFile,
+      sources: { ...state.lockFile.sources, example: { ...lock, originBranch: "release" } },
+    });
+    expect(unwrap(await checker.check()).items[0]?.status).toBe("update-available");
+    expect(await fs.readdir(cacheRoot())).toEqual(slotKeys);
+
+    await stateStore.writeLock({
+      ...state.lockFile,
+      sources: { ...state.lockFile.sources, example: { ...lock, originBranch: "other-branch" } },
+    });
+    expect(unwrap(await checker.check()).items[0]?.status).toBe("update-available");
+    expect(await fs.readdir(cacheRoot())).toEqual(slotKeys);
+    expect(await fs.readFile(path.join(cacheRoot(), slotKeys[0]!, "commit"), "utf8")).toBe(otherCommit);
+    expect(otherCommit).not.toBe(branchBCommit);
+
+    await gitUtils.git(["checkout", "main"], { cwd: repo });
+    await gitUtils.git(["reset", "--hard", otherCommit], { cwd: repo });
+    await stateStore.writeLock({
+      ...state.lockFile,
+      sources: { ...state.lockFile.sources, example: { ...lock } },
+    });
+    expect(unwrap(await checker.check()).items[0]?.status).toBe("update-available");
+    expect(await fs.readdir(cacheRoot())).toEqual(slotKeys);
+    await gitUtils.git(["reset", "--hard", initialCommit], { cwd: repo });
+    expect(unwrap(await checker.check()).items[0]?.status).toBe("up-to-date");
+    expect(await fs.readdir(cacheRoot())).toEqual([]);
+
+    await stateStore.writeLock({
+      ...state.lockFile,
+      sources: { ...state.lockFile.sources, example: { ...lock, originBranch: "other-branch" } },
+    });
+    expect(unwrap(await checker.check()).items[0]?.status).toBe("update-available");
+    expect(await fs.readdir(cacheRoot())).toHaveLength(1);
+    unwrap(await authority.removeSource(["example"]));
+    expect(await fs.readdir(cacheRoot())).toEqual([]);
+  });
+
+  test("verifies remote and caches pending snapshots for a Git source whose lock revision has no commit", async () => {
+    const git = vi.spyOn(gitUtils, "git");
+    const http = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("Unexpected HTTP request"));
+    const { repo, lock, locator } = await addGitSource();
+    const state = await stateStore.readState();
+    await stateStore.writeLock({
+      ...state.lockFile,
+      sources: {
+        ...state.lockFile.sources,
+        example: { ...lock, revision: { provider: "git", capturedAt: new Date().toISOString() } },
+      },
+    });
+    await writeRepoFiles(repo, { "skills/gamma/SKILL.md": skillDoc("gamma", "Added") });
+    await commit(repo);
+    const remoteCommit = await gitUtils.git(["rev-parse", "HEAD"], { cwd: repo });
+
+    const first = unwrap(await checker.check()).items[0]!;
+    expect(first.status).toBe("update-available");
+    expect(first.upstreamRevision).toMatchObject({ commit: remoteCommit });
+    git.mockClear();
+    const second = unwrap(await checker.check()).items[0]!;
+    expect(second.status).toBe("update-available");
+    expect(second.upstreamRevision).toMatchObject({ commit: remoteCommit });
+    expect(remoteTransfers(git.mock.calls, locator)).toEqual([]);
+    expect(http).not.toHaveBeenCalled();
+  });
+
+  test("rebuilds from remote without seeding from an unmanaged lock checkout path", async () => {
+    const { lock, locator } = await addGitSource();
+    const outside = await createRepo(sandbox.sandboxRoot, {
+      "skills/alpha/SKILL.md": skillDoc("alpha", "Unrelated outside repo"),
+    });
+    const symlinkPath = path.join(sandbox.sandboxRoot, "linked-checkout");
+    await fs.symlink(outside, symlinkPath);
+    const state = await stateStore.readState();
+    await stateStore.writeLock({
+      ...state.lockFile,
+      sources: { ...state.lockFile.sources, example: { ...lock, localPath: symlinkPath } },
+    });
+    const git = vi.spyOn(gitUtils, "git");
+    const item = unwrap(await checker.check()).items[0]!;
+    expect(item.status).toBe("up-to-date");
+    expect(remoteTransfers(git.mock.calls, locator).length).toBeGreaterThan(0);
+    await expect(fs.readFile(path.join(outside, "skills/alpha/SKILL.md"), "utf8")).resolves.toContain("Unrelated outside repo");
   });
 });

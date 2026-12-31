@@ -42,7 +42,7 @@ import { fail, ok } from "@skill-flow/integration/utils/result";
 import { deriveDisplayName, deriveSourceId } from "@skill-flow/integration/utils/source-id";
 import type { AddSourceOptions } from "./source-types.js";
 import { InventoryService } from "./inventory-service.js";
-import { checkoutGitUpdate, discardGitUpdateCache, isGitCommitSha } from "./git-update-checkout.js";
+import { checkoutGitUpdate, isGitCommitSha } from "./git-update-checkout.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -321,7 +321,7 @@ export class SourceCheckoutService {
       suffix?: string;
       allowEmptyLeafs?: boolean;
       allowInternalSourcePath?: boolean;
-      gitUpdate?: { lockedCommit: string; persistCache?: boolean; expectedRemoteCommit?: string };
+      gitUpdate?: { lockedCommit?: string; persistCache?: boolean; expectedRemoteCommit?: string };
     } = {},
   ): Promise<Result<PreparedSourceCheckout>> {
     const options = input.options ?? {};
@@ -376,8 +376,11 @@ export class SourceCheckoutService {
 
     try {
       if (resolved.kind === "git" && input.gitUpdate) {
-        const remoteCommit = await this.readGitRemoteHeadCommit(resolved.gitLocator!,
-          options.originBranch ? { branch: options.originBranch } : {});
+        if (!resolved.gitLocator) throw new Error("Unable to verify remote Git revision.");
+        const remoteCommit = await this.readGitRemoteHeadCommit(
+          resolved.gitLocator,
+          options.originBranch ? { branch: options.originBranch } : {},
+        );
         if (!isGitCommitSha(remoteCommit)) throw new Error("Unable to verify remote Git revision.");
         if (input.gitUpdate.expectedRemoteCommit && remoteCommit !== input.gitUpdate.expectedRemoteCommit) {
           throw new Error("Remote Git revision changed since the update check; check again.");
@@ -386,7 +389,7 @@ export class SourceCheckoutService {
           ...input.gitUpdate,
           stateRoot: this.getStateRoot(),
           sourceId: resolved.sourceId,
-          locator: resolved.gitLocator!,
+          locator: resolved.gitLocator,
           remoteRef: this.remoteRef(options.originBranch),
           remoteCommit,
           checkoutPath,
@@ -408,19 +411,25 @@ export class SourceCheckoutService {
       });
     }
 
-    const snapshot = await this.buildSnapshot(
-      resolved.kind,
-      resolved.sourceId,
-      resolved.locator,
-      resolved.displayName,
-      checkoutPath,
-      resolved.requestedPath,
-      options,
-      input.allowEmptyLeafs === undefined ? {} : { allowEmptyLeafs: input.allowEmptyLeafs },
-    ).catch(async (error) => {
+    let snapshot: Awaited<ReturnType<SourceCheckoutService["buildSnapshot"]>>;
+    try {
+      snapshot = await this.buildSnapshot(
+        resolved.kind,
+        resolved.sourceId,
+        resolved.locator,
+        resolved.displayName,
+        checkoutPath,
+        resolved.requestedPath,
+        options,
+        input.allowEmptyLeafs === undefined ? {} : { allowEmptyLeafs: input.allowEmptyLeafs },
+      );
+    } catch (error) {
       await removePath(checkoutPath).catch(() => {});
-      throw error;
-    });
+      return fail({
+        code: this.fetchFailureCode(resolved.kind),
+        message: `Unable to inspect source '${resolved.locator}': ${String(error)}`,
+      });
+    }
     if (!snapshot.ok) {
       await removePath(checkoutPath);
       return fail(snapshot.errors, snapshot.warnings);
@@ -509,16 +518,6 @@ export class SourceCheckoutService {
       if (ref === remoteRef && isGitCommitSha(sha)) return sha.toLowerCase();
     }
     return undefined;
-  }
-
-  async discardInstalledGitUpdateCache(sourceId: string, locator: string, remoteCommit: string, originBranch?: string): Promise<void> {
-    await discardGitUpdateCache({
-      stateRoot: this.getStateRoot(),
-      sourceId,
-      locator: await this.normalizeLocator(locator),
-      remoteRef: this.remoteRef(originBranch),
-      remoteCommit,
-    }).catch(() => {});
   }
 
   async normalizeLocator(locator: string): Promise<string> {

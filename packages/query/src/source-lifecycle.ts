@@ -463,7 +463,7 @@ export class SourceLifecycle {
   async updateSources(
     sourceIds?: string[],
     onProgress?: (progress: SourceUpdateProgress) => void,
-    checked: UpdateCheckItem[] = [],
+    checked?: readonly UpdateCheckItem[],
   ): Promise<Result<SourceUpdateResult>> {
     const {
       stateStore,
@@ -517,7 +517,7 @@ export class SourceLifecycle {
     ]);
     const hardErrors: Array<{ code: string; message: string }> = [];
 
-    const checks = new Map(checked.map((item) => [item.sourceId, item]));
+    const checks = new Map((checked ?? []).map((item) => [item.sourceId, item]));
     for (const sourceId of requestedIds) {
       const item = checks.get(sourceId);
       const revision = item?.upstreamRevision;

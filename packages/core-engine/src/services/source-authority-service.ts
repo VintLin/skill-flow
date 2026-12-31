@@ -37,7 +37,7 @@ import {
 } from "./source-checkout-service.js";
 import type { AddSourceOptions } from "./source-types.js";
 import { BackupStore } from "./backup-store.js";
-import { isGitCommitSha } from "./git-update-checkout.js";
+import { discardGitUpdateCache, isGitCommitSha } from "./git-update-checkout.js";
 import { resolveManagedCheckoutOwnership } from "../internal/managed-checkout-policy.js";
 
 export type SourceAuthorityServiceOptions = {
@@ -576,6 +576,12 @@ export class SourceAuthorityService {
       }
     }
 
+    for (const source of state.manifest.sources) {
+      if (source.kind === "git" && removed.includes(source.id)) {
+        await discardGitUpdateCache({ stateRoot: this.options.stateStore.rootPath, sourceId: source.id });
+      }
+    }
+
     return ok(
       {
         removed,
@@ -897,8 +903,11 @@ export class SourceAuthorityService {
         },
         checkoutPath: tempCheckoutPath,
         existingCheckoutPath: lock.localPath,
-        ...(source.kind === "git" && isGitCommitSha(lockedCommit) ? {
-          gitUpdate: { lockedCommit, ...(options.expectedGitCommit ? { expectedRemoteCommit: options.expectedGitCommit } : {}) },
+        ...(source.kind === "git" && (isGitCommitSha(lockedCommit) || options.expectedGitCommit) ? {
+          gitUpdate: {
+            ...(isGitCommitSha(lockedCommit) ? { lockedCommit } : {}),
+            ...(options.expectedGitCommit ? { expectedRemoteCommit: options.expectedGitCommit } : {}),
+          },
         } : {}),
         allowEmptyLeafs: true,
       });
@@ -978,8 +987,12 @@ export class SourceAuthorityService {
         continue;
       }
 
-      if (source.kind === "git" && prepared.data.commitSha) {
-        await this.options.checkoutService.discardInstalledGitUpdateCache(sourceId, source.locator, prepared.data.commitSha, lock.originBranch);
+      if (source.kind === "git") {
+        await discardGitUpdateCache({
+          stateRoot: this.options.stateStore.rootPath,
+          sourceId,
+          ...(prepared.data.commitSha ? { commit: prepared.data.commitSha } : {}),
+        });
       }
       appliedCheckoutCount += 1;
       nextLockFile = candidateLockFile;
