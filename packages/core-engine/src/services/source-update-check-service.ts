@@ -22,13 +22,14 @@ import {
 import { git } from "@skill-flow/integration/utils/git";
 import { fail, ok } from "@skill-flow/integration/utils/result";
 import type { SourceCheckoutService } from "./source-checkout-service.js";
+import { isGitCommitSha, pruneGitUpdateCaches } from "./git-update-checkout.js";
 
 export type SourceUpdateCheckOptions = {
   sourceIds?: string[];
   projectIds?: string[];
   includeExternal?: boolean;
   forceScan?: boolean;
-  /** When false, return the check result without writing the rebuildable update-check cache. */
+  /** When false, return the check result without writing the rebuildable update-check or Git object cache. */
   persistCache?: boolean;
 };
 
@@ -54,6 +55,12 @@ export class SourceUpdateCheckService {
       return source.kind !== "collection";
     });
     const checkedAt = new Date().toISOString();
+    if (options.persistCache !== false) {
+      await pruneGitUpdateCaches({
+        stateRoot: this.options.stateStore.rootPath,
+        activeSourceIds: state.manifest.sources.filter((source) => source.kind === "git").map((source) => source.id),
+      });
+    }
     const items: UpdateCheckItem[] = [];
     const warnings: Warning[] = [];
 
@@ -136,8 +143,16 @@ export class SourceUpdateCheckService {
       options: {
         sourceIdOverride: source.id,
         ...(source.requestedPath ? { path: source.requestedPath } : {}),
+        ...(lock.originBranch ? { originBranch: lock.originBranch } : {}),
       },
       existingSources,
+      ...(source.kind === "git" ? {
+        existingCheckoutPath: lock.localPath,
+        gitUpdate: {
+          ...(lock.revision.provider === "git" && isGitCommitSha(lock.revision.commit) ? { lockedCommit: lock.revision.commit } : {}),
+          ...(options.persistCache === false ? { persistCache: false } : {}),
+        },
+      } : {}),
       suffix: "check",
       allowEmptyLeafs: true,
     });

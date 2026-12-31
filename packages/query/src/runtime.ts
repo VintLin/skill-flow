@@ -10283,7 +10283,7 @@ export class SkillFlowApp {
       }
     }
 
-    const updated = await this.sourceLifecycle.updateSources(sourceIds, onProgress);
+    const updated = await this.sourceLifecycle.updateSources(sourceIds, onProgress, check.data.items);
     if (!updated.ok) return updated;
     return ok({ ...updated.data, ...(backups.length ? { backups } : {}) }, [...check.warnings, ...updated.warnings]);
   }
