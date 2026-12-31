@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct CacheReviewPresentation: ViewModifier {
+    @Environment(\.appearsActive) private var appearsActive
     @Bindable var cache: DesktopCacheMaintenance
     @Environment(\.locale) private var locale
 
@@ -14,6 +15,7 @@ struct CacheReviewPresentation: ViewModifier {
                         Spacer()
                         Button(L10n.string("cache.dismiss", locale: locale)) {
                             cache.reset()
+                            Task { await cache.suggestionAppeared() }
                         }
                         Button(L10n.string("settings.action.clear_cache", locale: locale)) {
                             cache.isPresented = true
@@ -22,7 +24,10 @@ struct CacheReviewPresentation: ViewModifier {
                     }
                     .padding(12)
                     .background(.bar)
-                    .onAppear { Task { await cache.suggestionAppeared() } }
+                    .task(id: appearsActive) {
+                        guard appearsActive, NSApp?.mainWindow?.isVisible == true else { return }
+                        await cache.suggestionAppeared()
+                    }
                 }
             }
             .sheet(isPresented: $cache.isPresented, onDismiss: cache.reset) {
