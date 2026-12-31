@@ -807,8 +807,10 @@ final class HomeScreenContainer {
     }
 
     func bootstrapIfNeeded() async {
-        if case .idle = mainViewModel.loadState {
-            await mainViewModel.bootstrap()
+        if case .idle = mainViewModel.loadState, await mainViewModel.bootstrap() {
+            Task(priority: .utility) { [cache = settingsViewModel.cacheMaintenance] in
+                await cache.checkAfterBootstrap()
+            }
         }
 
         syncFoundationState()

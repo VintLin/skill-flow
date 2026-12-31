@@ -2699,7 +2699,8 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
         }
     }
 
-    func bootstrap() async {
+    @discardableResult
+    func bootstrap() async -> Bool {
         stateManager.setLoadState(.loading)
         do {
             let warnings = try await sourceManagement.bootstrap()
@@ -2717,6 +2718,7 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
             startSkillUpdateAutomationIfNeeded()
             startExternalStateWatcherIfNeeded()
             Task { [weak self] in await self?.onBootstrapPortableSync?() }
+            return true
         } catch {
             do {
                 let response = try await sourceManagement.refreshList()
@@ -2735,6 +2737,7 @@ final class MainViewModel: SourceManagementDelegate, ImportLogicDelegate {
                 stateManager.setLoadState(.failed(error.localizedDescription))
                 stateManager.setHealthStatus(.error)
             }
+            return false
         }
     }
 

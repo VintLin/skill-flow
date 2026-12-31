@@ -219,11 +219,12 @@ private struct DesktopWorkspaceFile: Codable {
     var externalCandidateDispositions: [String: ExternalCandidateDisposition] = [:]
     var sharedRootPresentations: [String: SharedRootPresentation] = [:]
     var viewPreferences: DesktopViewPreferences? = nil
+    var cacheReviewV1: CacheReviewDisposition?
     private var unknownFields: [String: AnyCodable] = [:]
 
     private enum CodingKeys: String, CodingKey, CaseIterable {
         case schemaVersion, migrationGeneration, agentDisplayVisibility, groupTags, privateNotesByKey
-        case externalCandidateDispositions, sharedRootPresentations, viewPreferences
+        case externalCandidateDispositions, sharedRootPresentations, viewPreferences, cacheReviewV1
     }
 
     init(
@@ -258,6 +259,7 @@ private struct DesktopWorkspaceFile: Codable {
         externalCandidateDispositions = try container.decodeIfPresent([String: ExternalCandidateDisposition].self, forKey: .externalCandidateDispositions) ?? [:]
         sharedRootPresentations = try container.decodeIfPresent([String: SharedRootPresentation].self, forKey: .sharedRootPresentations) ?? [:]
         viewPreferences = try container.decodeIfPresent(DesktopViewPreferences.self, forKey: .viewPreferences)
+        cacheReviewV1 = try container.decodeIfPresent(CacheReviewDisposition.self, forKey: .cacheReviewV1)
         let all = try decoder.container(keyedBy: DynamicCodingKey.self)
         var unknown: [String: AnyCodable] = [:]
         for key in all.allKeys where CodingKeys(rawValue: key.stringValue) == nil {
@@ -275,6 +277,7 @@ private struct DesktopWorkspaceFile: Codable {
         try container.encode(privateNotesByKey, forKey: DynamicCodingKey(CodingKeys.privateNotesByKey.rawValue))
         try container.encode(externalCandidateDispositions, forKey: DynamicCodingKey(CodingKeys.externalCandidateDispositions.rawValue))
         try container.encode(sharedRootPresentations, forKey: DynamicCodingKey(CodingKeys.sharedRootPresentations.rawValue))
+        try container.encodeIfPresent(cacheReviewV1, forKey: DynamicCodingKey(CodingKeys.cacheReviewV1.rawValue))
         if let viewPreferences {
             try container.encode(viewPreferences, forKey: DynamicCodingKey(CodingKeys.viewPreferences.rawValue))
         }
@@ -291,6 +294,10 @@ private struct DynamicCodingKey: CodingKey {
     init(_ string: String) { stringValue = string }
     init?(stringValue: String) { self.init(stringValue) }
     init?(intValue: Int) { return nil }
+}
+
+enum CacheReviewDisposition: String, Codable, Sendable {
+    case completed, dismissed, notNeeded
 }
 
 struct ExternalCandidateDisposition: Codable, Equatable {
@@ -518,6 +525,22 @@ struct DesktopWorkspaceMemoryStore: @unchecked Sendable {
 
     var privateNotes: [String: PrivateNote] {
         readDesktopFile()?.privateNotesByKey ?? [:]
+    }
+
+    var cacheReviewDisposition: CacheReviewDisposition? {
+        readDesktopFile()?.cacheReviewV1
+    }
+
+    func recordCacheReview(_ disposition: CacheReviewDisposition) async {
+        func shouldRecord(_ previous: CacheReviewDisposition?) -> Bool {
+            previous == nil || (previous == .dismissed && disposition == .completed)
+        }
+        guard shouldRecord(cacheReviewDisposition) else { return }
+        _ = updateDesktopFile { current in
+            var next = current
+            if shouldRecord(current.cacheReviewV1) { next.cacheReviewV1 = disposition }
+            return next
+        }
     }
 
     var externalCandidateDispositions: [String: ExternalCandidateDisposition] {
@@ -792,7 +815,7 @@ struct DesktopWorkspaceMemoryStore: @unchecked Sendable {
 
     private func captureUnknownTopLevelFields(from data: Data) {
         guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
-        let known = Set(["schemaVersion", "migrationGeneration", "agentDisplayVisibility", "groupTags", "privateNotesByKey", "externalCandidateDispositions", "sharedRootPresentations", "viewPreferences"])
+        let known = Set(["schemaVersion", "migrationGeneration", "agentDisplayVisibility", "groupTags", "privateNotesByKey", "externalCandidateDispositions", "sharedRootPresentations", "viewPreferences", "cacheReviewV1"])
         unknownTopLevelSnapshot.values = object.filter { !known.contains($0.key) }
     }
 

@@ -86,6 +86,7 @@ final class DesktopAppContainer {
         let settingsViewModel = SettingsViewModel(
             state: resolvedRuntime.state,
             commandFacade: resolvedCommandFacade,
+            cacheClient: bridgeClient,
             updater: updater,
             syncCoordinator: iCloudSyncCoordinator,
             aiModelsViewModel: aiModelsViewModel
