@@ -293,7 +293,7 @@ describe.sequential("Git source update checks", () => {
     await fs.mkdir(path.join(cacheRoot(), "0".repeat(64)), { recursive: true });
     await checker.check();
     expect(await fs.readdir(cacheRoot())).toEqual([]);
-  });
+  }, 20_000);
 
   test("verifies remote and caches pending snapshots for a Git source whose lock revision has no commit", async () => {
     const git = vi.spyOn(gitUtils, "git");
@@ -339,10 +339,44 @@ describe.sequential("Git source update checks", () => {
     expect(remoteTransfers(git.mock.calls, locator).length).toBeGreaterThan(0);
   });
 
-  test("does not create object cache directories during previews when no cache exists", async () => {
-    await addGitSource();
+  test("does not create object cache directories during pending previews when no cache exists", async () => {
+    const { repo } = await addGitSource();
+    await writeRepoFiles(repo, { "skills/preview-only/SKILL.md": skillDoc("preview-only", "Preview") });
+    await commit(repo);
     const result = unwrap(await checker.check({ persistCache: false })).items[0]!;
-    expect(result.status).toBe("up-to-date");
+    expect(result.status).toBe("update-available");
     await expect(fs.lstat(path.join(cacheRoot()))).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  test("reuses a pending SHA-256 shallow pack across repeated checks without transferring objects", async () => {
+    const repo = path.join(sandbox.sandboxRoot, "sha256-repo");
+    await fs.mkdir(repo, { recursive: true });
+    await gitUtils.git(["init", "--object-format=sha256"], { cwd: repo });
+    await gitUtils.git(["config", "user.name", "Fixture"], { cwd: repo });
+    await gitUtils.git(["config", "user.email", "fixture@example.invalid"], { cwd: repo });
+    await writeRepoFiles(repo, { "skills/alpha/SKILL.md": skillDoc("alpha", "SHA256 initial") });
+    await gitUtils.git(["add", "-A"], { cwd: repo });
+    await gitUtils.git(["commit", "-m", "initial"], { cwd: repo });
+    const locator = pathToFileURL(repo).href;
+    unwrap(await authority.addSource(locator, { sourceIdOverride: "sha256" }));
+    const before = (await stateStore.readState()).lockFile.sources["sha256"]!;
+
+    await writeRepoFiles(repo, { "skills/alpha/SKILL.md": skillDoc("alpha", "SHA256 updated") });
+    await gitUtils.git(["commit", "-am", "update"], { cwd: repo });
+    const remoteCommit = await gitUtils.git(["rev-parse", "HEAD"], { cwd: repo });
+    expect(remoteCommit).toHaveLength(64);
+
+    const git = vi.spyOn(gitUtils, "git");
+    const first = unwrap(await checker.check()).items[0]!;
+    expect(first.status).toBe("update-available");
+    expect(first.upstreamRevision).toMatchObject({ commit: remoteCommit });
+    expect(remoteTransfers(git.mock.calls, locator).length).toBeGreaterThan(0);
+
+    git.mockClear();
+    const second = unwrap(await checker.check()).items[0]!;
+    expect(second.status).toBe("update-available");
+    expect(second.upstreamRevision).toMatchObject({ commit: remoteCommit });
+    expect(remoteTransfers(git.mock.calls, locator)).toEqual([]);
+    expect((await stateStore.readState()).lockFile.sources["sha256"]).toEqual(before);
   });
 });

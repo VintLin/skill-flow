@@ -50,7 +50,7 @@ async function readCacheCommit(cachePath: string): Promise<string> {
   if (!(await fs.lstat(cachePath)).isDirectory()) throw new Error("Unsafe Git object cache directory.");
   const file = path.join(cachePath, "commit");
   const stat = await fs.lstat(file);
-  if (!stat.isFile() || stat.size > 64) throw new Error("Invalid Git object cache revision.");
+  if (!stat.isFile() || stat.size > 65) throw new Error("Invalid Git object cache revision.");
   const commit = (await fs.readFile(file, "utf8")).trim();
   if (!isGitCommitSha(commit)) throw new Error("Invalid Git object cache revision.");
   return commit;
@@ -203,7 +203,7 @@ async function restoreCacheObjects(input: GitUpdateCheckout): Promise<{ commit: 
     if (entries.some((entry) => entry.name === "shallow")) {
       const file = path.join(cachePath, "shallow");
       const stat = await fs.lstat(file);
-      if (!stat.isFile() || stat.size > 64 || (await fs.readFile(file, "utf8")).trim() !== commit) {
+      if (!stat.isFile() || stat.size > 65 || (await fs.readFile(file, "utf8")).trim() !== commit) {
         throw new Error("Invalid Git shallow boundary.");
       }
       shallow = [commit];
