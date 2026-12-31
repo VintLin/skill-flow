@@ -22,6 +22,7 @@ import {
 import { git } from "@skill-flow/integration/utils/git";
 import { fail, ok } from "@skill-flow/integration/utils/result";
 import type { SourceCheckoutService } from "./source-checkout-service.js";
+import { isGitCommitSha } from "./git-update-checkout.js";
 
 export type SourceUpdateCheckOptions = {
   sourceIds?: string[];
@@ -136,8 +137,13 @@ export class SourceUpdateCheckService {
       options: {
         sourceIdOverride: source.id,
         ...(source.requestedPath ? { path: source.requestedPath } : {}),
+        ...(lock.originBranch ? { originBranch: lock.originBranch } : {}),
       },
       existingSources,
+      ...(source.kind === "git" && lock.revision.provider === "git" && isGitCommitSha(lock.revision.commit) ? {
+        existingCheckoutPath: lock.localPath,
+        gitUpdate: { lockedCommit: lock.revision.commit, ...(options.persistCache === false ? { persistCache: false } : {}) },
+      } : {}),
       suffix: "check",
       allowEmptyLeafs: true,
     });

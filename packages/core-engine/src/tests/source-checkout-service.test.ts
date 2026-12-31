@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { describe, expect, test, vi } from "vitest";
 import * as gitUtils from "@skill-flow/integration/utils/git";
 import { InventoryService } from "../services/inventory-service.js";
@@ -110,6 +111,58 @@ describe.sequential("SourceCheckoutService", () => {
     await expect(
       service.readGitRemoteHeadCommit("https://github.com/acme/skills.git"),
     ).resolves.toBe(sha256);
+  });
+
+  test("ignores an unrelated ref in a remote HEAD probe", async () => {
+    vi.spyOn(gitUtils, "isGitAvailable").mockResolvedValue(true);
+    vi.spyOn(gitUtils, "git").mockResolvedValue("0123456789abcdef0123456789abcdef01234567\trefs/heads/HEAD");
+    const service = new SourceCheckoutService({ sourceRoot: path.join(sandbox.stateRoot, "source") });
+    await expect(service.readGitRemoteHeadCommit("acme/skills")).resolves.toBeUndefined();
+  });
+
+  test("reuses a pending Git pack across service instances without depending on it after checkout", async () => {
+    const repoPath = await createRepo(sandbox.sandboxRoot, {
+      "skills/one/SKILL.md": skillDoc("one", "One."),
+    });
+    const locator = pathToFileURL(repoPath).href;
+    const sourceRoot = path.join(sandbox.stateRoot, "source");
+    const service = new SourceCheckoutService({ sourceRoot });
+    const installed = await service.prepareSourceCheckout(locator, { options: { sourceIdOverride: "one" } });
+    expect(installed.ok).toBe(true);
+    if (!installed.ok) return;
+    const lockedCommit = installed.data.commitSha!;
+    const previous = installed.data.checkoutPath;
+
+    await fs.writeFile(path.join(repoPath, "skills", "one", "SKILL.md"), skillDoc("one", "Updated."));
+    await gitUtils.git(["commit", "-am", "update"], { cwd: repoPath });
+    const remoteCommit = await gitUtils.git(["rev-parse", "HEAD"], { cwd: repoPath });
+    const input = {
+      options: { sourceIdOverride: "one" },
+      existingCheckoutPath: previous,
+      gitUpdate: { lockedCommit },
+    };
+    const pending = await service.prepareSourceCheckout(locator, input);
+    expect(pending.ok && pending.data.commitSha).toBe(remoteCommit);
+    const cacheRoot = path.join(sandbox.stateRoot, "catalog", "update-checks", "git-objects");
+    const cacheKeys = await fs.readdir(cacheRoot);
+    expect(cacheKeys).toHaveLength(1);
+    const cachePath = path.join(cacheRoot, cacheKeys[0]!);
+    const files = await fs.readdir(cachePath);
+    expect(files).toHaveLength(4);
+    expect(files).toEqual(expect.arrayContaining(["commit", "shallow", expect.stringMatching(/\.pack$/), expect.stringMatching(/\.idx$/)]));
+
+    const realGit = gitUtils.git;
+    const observed = vi.spyOn(gitUtils, "git").mockImplementation(realGit);
+    const restored = await new SourceCheckoutService({ sourceRoot }).prepareSourceCheckout(locator, input);
+    expect(restored.ok && restored.data.commitSha).toBe(remoteCommit);
+    expect(observed.mock.calls.some(([args]) => args[0] === "fetch")).toBe(false);
+    expect(await gitUtils.git(["rev-parse", "HEAD"], { cwd: previous })).toBe(lockedCommit);
+    if (!restored.ok) return;
+    await service.discardInstalledGitUpdateCache("one", locator, remoteCommit);
+    expect(await fs.readdir(cacheRoot)).toEqual([]);
+    expect(await gitUtils.git(["status", "--porcelain"], { cwd: restored.data.checkoutPath })).toBe("");
+    expect(await gitUtils.git(["show", "HEAD:skills/one/SKILL.md"], { cwd: restored.data.checkoutPath })).toContain("Updated.");
+    await expect(fs.stat(path.join(restored.data.checkoutPath, ".git", "objects", "info", "alternates"))).rejects.toMatchObject({ code: "ENOENT" });
   });
 
   test("prepares a checkout snapshot without writing authority files", async () => {

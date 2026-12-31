@@ -42,6 +42,7 @@ import { fail, ok } from "@skill-flow/integration/utils/result";
 import { deriveDisplayName, deriveSourceId } from "@skill-flow/integration/utils/source-id";
 import type { AddSourceOptions } from "./source-types.js";
 import { InventoryService } from "./inventory-service.js";
+import { checkoutGitUpdate, discardGitUpdateCache, isGitCommitSha } from "./git-update-checkout.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -320,6 +321,7 @@ export class SourceCheckoutService {
       suffix?: string;
       allowEmptyLeafs?: boolean;
       allowInternalSourcePath?: boolean;
+      gitUpdate?: { lockedCommit: string; persistCache?: boolean; expectedRemoteCommit?: string };
     } = {},
   ): Promise<Result<PreparedSourceCheckout>> {
     const options = input.options ?? {};
@@ -373,12 +375,31 @@ export class SourceCheckoutService {
     await ensureDir(path.dirname(checkoutPath));
 
     try {
-      await this.fetchSource(
-        resolved,
-        checkoutPath,
-        input.existingCheckoutPath,
-        options.originBranch,
-      );
+      if (resolved.kind === "git" && input.gitUpdate) {
+        const remoteCommit = await this.readGitRemoteHeadCommit(resolved.gitLocator!,
+          options.originBranch ? { branch: options.originBranch } : {});
+        if (!isGitCommitSha(remoteCommit)) throw new Error("Unable to verify remote Git revision.");
+        if (input.gitUpdate.expectedRemoteCommit && remoteCommit !== input.gitUpdate.expectedRemoteCommit) {
+          throw new Error("Remote Git revision changed since the update check; check again.");
+        }
+        await checkoutGitUpdate({
+          ...input.gitUpdate,
+          stateRoot: this.getStateRoot(),
+          sourceId: resolved.sourceId,
+          locator: resolved.gitLocator!,
+          remoteRef: this.remoteRef(options.originBranch),
+          remoteCommit,
+          checkoutPath,
+          ...(input.existingCheckoutPath ? { existingCheckoutPath: input.existingCheckoutPath } : {}),
+        });
+      } else {
+        await this.fetchSource(
+          resolved,
+          checkoutPath,
+          input.existingCheckoutPath,
+          options.originBranch,
+        );
+      }
     } catch (error) {
       await removePath(checkoutPath);
       return fail({
@@ -396,7 +417,10 @@ export class SourceCheckoutService {
       resolved.requestedPath,
       options,
       input.allowEmptyLeafs === undefined ? {} : { allowEmptyLeafs: input.allowEmptyLeafs },
-    );
+    ).catch(async (error) => {
+      await removePath(checkoutPath).catch(() => {});
+      throw error;
+    });
     if (!snapshot.ok) {
       await removePath(checkoutPath);
       return fail(snapshot.errors, snapshot.warnings);
@@ -478,18 +502,23 @@ export class SourceCheckoutService {
 
     const gitLocator = await this.normalizeLocator(locator);
 
-    const parseCommitSha = (raw: string): string | undefined => {
-      const line = raw
-        .split(/\r?\n/)
-        .map((entry) => entry.trim())
-        .find((entry) => entry.length > 0);
-      const sha = line?.split(/\s+/)[0]?.trim();
-      return sha && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(sha) ? sha : undefined;
-    };
-
     const remoteRef = this.remoteRef(options.branch);
     const headOutput = await git(["ls-remote", gitLocator, remoteRef], { timeoutMs: 5_000 });
-    return parseCommitSha(headOutput);
+    for (const line of headOutput.split(/\r?\n/)) {
+      const [sha, ref] = line.trim().split(/\s+/);
+      if (ref === remoteRef && isGitCommitSha(sha)) return sha.toLowerCase();
+    }
+    return undefined;
+  }
+
+  async discardInstalledGitUpdateCache(sourceId: string, locator: string, remoteCommit: string, originBranch?: string): Promise<void> {
+    await discardGitUpdateCache({
+      stateRoot: this.getStateRoot(),
+      sourceId,
+      locator: await this.normalizeLocator(locator),
+      remoteRef: this.remoteRef(originBranch),
+      remoteCommit,
+    }).catch(() => {});
   }
 
   async normalizeLocator(locator: string): Promise<string> {
