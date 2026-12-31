@@ -7,7 +7,7 @@ import { git } from "@skill-flow/integration/utils/git";
 import { removePath, withFileLock } from "@skill-flow/integration/utils/fs";
 import { resolveManagedCheckoutOwnership } from "../internal/managed-checkout-policy.js";
 
-const seedRef = "refs/skill-flow/seed";
+const seedRefs = ["refs/skill-flow/seed-0", "refs/skill-flow/seed-1"];
 const packFilePattern = /^pack-(?:[0-9a-f]{40}|[0-9a-f]{64})\.(?:pack|idx)$/;
 
 export function isGitCommitSha(value: string | undefined): value is string {
@@ -25,6 +25,7 @@ type GitUpdateCheckout = GitUpdateCacheScope & {
   remoteRef: string;
   remoteCommit: string;
   lockedCommit?: string;
+  observedAt: number;
   checkoutPath: string;
   existingCheckoutPath?: string;
 };
@@ -50,17 +51,17 @@ async function readCacheCommit(cachePath: string): Promise<string> {
   const file = path.join(cachePath, "commit");
   const stat = await fs.lstat(file);
   if (!stat.isFile() || stat.size > 64) throw new Error("Invalid Git object cache revision.");
-  const commit = await fs.readFile(file, "utf8");
+  const commit = (await fs.readFile(file, "utf8")).trim();
   if (!isGitCommitSha(commit)) throw new Error("Invalid Git object cache revision.");
   return commit;
 }
 
-async function readCacheCommitOrUndefined(stateRoot: string, sourceId: string): Promise<string | undefined> {
-  try {
-    return await readCacheCommit(slotPathFor(await cacheRootPath(stateRoot, false), sourceId));
-  } catch {
-    return undefined;
-  }
+async function readCacheObservedAt(cachePath: string): Promise<number> {
+  const file = path.join(cachePath, "observed-at");
+  const stat = await fs.lstat(file).catch(() => undefined);
+  if (!stat?.isFile() || stat.size > 32) return 0;
+  const raw = (await fs.readFile(file, "utf8")).trim();
+  return /^\d{1,16}$/.test(raw) ? Number(raw) : 0;
 }
 
 async function withCacheLock<T>(stateRoot: string, task: () => Promise<T>): Promise<T> {
@@ -72,12 +73,18 @@ async function withCacheLock<T>(stateRoot: string, task: () => Promise<T>): Prom
   });
 }
 
-export async function discardGitUpdateCache(input: GitUpdateCacheScope & { commit?: string }): Promise<void> {
+export async function discardGitUpdateCache(
+  input: GitUpdateCacheScope & { commit?: string; observedAt?: number },
+): Promise<void> {
   if (input.persistCache === false) return;
   try {
     await withCacheLock(input.stateRoot, async () => {
       const cachePath = slotPathFor(await cacheRootPath(input.stateRoot, false), input.sourceId);
-      if (input.commit !== undefined && await readCacheCommit(cachePath) !== input.commit) return;
+      if (input.commit !== undefined) {
+        if (await readCacheCommit(cachePath) !== input.commit) return;
+      } else if (input.observedAt !== undefined && await readCacheObservedAt(cachePath) > input.observedAt) {
+        return;
+      }
       await removePath(cachePath);
     });
   } catch {
@@ -98,19 +105,20 @@ async function packCommit(checkoutPath: string, packPrefix: string, commit: stri
   });
 }
 
-async function publishCache(input: GitUpdateCheckout, initialCacheCommit: string | undefined): Promise<void> {
+async function publishCache(input: GitUpdateCheckout): Promise<void> {
   if (input.persistCache === false) return;
   const staging = await fs.mkdtemp(path.join(input.checkoutPath, ".git", "skillflow-objects-"));
   try {
     await packCommit(input.checkoutPath, path.join(staging, "pack"), input.remoteCommit);
     await fs.writeFile(path.join(staging, "commit"), input.remoteCommit);
-    const shallow = await fs.readFile(path.join(input.checkoutPath, ".git", "shallow"), "utf8").catch(() => "");
-    if (shallow.split(/\r?\n/).includes(input.remoteCommit)) {
+    await fs.writeFile(path.join(staging, "observed-at"), String(input.observedAt));
+    const shallow = await readShallowLines(input.checkoutPath);
+    if (shallow.includes(input.remoteCommit)) {
       await fs.writeFile(path.join(staging, "shallow"), `${input.remoteCommit}\n`);
     }
     await withCacheLock(input.stateRoot, async () => {
       const cachePath = slotPathFor(await cacheRootPath(input.stateRoot, false), input.sourceId);
-      if (await readCacheCommitOrUndefined(input.stateRoot, input.sourceId) !== initialCacheCommit) return;
+      if (await readCacheObservedAt(cachePath) > input.observedAt) return;
       const previous = await fs.lstat(cachePath).catch(() => undefined);
       if (previous && !previous.isDirectory()) return;
       if (previous) await removePath(cachePath);
@@ -121,21 +129,67 @@ async function publishCache(input: GitUpdateCheckout, initialCacheCommit: string
   }
 }
 
+export async function pruneGitUpdateCaches(input: { stateRoot: string; activeSourceIds: string[] }): Promise<void> {
+  try {
+    await withCacheLock(input.stateRoot, async () => {
+      const root = await cacheRootPath(input.stateRoot, false);
+      const active = new Set(input.activeSourceIds.map((id) => crypto.createHash("sha256").update(id).digest("hex")));
+      for (const entry of await fs.readdir(root, { withFileTypes: true })) {
+        if (!/^[0-9a-f]{64}$/.test(entry.name) || active.has(entry.name)) continue;
+        await removePath(path.join(root, entry.name));
+      }
+    });
+  } catch {
+    return;
+  }
+}
+
 async function initializeCheckout(input: GitUpdateCheckout): Promise<void> {
   await removePath(input.checkoutPath);
   await git(["init", "--template=", ...(input.remoteCommit.length === 64 ? ["--object-format=sha256"] : []), input.checkoutPath]);
   await git(["remote", "add", "origin", input.locator], { cwd: input.checkoutPath });
 }
 
-async function seedCheckout(input: GitUpdateCheckout, commit: string): Promise<void> {
-  const cwd = input.checkoutPath;
-  if (await git(["cat-file", "-t", commit], { cwd }) !== "commit") throw new Error("Git seed is not a commit.");
-  await git(["update-ref", "--no-deref", "HEAD", commit], { cwd });
-  await git(["update-ref", seedRef, commit], { cwd });
+async function readShallowLines(gitOrCheckoutRoot: string): Promise<string[]> {
+  const file = path.join(gitOrCheckoutRoot, ".git", "shallow");
+  const stat = await fs.lstat(file).catch(() => undefined);
+  if (!stat?.isFile() || stat.size > 8192) return [];
+  const lines = (await fs.readFile(file, "utf8")).split(/\r?\n/).map((line) => line.trim()).filter(isGitCommitSha);
+  return [...new Set(lines)].slice(0, 256);
 }
 
-async function restoreCache(input: GitUpdateCheckout): Promise<string> {
-  const restored = await withCacheLock(input.stateRoot, async () => {
+async function writeShallowLines(checkoutPath: string, lines: string[]): Promise<void> {
+  const unique = [...new Set(lines.filter(isGitCommitSha))].slice(0, 256);
+  const file = path.join(checkoutPath, ".git", "shallow");
+  if (unique.length === 0) {
+    await fs.rm(file, { force: true });
+    return;
+  }
+  await fs.writeFile(file, `${unique.join("\n")}\n`);
+}
+
+async function setupSeedRefs(input: GitUpdateCheckout, candidates: Array<string | undefined>): Promise<void> {
+  const valid: string[] = [];
+  for (const commit of candidates) {
+    if (!commit || valid.includes(commit)) continue;
+    if (await git(["cat-file", "-t", commit], { cwd: input.checkoutPath }) === "commit") valid.push(commit);
+  }
+  if (valid.length === 0) throw new Error("No usable Git seed commit.");
+  await git(["update-ref", "--no-deref", "HEAD", valid[0]!], { cwd: input.checkoutPath });
+  for (let index = 0; index < seedRefs.length; index += 1) {
+    if (index < valid.length) {
+      await git(["update-ref", seedRefs[index]!, valid[index]!], { cwd: input.checkoutPath });
+    } else {
+      await git(["update-ref", "-d", seedRefs[index]!], { cwd: input.checkoutPath });
+    }
+  }
+}
+
+async function restoreCacheObjects(input: GitUpdateCheckout): Promise<{ commit: string; shallow: string[] }> {
+  if (input.persistCache === false && !(await cacheRootPath(input.stateRoot, false).catch(() => undefined))) {
+    throw new Error("No Git object cache.");
+  }
+  return withCacheLock(input.stateRoot, async () => {
     const cachePath = slotPathFor(await cacheRootPath(input.stateRoot, false), input.sourceId);
     const commit = await readCacheCommit(cachePath);
     if (commit.length !== input.remoteCommit.length) throw new Error("Git object format changed.");
@@ -145,14 +199,14 @@ async function restoreCache(input: GitUpdateCheckout): Promise<string> {
       || path.parse(packs[0]!.name).name !== path.parse(packs[1]!.name).name) {
       throw new Error("Invalid Git object cache pack.");
     }
-    let shallow: string | undefined;
+    let shallow: string[] = [];
     if (entries.some((entry) => entry.name === "shallow")) {
       const file = path.join(cachePath, "shallow");
       const stat = await fs.lstat(file);
-      if (!stat.isFile() || stat.size > 64 || await fs.readFile(file, "utf8").then((value) => value.trim()) !== commit) {
+      if (!stat.isFile() || stat.size > 64 || (await fs.readFile(file, "utf8")).trim() !== commit) {
         throw new Error("Invalid Git shallow boundary.");
       }
-      shallow = `${commit}\n`;
+      shallow = [commit];
     }
     const gitPath = path.join(input.checkoutPath, ".git");
     for (const entry of packs) {
@@ -160,14 +214,10 @@ async function restoreCache(input: GitUpdateCheckout): Promise<string> {
     }
     return { commit, shallow };
   });
-  if (restored.shallow) await fs.writeFile(path.join(input.checkoutPath, ".git", "shallow"), restored.shallow);
-  await seedCheckout(input, restored.commit);
-  await git(["fsck", "--no-reflogs"], { cwd: input.checkoutPath });
-  return restored.commit;
 }
 
-async function seedFromExisting(input: GitUpdateCheckout): Promise<void> {
-  if (!input.existingCheckoutPath || !isGitCommitSha(input.lockedCommit)) throw new Error("No installed Git seed.");
+async function copyObjectsFromExisting(input: GitUpdateCheckout): Promise<string[]> {
+  if (!input.existingCheckoutPath) throw new Error("No installed Git seed.");
   const ownership = await resolveManagedCheckoutOwnership({
     stateRoot: input.stateRoot,
     sourceKind: "git",
@@ -180,7 +230,6 @@ async function seedFromExisting(input: GitUpdateCheckout): Promise<void> {
   if (!(await fs.lstat(gitDir)).isDirectory() || !(await fs.lstat(sourceObjects)).isDirectory()) {
     throw new Error("Unsafe installed Git object directory.");
   }
-  await initializeCheckout(input);
   const targetObjects = path.join(input.checkoutPath, ".git", "objects");
   for (const entry of await fs.readdir(sourceObjects, { withFileTypes: true })) {
     const from = path.join(sourceObjects, entry.name);
@@ -201,13 +250,13 @@ async function seedFromExisting(input: GitUpdateCheckout): Promise<void> {
       });
     }
   }
-  const shallow = await fs.readFile(path.join(gitDir, "shallow"), "utf8").catch(() => "");
-  if (shallow) await fs.writeFile(path.join(input.checkoutPath, ".git", "shallow"), shallow);
-  await seedCheckout(input, input.lockedCommit);
+  return readShallowLines(input.existingCheckoutPath);
 }
 
 async function checkoutCommit(input: GitUpdateCheckout): Promise<void> {
-  await git(["update-ref", "-d", seedRef], { cwd: input.checkoutPath });
+  for (const ref of seedRefs) {
+    await git(["update-ref", "-d", ref], { cwd: input.checkoutPath });
+  }
   await git(["checkout", "--detach", "--force", input.remoteCommit], { cwd: input.checkoutPath });
   const actual = await git(["rev-parse", "HEAD"], { cwd: input.checkoutPath });
   if (actual !== input.remoteCommit) throw new Error("Git checkout did not match the verified remote revision.");
@@ -222,15 +271,6 @@ async function tryStep(task: () => Promise<void>): Promise<boolean> {
   }
 }
 
-async function tryRestoreCacheSeed(input: GitUpdateCheckout): Promise<string | undefined> {
-  let commit: string | undefined;
-  const ok = await tryStep(async () => {
-    await initializeCheckout(input);
-    commit = await restoreCache(input);
-  });
-  return ok ? commit : undefined;
-}
-
 class RemoteRevisionChangedError extends Error {}
 
 async function fetchAndCheckout(input: GitUpdateCheckout): Promise<void> {
@@ -242,26 +282,51 @@ async function fetchAndCheckout(input: GitUpdateCheckout): Promise<void> {
 }
 
 export async function checkoutGitUpdate(input: GitUpdateCheckout): Promise<void> {
-  const initialCacheCommit = await readCacheCommitOrUndefined(input.stateRoot, input.sourceId);
   if (input.lockedCommit && input.remoteCommit === input.lockedCommit) {
     const rebuilt = await tryStep(async () => {
-      await seedFromExisting(input);
+      await initializeCheckout(input);
+      const shallow = await copyObjectsFromExisting(input);
+      await writeShallowLines(input.checkoutPath, shallow);
+      await setupSeedRefs(input, [input.lockedCommit]);
+      await git(["fsck", "--no-reflogs"], { cwd: input.checkoutPath });
       await checkoutCommit(input);
     });
     if (rebuilt) {
-      await discardGitUpdateCache(input);
+      await discardGitUpdateCache({
+        stateRoot: input.stateRoot,
+        sourceId: input.sourceId,
+        observedAt: input.observedAt,
+        ...(input.persistCache === false ? { persistCache: false } : {}),
+      });
       return;
     }
   }
 
-  const cached = await tryRestoreCacheSeed(input);
-  if (cached && cached === input.remoteCommit) {
-    await checkoutCommit(input);
-    return;
+  await initializeCheckout(input);
+  const cached = await restoreCacheObjects(input).catch(() => undefined);
+  let existingShallow: string[] | undefined;
+  if (!cached || cached.commit !== input.remoteCommit) {
+    existingShallow = await copyObjectsFromExisting(input).catch(() => undefined);
   }
-  if (!cached) {
-    const existingSeeded = await tryStep(() => seedFromExisting(input));
-    if (!existingSeeded) await initializeCheckout(input);
+  await writeShallowLines(input.checkoutPath, [...(cached?.shallow ?? []), ...(existingShallow ?? [])]);
+
+  if (cached?.commit === input.remoteCommit) {
+    const ready = await tryStep(async () => {
+      await setupSeedRefs(input, [cached.commit]);
+      await git(["fsck", "--no-reflogs"], { cwd: input.checkoutPath });
+      await checkoutCommit(input);
+    });
+    if (ready) return;
+  }
+
+  if (!await tryStep(async () => {
+    await setupSeedRefs(input, [
+      existingShallow ? input.lockedCommit : undefined,
+      cached?.commit,
+    ]);
+    await git(["fsck", "--no-reflogs"], { cwd: input.checkoutPath });
+  })) {
+    await initializeCheckout(input);
   }
 
   try {
@@ -271,5 +336,7 @@ export async function checkoutGitUpdate(input: GitUpdateCheckout): Promise<void>
     await initializeCheckout(input);
     await fetchAndCheckout(input);
   }
-  await publishCache(input, initialCacheCommit).catch(() => {});
+  if (input.remoteCommit !== input.lockedCommit) {
+    await publishCache(input).catch(() => {});
+  }
 }

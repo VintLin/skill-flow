@@ -392,6 +392,7 @@ export class SourceCheckoutService {
           locator: resolved.gitLocator,
           remoteRef: this.remoteRef(options.originBranch),
           remoteCommit,
+          observedAt: Date.now(),
           checkoutPath,
           ...(input.existingCheckoutPath ? { existingCheckoutPath: input.existingCheckoutPath } : {}),
         });

@@ -213,6 +213,7 @@ describe.sequential("Git source update checks", () => {
   test("keeps one pending cache per source, drops it on rollback or uninstall, and guards newer cache from stale discard", async () => {
     const git = vi.spyOn(gitUtils, "git");
     const { repo, lock, locator } = await addGitSource();
+    const defaultBranch = await gitUtils.git(["branch", "--show-current"], { cwd: repo });
     const initialCommit = await gitUtils.git(["rev-parse", "HEAD"], { cwd: repo });
 
     await writeRepoFiles(repo, { "skills/alpha/SKILL.md": skillDoc("alpha", "Pending B") });
@@ -269,7 +270,7 @@ describe.sequential("Git source update checks", () => {
     expect(await fs.readFile(path.join(cacheRoot(), slotKeys[0]!, "commit"), "utf8")).toBe(otherCommit);
     expect(otherCommit).not.toBe(branchBCommit);
 
-    await gitUtils.git(["checkout", "main"], { cwd: repo });
+    await gitUtils.git(["checkout", defaultBranch], { cwd: repo });
     await gitUtils.git(["reset", "--hard", otherCommit], { cwd: repo });
     await stateStore.writeLock({
       ...state.lockFile,
@@ -288,6 +289,9 @@ describe.sequential("Git source update checks", () => {
     expect(unwrap(await checker.check()).items[0]?.status).toBe("update-available");
     expect(await fs.readdir(cacheRoot())).toHaveLength(1);
     unwrap(await authority.removeSource(["example"]));
+    expect(await fs.readdir(cacheRoot())).toEqual([]);
+    await fs.mkdir(path.join(cacheRoot(), "0".repeat(64)), { recursive: true });
+    await checker.check();
     expect(await fs.readdir(cacheRoot())).toEqual([]);
   });
 
@@ -318,11 +322,10 @@ describe.sequential("Git source update checks", () => {
     expect(http).not.toHaveBeenCalled();
   });
 
-  test("rebuilds from remote without seeding from an unmanaged lock checkout path", async () => {
-    const { lock, locator } = await addGitSource();
-    const outside = await createRepo(sandbox.sandboxRoot, {
-      "skills/alpha/SKILL.md": skillDoc("alpha", "Unrelated outside repo"),
-    });
+  test("rebuilds from remote without seeding from an unmanaged lock checkout path even when it has the locked commit", async () => {
+    const { repo, lock, locator } = await addGitSource();
+    const outside = path.join(sandbox.sandboxRoot, "outside-clone");
+    await gitUtils.git(["clone", repo, outside]);
     const symlinkPath = path.join(sandbox.sandboxRoot, "linked-checkout");
     await fs.symlink(outside, symlinkPath);
     const state = await stateStore.readState();
@@ -334,6 +337,12 @@ describe.sequential("Git source update checks", () => {
     const item = unwrap(await checker.check()).items[0]!;
     expect(item.status).toBe("up-to-date");
     expect(remoteTransfers(git.mock.calls, locator).length).toBeGreaterThan(0);
-    await expect(fs.readFile(path.join(outside, "skills/alpha/SKILL.md"), "utf8")).resolves.toContain("Unrelated outside repo");
+  });
+
+  test("does not create object cache directories during previews when no cache exists", async () => {
+    await addGitSource();
+    const result = unwrap(await checker.check({ persistCache: false })).items[0]!;
+    expect(result.status).toBe("up-to-date");
+    await expect(fs.lstat(path.join(cacheRoot()))).rejects.toMatchObject({ code: "ENOENT" });
   });
 });
