@@ -28,6 +28,8 @@ enum BridgeCommand: String, Codable, Sendable, CaseIterable {
     case previewLegacyCollectionUpgrade = "preview-legacy-collection-upgrade"
     case upgradeLegacyCollection = "upgrade-legacy-collection"
     case doctor
+    case previewCache = "preview-cache"
+    case clearCache = "clear-cache"
     case adoptExternalSource = "adopt-external-source"
     case migrateExternalSkill = "migrate-external-skill"
     case absorbLocalScanSkill = "absorb-local-scan-skill"
@@ -102,7 +104,7 @@ enum BridgeHelperTerminationRole: Sendable, Equatable {
 extension BridgeCommand {
     var helperTerminationRole: BridgeHelperTerminationRole {
         switch self {
-        case .upsertVirtualGroup, .assignToVirtualGroup, .dissolveVirtualGroup, .upgradeLegacyCollection,
+        case .clearCache, .upsertVirtualGroup, .assignToVirtualGroup, .dissolveVirtualGroup, .upgradeLegacyCollection,
              .commitImportSource,
              .importSource,
              .migrateExternalSkill,
@@ -134,7 +136,7 @@ extension BridgeCommand {
             return .durableMutation
         case .prepareImportSource:
             return .preparation
-        case .virtualGroupCatalog, .previewLegacyCollectionUpgrade,
+        case .previewCache, .virtualGroupCatalog, .previewLegacyCollectionUpgrade,
              .searchImportGroups,
              .scanLocalImportGroups,
              .inspectSkillSecurity,
@@ -214,6 +216,8 @@ extension BridgeCommand {
              .renameSource,
              .togglePin,
              .doctor,
+             .previewCache,
+             .clearCache,
              .adoptExternalSource,
              .migrateExternalSkill,
              .configureExternalSource,

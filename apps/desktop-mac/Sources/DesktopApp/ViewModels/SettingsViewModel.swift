@@ -49,7 +49,7 @@ final class SettingsViewModel {
     private let state: DesktopAppState
     private let store: DesktopSettingsStore
     private let commandFacade: (any DesktopSettingsCommanding)?
-    private let cacheMaintenance: DesktopCacheMaintenance
+    let cacheMaintenance: DesktopCacheMaintenance
     private let loginItemController: any DesktopLoginItemControlling
     private let syncCoordinator: ICloudSyncCoordinator?
     let aiModels: AIModelsViewModel?
@@ -185,7 +185,7 @@ final class SettingsViewModel {
         state: DesktopAppState,
         store: DesktopSettingsStore = DesktopSettingsStore(),
         commandFacade: (any DesktopSettingsCommanding)? = nil,
-        cacheMaintenance: DesktopCacheMaintenance = DesktopCacheMaintenance(),
+        cacheClient: any DesktopCacheManaging = BridgeClient(),
         loginItemController: any DesktopLoginItemControlling = SystemLoginItemController(),
         updater: DesktopAppUpdater? = nil,
         syncCoordinator: ICloudSyncCoordinator? = nil,
@@ -194,7 +194,7 @@ final class SettingsViewModel {
         self.state = state
         self.store = store
         self.commandFacade = commandFacade
-        self.cacheMaintenance = cacheMaintenance
+        self.cacheMaintenance = DesktopCacheMaintenance(client: cacheClient, memory: store.workspaceMemory)
         self.loginItemController = loginItemController
         self.syncCoordinator = syncCoordinator
         self.aiModels = aiModelsViewModel
@@ -496,10 +496,6 @@ final class SettingsViewModel {
         state.settings = SettingsState()
         store.save(state.settings)
         syncSharedSettings()
-    }
-
-    func clearMetadataCache() {
-        cacheMaintenance.clearMetadataCache()
     }
 
     func checkForUpdates() async {

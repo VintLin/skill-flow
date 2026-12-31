@@ -617,7 +617,7 @@ struct SettingsView: View {
 
                         settingsRow(title: t("settings.row.clear_cache.title"), description: t("settings.row.clear_cache.description")) {
                             settingsActionButton(t("settings.action.clear_cache")) {
-                                viewModel.clearMetadataCache()
+                                viewModel.cacheMaintenance.isPresented = true
                             }
                         }
 

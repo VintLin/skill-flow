@@ -42,7 +42,9 @@ describe("Historical bug-fix property tests (cli/bridge: B1.1, B5.3)", () => {
         requestId: `req-${i}`,
         command,
         payload: {
-          count: i, nested: { ok: true, items: ["a", "b"] },
+          ...(command === "preview-cache" ? {} : command === "clear-cache"
+            ? { digest: "a".repeat(64), groups: ["work"] }
+            : { count: i, nested: { ok: true, items: ["a", "b"] } }),
           ...(command === "relocate-local-source" ? { sourceId: "demo", newPath: "~/demo" } : {}),
           ...(command === "absorb-local-scan-skill" ? { candidateId: "demo", expectedContentHash: "hash", targetIds: ["codex"] } : {}),
           ...(command === "resolve-local-scan-group" ? {

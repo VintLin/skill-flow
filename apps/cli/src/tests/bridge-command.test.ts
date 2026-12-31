@@ -146,6 +146,41 @@ describe.sequential("bridge command dispatcher", () => {
     });
   });
 
+  test("cache bridge previews without initializing state and clears only the reviewed plan", async () => {
+    const app = new SkillFlowApp();
+    const preview = { protocolVersion: PROTOCOL_VERSION, command: "preview-cache" } as const;
+    const clear = { ...preview, command: "clear-cache", requestId: "clear-1" } as const;
+    expect(await executeBridgeRequest(app, preview)).toMatchObject({ ok: true, data: { entries: [] } });
+    await expect(fs.stat(sandbox.stateRoot)).rejects.toMatchObject({ code: "ENOENT" });
+
+    await new StateStore(sandbox.stateRoot).init();
+    const metadata = path.join(sandbox.stateRoot, "catalog", "source-metadata.json");
+    await writeRepoFiles(sandbox.stateRoot, { "catalog/source-metadata.json": "{}" });
+    const plan = await executeBridgeRequest(app, { ...preview, payload: {} });
+    expect(plan).toMatchObject({ ok: true, data: { complete: true, eligibleBytes: 2 } });
+    const { digest } = plan.data as { digest: string };
+    const payload = { digest, groups: ["metadata"] };
+    for (const invalid of [
+      { ...preview, command: "doctor" as const, payload: { cache: true } },
+      { ...preview, payload: { path: metadata } },
+      { ...clear, payload: { ...payload, groups: ["metadata", "legacy"] } },
+      { ...clear, payload: { ...payload, path: metadata } },
+      { ...clear, payload: { ...payload, groups: [] } },
+    ]) {
+      expect(await executeBridgeRequest(app, invalid)).toMatchObject({
+        ok: false, errors: [{ code: "BRIDGE_REQUEST_INVALID" }],
+      });
+    }
+    expect(await executeBridgeRequest(app, { ...clear, payload: { ...payload, digest: "0".repeat(64) } }))
+      .toMatchObject({ ok: false, requestId: "clear-1", errors: [{ code: "PLAN_CHANGED" }] });
+    expect(await fs.readFile(metadata, "utf8")).toBe("{}");
+    expect(await executeBridgeRequest(app, { ...clear, payload })).toMatchObject({
+      ok: true, command: "clear-cache", requestId: "clear-1",
+      data: { removed: 1, removedBytes: 2, failed: 0 },
+    });
+    await expect(fs.stat(metadata)).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
   test("doctor forwards explicit paths and preserves omitted global arguments", async () => {
     const app = new SkillFlowApp();
     const report = { status: "PARTIAL" as const, scope: "project" as const, projectPath: "/tmp/unregistered", issues: [], externalSkillCount: 2 };

@@ -398,33 +398,6 @@ final class SettingsViewModelTests: XCTestCase {
     }
 
     @MainActor
-    func testClearMetadataCacheRemovesCatalogMetadataFilesOnly() throws {
-        let defaults = UserDefaults(suiteName: suiteName)!
-        let stateRoot = URL(fileURLWithPath: NSTemporaryDirectory())
-            .appendingPathComponent(UUID().uuidString, isDirectory: true)
-        let catalogRoot = stateRoot.appendingPathComponent("catalog", isDirectory: true)
-        try FileManager.default.createDirectory(at: catalogRoot, withIntermediateDirectories: true)
-        let importDataPath = catalogRoot.appendingPathComponent("import-data.json")
-        let sourceMetadataPath = catalogRoot.appendingPathComponent("source-metadata.json")
-        let preferencesPath = stateRoot.appendingPathComponent("preferences.json")
-        try "{}".write(to: importDataPath, atomically: true, encoding: .utf8)
-        try "{}".write(to: sourceMetadataPath, atomically: true, encoding: .utf8)
-        try "{}".write(to: preferencesPath, atomically: true, encoding: .utf8)
-
-        let viewModel = SettingsViewModel(
-            state: DesktopAppState(),
-            store: DesktopSettingsStore(userDefaults: defaults),
-            cacheMaintenance: DesktopCacheMaintenance(stateRootProvider: { stateRoot.path })
-        )
-
-        viewModel.clearMetadataCache()
-
-        XCTAssertFalse(FileManager.default.fileExists(atPath: importDataPath.path))
-        XCTAssertFalse(FileManager.default.fileExists(atPath: sourceMetadataPath.path))
-        XCTAssertTrue(FileManager.default.fileExists(atPath: preferencesPath.path))
-    }
-
-    @MainActor
     func testGlobalDeploymentStrategyTogglesMutableBuiltInAgentsAndPreservesOpenClaw() {
         let defaults = UserDefaults(suiteName: suiteName)!
         let state = DesktopAppState()

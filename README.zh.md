@@ -233,6 +233,12 @@ skill-flow add clawhub:example/skill-pack@1.2.3
 
 外部托管 group 仅用于观察：不能配置目标、不能由常规 `update` 更新，也不能由修复流程接管。
 
+### 查看缓存占用
+
+在 macOS 上，打开**设置 → 应用 → 清理缓存**。升级后，如果发现需要核对的历史检查目录，Skill Flow 会提醒一次。可在 Finder 中查看这些目录。仅凭 `source/git/.check-…` 这样的名称无法确认归属，Skill Flow 会保留原目录。
+
+运行 `skill-flow doctor --readonly --cache --json` 可查看同一份预览。`data.entries` 列出路径和估算大小，只有标记为 `eligible` 的项目计入 `data.eligibleBytes`。如果只想清理元数据，把 `<digest>` 替换成 `data.digest` 的值，运行 `skill-flow doctor --cache --only metadata --confirm <digest> --yes`。去掉 `--only metadata` 会清理全部可清理类别。计划变化后需要重新预览。待更新的 Git 对象会保留。
+
 ## 状态如何组织
 
 `skill-flow` 默认把状态放在 `~/.skillflow/`：

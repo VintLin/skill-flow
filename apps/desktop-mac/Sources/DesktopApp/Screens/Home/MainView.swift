@@ -698,6 +698,7 @@ struct MainView: View {
             }
         }
         .tint(AppTheme.brand(for: accent))
+        .modifier(CacheReviewPresentation(cache: settingsViewModel.cacheMaintenance))
         .sheet(isPresented: $isUpdateDetailPresented) {
             DesktopUpdateDetailView(
                 viewModel: settingsViewModel,

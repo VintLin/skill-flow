@@ -93,6 +93,47 @@ final class RealBridgeContractTests: XCTestCase {
     }
 
     @MainActor
+    func testCacheReviewClearsOnlyConfirmedMetadataAndReloadsThroughHelper() async throws {
+        let root = tempRootURL.appendingPathComponent("home/.skillflow")
+        let catalog = root.appendingPathComponent("catalog")
+        let objects = catalog.appendingPathComponent("update-checks/git-objects")
+        let legacy = root.appendingPathComponent("source/git/.check-1234567-12345678-1234-4123-8123-123456789abc")
+        for directory in [legacy, objects] {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            try Data("keep".utf8).write(to: directory.appendingPathComponent("file"))
+            try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1)], ofItemAtPath: directory.path)
+        }
+        let metadata = catalog.appendingPathComponent("source-metadata.json")
+        try Data("{}".utf8).write(to: metadata)
+
+        let cache = SettingsViewModel(state: DesktopAppState(), cacheClient: BridgeClient()).cacheMaintenance
+        await cache.load(selectEligible: true)
+        XCTAssertEqual(cache.groupsToClear, [.metadata])
+        XCTAssertTrue(FileManager.default.fileExists(atPath: metadata.path))
+        cache.selectedLegacyPaths = [legacy.path, objects.path]
+        XCTAssertEqual(cache.legacyURLs.map(\.path), [legacy.path])
+
+        try Data("{ }".utf8).write(to: metadata)
+        await cache.clearSelected()
+        guard case .failed(.changed) = cache.phase else { return XCTFail("Expected a stale plan rejection") }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: metadata.path))
+        await cache.load()
+        cache.selectedGroups = [.metadata]
+        await cache.clearSelected()
+
+        XCTAssertEqual(cache.receipt?.removed, 1)
+        XCTAssertEqual(cache.receipt?.removedBytes, 3)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: metadata.path))
+        guard case .preview(let refreshed) = cache.phase else { return XCTFail("Expected a fresh preview") }
+        XCTAssertEqual(refreshed.eligibleBytes, 0)
+        XCTAssertEqual(refreshed.legacy.map(\.path), [legacy.path])
+        XCTAssertTrue(refreshed.entries.contains { $0.disposition == .protected && $0.path == objects.path })
+        for directory in [legacy, objects] {
+            XCTAssertEqual(try Data(contentsOf: directory.appendingPathComponent("file")), Data("keep".utf8))
+        }
+    }
+
+    @MainActor
     func testRealPortableSyncBridgeRoundTrip() async throws {
         let client = BridgeClient()
         let gateway = BridgePortableSyncGateway(client: client)

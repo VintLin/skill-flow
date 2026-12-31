@@ -286,6 +286,21 @@ final class BridgeClient: @unchecked Sendable {
         self.quitCancellationGraceMilliseconds = quitCancellationGraceMilliseconds
     }
 
+    func previewCache() async throws -> CachePlan {
+        let response = try await send(command: .previewCache)
+        return try BridgePayloadDecoder.decode(CachePlan.self, from: response)
+    }
+
+    func clearCache(digest: String, groups: [CacheGroup]) async throws -> CacheReceipt {
+        let response = try await mutationCoordinator.runMutation {
+            try await self.send(command: .clearCache, payload: [
+                "digest": AnyCodable(digest),
+                "groups": AnyCodable(groups.map(\.rawValue)),
+            ])
+        }
+        return try BridgePayloadDecoder.decode(CacheReceipt.self, from: response)
+    }
+
     func portableSyncStatus() async throws -> BridgeResponse {
         try await send(command: .portableSyncStatus)
     }
@@ -1701,4 +1716,4 @@ final class BridgeClient: @unchecked Sendable {
     }
 }
 
-extension BridgeClient: DesktopQueryTransporting, DesktopCommandTransporting {}
+extension BridgeClient: DesktopQueryTransporting, DesktopCommandTransporting, DesktopCacheManaging {}

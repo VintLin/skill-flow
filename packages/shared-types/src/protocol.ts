@@ -28,6 +28,8 @@ export const BRIDGE_COMMAND_NAMES = [
   "preview-legacy-collection-upgrade",
   "upgrade-legacy-collection",
   "doctor",
+  "preview-cache",
+  "clear-cache",
   "adopt-external-source",
   "migrate-external-skill",
   "absorb-local-scan-skill",
@@ -135,6 +137,27 @@ export type BridgeUpdateCheckProgress = {
 export function parseLocalMode(value: unknown): "live" | "copy" | undefined {
   if (value === undefined || value === "live" || value === "copy") return value;
   throw new Error("localMode must be 'live' or 'copy'.");
+}
+
+export function validateCachePreview(payload: unknown): void {
+  if (payload !== undefined && (!isJsonObject(payload) || Object.keys(payload).length !== 0)) {
+    throw new Error("preview-cache accepts no parameters.");
+  }
+}
+
+export function parseClearCache(payload: unknown) {
+  if (!isJsonObject(payload) || Object.keys(payload).some(key => key !== "digest" && key !== "groups")) {
+    throw new Error("clear-cache accepts only a digest and groups.");
+  }
+  const { digest, groups } = payload;
+  if (typeof digest !== "string" || !/^[a-f0-9]{64}$/.test(digest)) {
+    throw new Error("Use the full digest from a complete cache preview.");
+  }
+  if (!Array.isArray(groups) || groups.length === 0 || new Set(groups).size !== groups.length ||
+      !groups.every(group => group === "metadata" || group === "work" || group === "results")) {
+    throw new Error("Choose one or more distinct cache groups from metadata, work, and results.");
+  }
+  return { digest, groups };
 }
 
 export function parseRemoteFiles(value: unknown): Record<string, string> {
@@ -364,6 +387,12 @@ export function parseBridgeRequest(input: unknown): BridgeRequest {
 
   const payload = isJsonObject(input.payload) ? input.payload : undefined;
   switch (command) {
+    case "preview-cache":
+      validateCachePreview(input.payload);
+      break;
+    case "clear-cache":
+      parseClearCache(input.payload);
+      break;
     case "prepare-import-source":
     case "preview-import-source":
     case "commit-import-source":

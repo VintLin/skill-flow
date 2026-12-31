@@ -1972,6 +1972,36 @@ export type SourceUpdateResult = {
   backups?: BackupRecord[];
 };
 
+export const CACHE_GROUPS = ["metadata", "work", "results"] as const;
+export type CacheGroup = typeof CACHE_GROUPS[number];
+
+export type CacheEntry = {
+  path: string;
+  bytes: number;
+  group: CacheGroup | "legacy" | "git-objects";
+  disposition: "eligible" | "review" | "protected";
+  reason: string;
+  modifiedAt?: string;
+  pid?: number;
+  remote?: string;
+  commit?: string;
+  changes?: string;
+};
+
+export type CachePlan = {
+  entries: CacheEntry[];
+  digest: string;
+  complete: boolean;
+  eligibleBytes: number;
+};
+
+export type CacheReceipt = {
+  removed: number;
+  removedBytes: number;
+  skipped: number;
+  failed: number;
+};
+
 export type UpdateCheckChangeKind =
   | "none"
   | "content-changed"

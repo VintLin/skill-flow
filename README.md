@@ -243,6 +243,12 @@ Target paths can be overridden with `SKILL_FLOW_TARGET_*` environment variables.
 Externally managed groups are observation-only. They cannot be enabled for
 targets, repaired, or updated by the regular `update` command.
 
+### Review cache space
+
+On macOS, open **Settings → App → Clear Cache**. After an upgrade, Skill Flow offers a one-time review if it finds old update checkouts that need attention. Use Finder to inspect those directories. Skill Flow leaves them in place because a name like `source/git/.check-…` cannot prove ownership.
+
+Run `skill-flow doctor --readonly --cache --json` for the same preview. Check the paths and estimated sizes in `data.entries`. Only entries marked `eligible` count toward `data.eligibleBytes`. To clear just the metadata, replace `<digest>` with the value of `data.digest` and run `skill-flow doctor --cache --only metadata --confirm <digest> --yes`. Omit `--only metadata` to clear all eligible groups. Preview again if the plan changes. Pending Git objects stay available for updates.
+
 ## How State Works
 
 `skill-flow` keeps one state root, defaulting to `~/.skillflow/`.

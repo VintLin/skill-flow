@@ -251,8 +251,9 @@ final class MainViewModelProjectScopeTests: XCTestCase {
             commandFacade: ProjectScopeCommandStub()
         )
 
-        await model.bootstrap()
+        let bootstrapped = await model.bootstrap()
 
+        XCTAssertFalse(bootstrapped)
         XCTAssertEqual(model.loadState, .ready)
         XCTAssertEqual(model.sourceIds, ["alpha"])
         XCTAssertEqual(model.groupCards.map(\.id), ["alpha"])
