@@ -39,6 +39,7 @@ import { registerProjectCommand } from "./commands/project.js";
 import { registerUsageCommand } from "./commands/usage.js";
 import { registerUpdateCommands } from "./commands/updates.js";
 import { registerNoteCommand } from "./commands/note.js";
+import { runCacheDoctor, type DoctorOptions } from "./commands/doctor-cache.js";
 
 export const cliProgram = new Command();
 const program = cliProgram;
@@ -935,8 +936,15 @@ program
   .command("doctor")
   .option("--project <path>", "Inspect a project path without modifying it")
   .option("--readonly", "Inspect global state without pruning, reconciling, or writing audit logs")
+  .option("--cache", "Preview cache sizes, eligible files, and legacy checkouts without changing state")
+  .option("--confirm <digest>", "Clear eligible cache entries from this preview with --cache --yes", collectOption, [])
+  .option("--only <metadata|work|results>", "Limit confirmed cache cleanup to one group", collectOption, [])
+  .option("--yes", "Confirm cache cleanup with --cache --confirm <digest>")
   .option("--json", "Print structured JSON envelope")
-  .action(async (options: { project?: string; readonly?: boolean; json?: boolean }) => {
+  .action(async (options: DoctorOptions) => {
+    if (options.cache || options.confirm.length || options.only.length || options.yes) {
+      return runCacheDoctor(getApp(), options);
+    }
     const result = await getApp().doctor({
       ...(options.project !== undefined ? { projectPath: options.project } : {}),
       ...(options.readonly ? { readonly: true } : {}),

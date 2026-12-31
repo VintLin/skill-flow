@@ -207,11 +207,11 @@ export const CLI_COMMAND_MANIFEST: readonly CliCommandSpec[] = [
   },
   {
     command: "doctor",
-    summary: "Diagnose state and projections (--readonly and --project are pure read-only; default global mode prunes missing checkouts)",
+    summary: "Diagnose state and projections or review cache usage with --cache",
     effect: "state-write",
     supportsJson: true,
-    options: ["--readonly", "--project <path>", "--json"],
-    notes: "Always pass --readonly or --project <path> when you want zero disk writes.",
+    options: ["--readonly", "--project <path>", "--cache", "--confirm <digest>", "--only <metadata|work|results>", "--yes", "--json"],
+    notes: "Global doctor prunes missing checkouts. Use --readonly, --project <path>, or --cache for read-only inspection. Cache cleanup requires --cache --confirm <digest> --yes even in a TTY. Use --only to narrow cleanup to one group.",
   },
   {
     command: "security scan",
@@ -490,6 +490,7 @@ Operate SkillFlow via first-class CLI commands with \`--json\`. Never edit \`~/.
 - **Non-TTY safety**: Interactive TUI commands (\`config\`, \`find\` without \`--json\`, \`add\` without \`--yes/--all\`) exit immediately with code \`2\` (\`NON_INTERACTIVE_REQUIRED\`).
 - **Destructive guardrails**: \`uninstall\`, \`remove\`, \`project remove\`, \`repair-state\`, \`copy-agent-configuration --replace\`, and \`project sync --mode cleanup\` require \`--yes\` in non-TTY mode (otherwise exit code \`4\`, \`CONFIRMATION_REQUIRED\`).
 - **True read-only**: Use \`list --compact --json\`, \`inspect <id> --json\`, \`doctor --readonly --json\`, or \`doctor --project <path> --json\`. Plain global \`doctor\` prunes missing checkouts.
+- Review cache entries with \`doctor --cache --json\`. Only after approval, use \`doctor --cache --confirm <digest> --yes\` with the preview digest. Legacy checkouts require manual inspection.
 - **Low token usage**: Prefer \`--compact\`, \`--limit <n>\`, \`--fields <a,b>\`, and \`--target <id>\` over dumping full lists.
 - **Bridge RPC**: \`skill-flow bridge --json\` is reserved for \`desktop-mac\` (Bridge Protocol 1.0 raw \`BridgeResponse\`). Prefer first-class CLI commands below.
 
@@ -498,7 +499,7 @@ Operate SkillFlow via first-class CLI commands with \`--json\`. Never edit \`~/.
 - \`1\`: Runtime or domain failure (check \`errors[].code\`)
 - \`2\`: Usage error, invalid \`--fields\`, or non-TTY interactive requirement
 - \`3\`: Partial success
-- \`4\`: Guardrail blocked (\`--yes\` required)
+- \`4\`: Guardrail blocked (missing confirmation or changed cache plan)
 
 ## Common Agent Workflows
 

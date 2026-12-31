@@ -28,6 +28,8 @@
     "preview-legacy-collection-upgrade",
     "upgrade-legacy-collection",
     "doctor",
+    "preview-cache",
+    "clear-cache",
     "adopt-external-source",
     "migrate-external-skill",
     "absorb-local-scan-skill",

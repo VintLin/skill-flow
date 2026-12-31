@@ -5,12 +5,14 @@ import {
   type BridgeRequest,
   type BridgeResponse,
   isJsonObject,
+  parseClearCache,
   parseLocalMode,
   parseVirtualGroupInput,
   parseRemoteFiles,
   parseAbsorbLocalScanSkill,
   parseResolveLocalScanGroup,
   parseSyncConfirmation,
+  validateCachePreview,
   type JsonObject,
   type JsonValue,
 } from "@skill-flow/shared-types/protocol";
@@ -375,6 +377,9 @@ const bridgeCommandHandlers = {
   },
   doctor: (app, request) => {
     const payload = request.payload === undefined ? {} : expectObjectPayload(request.payload, "doctor");
+    if ("cache" in payload || "digest" in payload || "groups" in payload) {
+      throw new Error("Use preview-cache or clear-cache for cache operations.");
+    }
     const projectPath = expectOptionalString(payload.projectPath, "projectPath", "doctor");
     const includeProjectScope = expectOptionalBoolean(payload.includeProjectScope, "includeProjectScope", "doctor");
     return runBridgeResult(request, () => projectPath === undefined && includeProjectScope === undefined
@@ -383,6 +388,14 @@ const bridgeCommandHandlers = {
         ...(projectPath === undefined ? {} : { projectPath }),
         ...(includeProjectScope === undefined ? {} : { includeProjectScope }),
       }));
+  },
+  "preview-cache": (app, request) => {
+    validateCachePreview(request.payload);
+    return runBridgeResult(request, () => app.previewCache());
+  },
+  "clear-cache": (app, request) => {
+    const { digest, groups } = parseClearCache(request.payload);
+    return runBridgeResult(request, () => app.clearCache(digest, groups));
   },
   "adopt-external-source": async (app, request) => {
     const payload = expectObjectPayload(request.payload, "adopt-external-source");

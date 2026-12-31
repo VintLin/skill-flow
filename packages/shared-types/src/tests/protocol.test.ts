@@ -47,6 +47,8 @@ describe("bridge protocol", () => {
       "preview-legacy-collection-upgrade",
       "upgrade-legacy-collection",
       "doctor",
+      "preview-cache",
+      "clear-cache",
       "adopt-external-source",
       "migrate-external-skill",
       "absorb-local-scan-skill",
@@ -113,6 +115,27 @@ describe("bridge protocol", () => {
         command: "unknown",
       }),
     ).toThrow(`Bridge request 'command' must be one of: ${BRIDGE_COMMAND_NAMES.join(", ")}.`);
+  });
+
+  test("cache preview has no parameters and clearing requires a digest and unique groups", () => {
+    const preview = { protocolVersion: PROTOCOL_VERSION, command: "preview-cache" };
+    const clear = { ...preview, command: "clear-cache" };
+    const digest = "a".repeat(64);
+    const payload = { digest, groups: ["metadata", "results"] };
+    expect(parseBridgeRequest(preview)).toEqual(preview);
+    expect(parseBridgeRequest({ ...preview, payload: {} })).toEqual({ ...preview, payload: {} });
+    expect(parseBridgeRequest({ ...clear, payload })).toEqual({ ...clear, payload });
+    for (const bad of [null, [], { digest }, { path: "/tmp" }]) {
+      expect(() => parseBridgeRequest({ ...preview, payload: bad })).toThrow();
+    }
+    for (const bad of [
+      undefined, null, {}, { digest }, { groups: ["metadata"] },
+      { ...payload, digest: " " }, { ...payload, digest: 123 }, { ...payload, path: "/tmp" },
+      ...[[], "metadata", ["work", "work"], ["metadata", "legacy"], ["git-objects"], [1]]
+        .map(groups => ({ digest, groups })),
+    ]) {
+      expect(() => parseBridgeRequest({ ...clear, payload: bad })).toThrow();
+    }
   });
 
   test("parses a valid bridge request with nested JSON payload", () => {
