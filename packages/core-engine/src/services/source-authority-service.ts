@@ -598,6 +598,16 @@ export class SourceAuthorityService {
     return this.withMutationLock(() => this.updateSourcesUnlocked(sourceIds, options));
   }
 
+  async validateSourceUpdatePreflight(sourceIds?: string[]): Promise<Result<null>> {
+    const state = await this.options.stateStore.readState();
+    const requestedIds = sourceIds?.length
+      ? [...new Set(sourceIds)]
+      : state.manifest.sources.map((source) => source.id);
+    const preflight = await this.preflightSourceUpdates(state, requestedIds, Boolean(sourceIds?.length));
+    if (!preflight.ok) return fail(preflight.errors, preflight.warnings);
+    return ok(null, preflight.warnings);
+  }
+
   async precheckUpdateSources(
     sourceIds?: string[],
     onProgress?: (progress: SourceUpdateProgress) => void,

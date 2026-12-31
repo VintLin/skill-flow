@@ -132,4 +132,25 @@ describe.sequential("Git update safety", () => {
     expect(await git(["rev-parse", "HEAD"], { cwd: goodCheckout })).toBe(goodInitial);
     await expect(fs.readFile(path.join(goodCheckout, "alpha/SKILL.md"), "utf8")).resolves.toContain("Original A");
   });
+
+  test("an unreachable Git source fails without fallback flags while a healthy source updates", async () => {
+    const app = new SkillFlowApp();
+    const repoA = await createRepo(sandbox.sandboxRoot, { "alpha/SKILL.md": skillDoc("alpha", "Original A") });
+    const repoB = await createRepo(sandbox.sandboxRoot, { "beta/SKILL.md": skillDoc("beta", "Original B") });
+    for (const [id, repo] of [["good", repoA], ["offline", repoB]] as const) {
+      const added = await app.addSource(pathToFileURL(repo).href, { sourceIdOverride: id });
+      if (!added.ok) throw new Error(JSON.stringify(added.errors));
+    }
+    await writeRepoFiles(repoA, { "alpha/SKILL.md": skillDoc("alpha", "Upstream A") });
+    await git(["commit", "-am", "A update"], { cwd: repoA });
+    await fs.rename(repoB, `${repoB}-moved-away`);
+
+    const result = await app.updateSources(["good", "offline"]);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.data.updated.some((item) => item.sourceId === "good" && item.changed)).toBe(true);
+    expect(result.data.failed?.map((item) => item.sourceId)).toEqual(["offline"]);
+    expect(result.data.precheckFallbackSourceIds ?? []).not.toContain("offline");
+    expect(result.warnings.some((warning) => warning.code === "SOURCE_REMOTE_PRECHECK_FALLBACK")).toBe(false);
+  });
 });

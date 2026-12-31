@@ -34,6 +34,7 @@ import {
 import { SecurityScanner } from "@skill-flow/core-engine/services/security-scanner";
 import {
   SourceAuthorityService,
+  type SourceUpdatePrecheckResult,
   type PreservedSourceBackup,
 } from "@skill-flow/core-engine/services/source-authority-service";
 import {
@@ -487,12 +488,19 @@ export class SourceLifecycle {
         checks.get(sourceId)?.status === "check-failed"
         && initialState.lockFile.sources[sourceId]?.revision.provider === "git"),
     );
-    const precheck = await sourceAuthorityService.precheckUpdateSources(
-      sourceIds,
-      onProgress
-        ? (progress) => { if (!failedGitSourceIds.has(progress.sourceId)) onProgress(progress); }
-        : undefined,
-    );
+    const preflightCheck = await sourceAuthorityService.validateSourceUpdatePreflight(sourceIds);
+    if (!preflightCheck.ok) {
+      return fail(preflightCheck.errors, preflightCheck.warnings);
+    }
+    const precheckIds = requestedIds.filter((sourceId) => !failedGitSourceIds.has(sourceId));
+    const precheck = precheckIds.length > 0
+      ? await sourceAuthorityService.precheckUpdateSources(precheckIds, onProgress)
+      : ok<SourceUpdatePrecheckResult>({
+        unchanged: [],
+        updateRequiredSourceIds: [],
+        remoteChangedSourceIds: [],
+        precheckFallbackSourceIds: [],
+      });
     if (!precheck.ok) {
       return fail(precheck.errors, precheck.warnings);
     }
@@ -517,6 +525,7 @@ export class SourceLifecycle {
       }
     };
 
+    appendWarnings(preflightCheck.warnings);
     appendWarnings(precheck.warnings);
     const precheckFallbackSourceIds: string[] = [...precheck.data.precheckFallbackSourceIds];
     const unchangedBySourceId = new Map(
