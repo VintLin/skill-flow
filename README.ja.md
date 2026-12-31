@@ -211,6 +211,12 @@ skill-flow add clawhub:example/skill-pack@1.2.3
 | `uninstall <sourceIds...>` | グループとそのデプロイメントを削除 |
 | `bridge --json` | マシンプロトコルリクエストを実行 |
 
+### キャッシュの使用量を確認する
+
+macOS では**設定 → アプリ → キャッシュを削除**を開きます。アップグレード後、確認が必要な古いディレクトリがある場合に一度だけお知らせします。Finder で中身を確認できます。`source/git/.check-…` という名前だけでは所有者を特定できないため、Skill Flow はこれらのディレクトリを削除しません。
+
+`skill-flow doctor --readonly --cache --json` で同じ内容を確認できます。`data.entries` にパスと推定サイズが表示され、`eligible` の項目だけが `data.eligibleBytes` に含まれます。メタデータだけを削除するには、`<digest>` を `data.digest` の値に置き換え、`skill-flow doctor --cache --only metadata --confirm <digest> --yes` を実行します。`--only metadata` を省略すると、削除可能なすべてのグループが対象になります。内容が変わった場合はもう一度確認してください。更新に使う Git オブジェクトは保持されます。
+
 ## 状態の仕組み
 
 `skill-flow` は一つの状態ルートを保持し、デフォルトは `~/.skillflow/` です。
