@@ -12,6 +12,9 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createChannelAdapters, type ChannelAdapter } from "@skill-flow/integration/adapters/channel-adapters";
 import type {
+  CacheGroup,
+  CachePlan,
+  CacheReceipt,
   CollectionsFile,
   DeploymentTargetId,
   AgentEffectiveView,
@@ -208,6 +211,7 @@ import {
 } from "@skill-flow/integration/utils/skills-directory";
 import { buildInitialDrafts, ConfigCoordinator } from "./config-coordinator.js";
 import { checkProjectHealth } from "./project-doctor.js";
+import { clearCache, previewCache } from "@skill-flow/core-engine/services/cache-review-service";
 import { DoctorService } from "@skill-flow/core-engine/services/doctor-service";
 import { SecurityScanner } from "@skill-flow/core-engine/services/security-scanner";
 import {
@@ -10286,6 +10290,14 @@ export class SkillFlowApp {
     const updated = await this.sourceLifecycle.updateSources(sourceIds, onProgress);
     if (!updated.ok) return updated;
     return ok({ ...updated.data, ...(backups.length ? { backups } : {}) }, [...check.warnings, ...updated.warnings]);
+  }
+
+  previewCache(): Promise<Result<CachePlan>> {
+    return previewCache(this.stateStore);
+  }
+
+  clearCache(digest: string, groups: CacheGroup[]): Promise<Result<CacheReceipt>> {
+    return clearCache(this.stateStore, digest, groups);
   }
 
   async doctor(
