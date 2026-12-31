@@ -24,6 +24,15 @@ Skill Flow 用来把分散在不同来源的 AI agent skills 管理成可检查�
 6. 通过 `doctor`、`repair-source`、`repair-state`、`repair-targets` 修复状态或部署输出。
 7. 桌面端通过 bridge protocol 复用 CLI runtime。
 
+## 缓存维护
+
+- `doctor --cache` 仅预览，不运行全局 Doctor 的状态维护。`--readonly` 禁止确认，`--project` 不接受缓存操作。预览不联网、不初始化状态，也不创建工作目录。
+- 桌面端「清理缓存」和 CLI 共用预览。Bridge 分别使用 `preview-cache` 和 `clear-cache`。旧版 helper 不支持时提示用户，不回退到普通 Doctor。
+- 清理仅接受完整预览的摘要和类别。CLI 需要 `--confirm <digest> --yes`，可用 `--only metadata`、`--only results` 或 `--only work` 限定范围。执行前重验，计划变化时重新预览。
+- 仅处理可重建的目录元数据、已失效的检查结果和确认过期且原进程已退出的专用工作区。保留正式来源、仍有引用的路径、Git 对象以及无法确认归属的历史目录。显示的字节数为估算值。
+- 升级后首次成功加载工作区时，桌面端在后台检查旧目录。仅当有需要人工核对的历史目录时提示一次。关闭后仍可从设置查看。扫描失败不能视为没有残留。
+- `update --dry-run` 使用系统临时目录，预览失败也不在正式来源下留下检查副本。
+
 ## 当前能力边界
 
 - Source 是权威输入，默认状态根是 `~/.skillflow/`。
@@ -33,15 +42,6 @@ Skill Flow 用来把分散在不同来源的 AI agent skills 管理成可检查�
 - macOS 桌面端依赖 CLI bridge 协议，不另建第二套状态模型。
 - Managed update 只读写 `~/.skillflow/source/<kind>/<sourceId>` 的规范 checkout；lock 路径不匹配或 checkout 路径链包含符号链接时拒绝更新。
 - 桌面端更新始终有界：每个明确选择的 source 预算 5 分钟，总上限 15 分钟；全部更新使用 15 分钟。
-
-## 缓存维护
-
-- `doctor --cache` 仅预览，不运行全局 Doctor 的状态维护。`--readonly` 禁止确认，`--project` 不接受缓存操作。预览不联网、不初始化状态，也不创建工作目录。
-- 桌面端「清理缓存」和 CLI 共用预览。Bridge 分别使用 `preview-cache` 和 `clear-cache`。旧版 helper 不支持时提示用户，不回退到普通 Doctor。
-- 清理仅接受完整预览的摘要和类别。CLI 需要 `--confirm <digest> --yes`，可用 `--only metadata`、`--only results` 或 `--only work` 限定范围。执行前重验，计划变化时重新预览。
-- 仅处理可重建的目录元数据、已失效的检查结果和确认过期且原进程已退出的专用工作区。保留正式来源、仍有引用的路径、Git 对象以及无法确认归属的历史目录。显示的字节数为估算值。
-- 升级后首次成功加载工作区时，桌面端在后台检查旧目录。仅当有需要人工核对的历史目录时提示一次。关闭后仍可从设置查看。扫描失败不能视为没有残留。
-- `update --dry-run` 使用系统临时目录，预览失败也不在正式来源下留下检查副本。
 
 ## 非目标
 
