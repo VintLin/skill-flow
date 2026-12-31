@@ -1,0 +1,204 @@
+import fs from "node:fs/promises";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
+import type { Result } from "@skill-flow/domain/types";
+import { hashDirectory } from "@skill-flow/integration/utils/fs";
+import * as gitUtils from "@skill-flow/integration/utils/git";
+import { StateStore } from "@skill-flow/storage/state-store";
+import { UpdateCheckCacheStore } from "@skill-flow/storage/update-check-cache-store";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { SourceAuthorityService } from "../services/source-authority-service.js";
+import { SourceCheckoutService } from "../services/source-checkout-service.js";
+import { SourceUpdateCheckService } from "../services/source-update-check-service.js";
+import { createRepo, skillDoc, useSkillFlowSandbox, writeRepoFiles } from "./test-helpers.js";
+
+function unwrap<T>(result: Result<T>): T {
+  if (!result.ok) throw new Error(JSON.stringify(result.errors));
+  return result.data;
+}
+
+function remoteTransfers(calls: [string[], ...unknown[]][], locator: string) {
+  return calls.map(([args]) => args).filter((args) =>
+    (["clone", "fetch", "pull"].includes(args[0] ?? "") && args.includes(locator)) ||
+    (["fetch", "pull"].includes(args[0] ?? "") && args.includes("origin"))
+  );
+}
+
+describe.sequential("Git source update checks", () => {
+  const sandbox = useSkillFlowSandbox();
+  let stateStore: StateStore;
+  let checkoutService: SourceCheckoutService;
+  let authority: SourceAuthorityService;
+  let checker: SourceUpdateCheckService;
+
+  beforeEach(async () => {
+    vi.stubEnv("GIT_ALLOW_PROTOCOL", "file");
+    stateStore = new StateStore(sandbox.stateRoot);
+    await stateStore.init();
+    checkoutService = new SourceCheckoutService({ sourceRoot: path.join(sandbox.stateRoot, "source") });
+    authority = new SourceAuthorityService({ stateStore, checkoutService });
+    checker = new SourceUpdateCheckService({
+      stateStore,
+      checkoutService,
+      cacheStore: new UpdateCheckCacheStore(sandbox.stateRoot),
+    });
+  });
+
+  afterEach(() => vi.unstubAllEnvs());
+
+  async function addGitSource(id = "example", originBranch?: string) {
+    const repo = await createRepo(sandbox.sandboxRoot, {
+      "skills/alpha/SKILL.md": skillDoc("alpha", "Initial alpha"),
+      "skills/beta/SKILL.md": skillDoc("beta", "Initial beta"),
+    });
+    if (originBranch) await gitUtils.git(["branch", originBranch], { cwd: repo });
+    const locator = pathToFileURL(repo).href;
+    unwrap(await authority.addSource(locator, { sourceIdOverride: id, ...(originBranch ? { originBranch } : {}) }));
+    const lock = (await stateStore.readState()).lockFile.sources[id]!;
+    expect(lock.revision.provider).toBe("git");
+    expect(lock.revision).toHaveProperty("commit");
+    return { repo, locator, lock };
+  }
+
+  async function commit(repo: string) {
+    await gitUtils.git(["add", "-A"], { cwd: repo });
+    await gitUtils.git(["commit", "-m", "upstream change"], { cwd: repo });
+    return gitUtils.git(["rev-parse", "HEAD"], { cwd: repo });
+  }
+
+  test("checks the locked branch even when the default branch changes, without transferring objects", async () => {
+    const { repo, locator, lock } = await addGitSource("example", "release");
+    await writeRepoFiles(repo, { "skills/alpha/SKILL.md": skillDoc("alpha", "Default branch only") });
+    await commit(repo);
+    const git = vi.spyOn(gitUtils, "git");
+    const http = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("Unexpected HTTP request"));
+
+    const check = unwrap(await checker.check());
+    expect(check.items[0]).toMatchObject({
+      sourceId: "example", status: "up-to-date", added: [], removed: [], changed: [],
+      upstreamRevision: { provider: "git", commit: lock.revision.provider === "git" ? lock.revision.commit : "" },
+    });
+    expect(git.mock.calls.some(([args]) => args[0] === "ls-remote" && args.includes(locator) && args.includes("refs/heads/release"))).toBe(true);
+    expect(remoteTransfers(git.mock.calls, locator)).toEqual([]);
+    expect(http).not.toHaveBeenCalled();
+  });
+
+  test("rechecks an unchanged remote and preserves forceScan behavior without transferring objects", async () => {
+    const { locator } = await addGitSource();
+    const git = vi.spyOn(gitUtils, "git");
+    const http = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("Unexpected HTTP request"));
+
+    for (const forceScan of [false, false, true]) {
+      git.mockClear();
+      const check = unwrap(await checker.check({ forceScan }));
+      expect(check.items[0]?.status).toBe(forceScan ? "update-available" : "up-to-date");
+      expect(git.mock.calls.some(([args]) => args[0] === "ls-remote" && args.includes(locator) && args.includes("HEAD"))).toBe(true);
+      expect(remoteTransfers(git.mock.calls, locator)).toEqual([]);
+    }
+    expect(http).not.toHaveBeenCalled();
+  });
+
+  test("detects stale inventory and a modified local checkout with the same remote commit", async () => {
+    const { lock, locator } = await addGitSource();
+    const state = await stateStore.readState();
+    const alpha = state.lockFile.leafInventory.find((leaf) => leaf.linkName === "alpha")!;
+    alpha.contentHash = "stale-inventory-hash";
+    await stateStore.writeLock(state.lockFile);
+    const git = vi.spyOn(gitUtils, "git");
+
+    const stale = unwrap(await checker.check()).items[0]!;
+    expect(stale.status).toBe("update-available");
+    expect(stale.changed).toEqual([expect.objectContaining({ leafId: alpha.id, kind: "changed" })]);
+    expect(remoteTransfers(git.mock.calls, locator)).toEqual([]);
+
+    await writeRepoFiles(lock.localPath, { "skills/beta/SKILL.md": skillDoc("beta", "Local edit") });
+    git.mockClear();
+    const dirty = unwrap(await checker.check()).items[0]!;
+    expect(dirty.status).toBe("changed-here");
+    expect(dirty.localChanges).toEqual([expect.objectContaining({ scope: "source-checkout", path: lock.localPath })]);
+    expect(dirty.changed.map((change) => change.leafId)).toEqual([alpha.id]);
+    expect(remoteTransfers(git.mock.calls, locator)).toEqual([]);
+    await expect(fs.readFile(path.join(lock.localPath, "skills/beta/SKILL.md"), "utf8")).resolves.toContain("Local edit");
+  });
+
+  test("detects modified copy projections with project filtering when the remote commit is unchanged", async () => {
+    const { lock, locator } = await addGitSource();
+    const state = await stateStore.readState();
+    const leaf = state.lockFile.leafInventory[0]!;
+    const paths = ["global", "first-project", "second-project"].map((name) => path.join(sandbox.targetsRoot, name));
+    for (const targetPath of paths) {
+      await fs.cp(path.join(lock.localPath, leaf.relativePath), targetPath, { recursive: true });
+      const contentHash = await hashDirectory(targetPath, { symlinkPolicy: "preserve-safe" });
+      state.lockFile.projections.push({
+        target: "codex", sourceId: "example", leafId: leaf.id, targetPath,
+        strategy: "copy", status: "active", contentHash, updatedAt: new Date().toISOString(),
+        ...(targetPath !== paths[0] ? { projectId: path.basename(targetPath) } : {}),
+      });
+      await fs.appendFile(path.join(targetPath, "SKILL.md"), "\nLocal edit\n");
+    }
+    await stateStore.writeLock(state.lockFile);
+    const git = vi.spyOn(gitUtils, "git");
+
+    const item = unwrap(await checker.check({ projectIds: ["first-project"] })).items[0]!;
+    expect(item.status).toBe("changed-here");
+    expect(item.localChanges).toEqual([
+      expect.objectContaining({ scope: "global-target", path: paths[0] }),
+      expect.objectContaining({ scope: "project-target", path: paths[1] }),
+    ]);
+    expect(item.affectedProjections.map((projection) => projection.targetPath)).toEqual(paths.slice(0, 2));
+    expect(remoteTransfers(git.mock.calls, locator)).toEqual([]);
+  });
+
+  test("reports remote additions, removals and changes, reusing objects on repeated checks and apply", async () => {
+    const { repo, lock, locator } = await addGitSource();
+    await writeRepoFiles(repo, {
+      "skills/alpha/SKILL.md": skillDoc("alpha", "Changed upstream"),
+      "skills/gamma/SKILL.md": skillDoc("gamma", "Added upstream"),
+    });
+    await fs.rm(path.join(repo, "skills/beta"), { recursive: true });
+    const upstream = await commit(repo);
+    const git = vi.spyOn(gitUtils, "git");
+    const first = unwrap(await checker.check()).items[0]!;
+    expect(first).toMatchObject({ status: "upstream-removed", upstreamRevision: { commit: upstream } });
+    expect(first.changed.map((change) => change.leafId)).toEqual(["example:skills/alpha"]);
+    expect(first.added.map((change) => change.leafId)).toEqual(["example:skills/gamma"]);
+    expect(first.removed.map((change) => change.leafId)).toEqual(["example:skills/beta"]);
+    expect(remoteTransfers(git.mock.calls, locator).length).toBeGreaterThan(0);
+    expect((await stateStore.readState()).lockFile.sources.example).toEqual(lock);
+
+    git.mockClear();
+    const repeated = unwrap(await checker.check()).items[0]!;
+    expect(repeated.status).toBe(first.status);
+    expect(repeated.upstreamRevision).toMatchObject({ commit: upstream });
+    expect(repeated.changed.map((change) => change.leafId)).toEqual(first.changed.map((change) => change.leafId));
+    expect(repeated.added.map((change) => change.leafId)).toEqual(first.added.map((change) => change.leafId));
+    expect(repeated.removed.map((change) => change.leafId)).toEqual(first.removed.map((change) => change.leafId));
+    expect(remoteTransfers(git.mock.calls, locator)).toEqual([]);
+
+    git.mockClear();
+    const applied = unwrap(await authority.updateSources(["example"]));
+    expect(applied.status).toBe("updated");
+    expect((await stateStore.readState()).lockFile.sources.example?.revision).toMatchObject({ commit: upstream });
+    expect(remoteTransfers(git.mock.calls, locator)).toEqual([]);
+  });
+
+  test("reports a missing locked branch and unavailable remote while independent sources succeed", async () => {
+    const missingBranch = await addGitSource("missing-branch", "release");
+    const offline = await addGitSource("unavailable");
+    await addGitSource("healthy");
+    await gitUtils.git(["branch", "-D", "release"], { cwd: missingBranch.repo });
+    await fs.rename(offline.repo, `${offline.repo}-offline`);
+    const git = vi.spyOn(gitUtils, "git");
+    const http = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("Unexpected HTTP request"));
+
+    const result = unwrap(await checker.check());
+    expect(result.status).toBe("partial");
+    expect(result.items.map((item) => [item.sourceId, item.status])).toEqual([
+      ["missing-branch", "check-failed"], ["unavailable", "check-failed"], ["healthy", "up-to-date"],
+    ]);
+    expect(result.items[0]?.diagnostics.length).toBeGreaterThan(0);
+    expect(result.items[1]?.diagnostics.length).toBeGreaterThan(0);
+    expect(git.mock.calls.some(([args]) => args[0] === "ls-remote" && args.includes(missingBranch.locator) && args.includes("refs/heads/release"))).toBe(true);
+    expect(http).not.toHaveBeenCalled();
+  });
+});
