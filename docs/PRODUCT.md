@@ -29,6 +29,7 @@ Skill Flow 用来把分散在不同来源的 AI agent skills 管理成可检查�
 - Source 是权威输入，默认状态根是 `~/.skillflow/`。
 - `manifest.json` 记录用户期望状态。
 - `lock.json` 记录解析结果、source snapshot 和部署投影。
+- 写入检查结果的更新检查会把临时副本放在 `catalog/update-checks/work`，结束时立即清理。异常退出后，下一次写入结果的检查会回收已满一小时且确认原进程已退出的工作目录。保留一小时是为了给仍在退出的子进程留出时间。只读预览不触发回收，旧版 `source/git/.check-*` 目录也不自动删除。
 - Target 目录是生成输出，不是事实源。
 - macOS 桌面端依赖 CLI bridge 协议，不另建第二套状态模型。
 - Managed update 只读写 `~/.skillflow/source/<kind>/<sourceId>` 的规范 checkout；lock 路径不匹配或 checkout 路径链包含符号链接时拒绝更新。

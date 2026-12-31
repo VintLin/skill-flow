@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import path from "node:path";
 import type {
   Diagnostic,
@@ -12,7 +13,7 @@ import type {
   UpdateCheckResult,
   Warning,
 } from "@skill-flow/domain/types";
-import type { StateStore } from "@skill-flow/storage/state-store";
+import type { StateStore, StateStoreState } from "@skill-flow/storage/state-store";
 import { UpdateCheckCacheStore } from "@skill-flow/storage/update-check-cache-store";
 import {
   hashDirectory,
@@ -47,6 +48,26 @@ export class SourceUpdateCheckService {
       return fail({ code: "STATE_NOT_INITIALIZED", message: "SkillFlow state is not initialized." });
     }
 
+    if (options.persistCache === false) return this.checkSources(state, options);
+
+    let workspace: string;
+    try {
+      workspace = await this.options.cacheStore.createWorkspace();
+    } catch (error) {
+      return fail({ code: "UPDATE_CHECK_FAILED", message: `Cannot prepare update check workspace: ${String(error)}` });
+    }
+    try {
+      return await this.checkSources(state, options, workspace);
+    } finally {
+      await removePath(workspace).catch(() => {});
+    }
+  }
+
+  private async checkSources(
+    state: StateStoreState,
+    options: SourceUpdateCheckOptions,
+    workspace?: string,
+  ): Promise<Result<UpdateCheckResult>> {
     const requested = options.sourceIds?.length ? new Set(options.sourceIds) : undefined;
     const sources = state.manifest.sources.filter((source) => {
       if (requested && !requested.has(source.id)) return false;
@@ -58,7 +79,7 @@ export class SourceUpdateCheckService {
     const warnings: Warning[] = [];
 
     for (const source of sources) {
-      const item = await this.checkSource(source, state, options).catch((error): UpdateCheckItem => ({
+      const item = await this.checkSource(source, state, options, workspace).catch((error): UpdateCheckItem => ({
         sourceId: source.id,
         status: "check-failed",
         added: [],
@@ -93,8 +114,9 @@ export class SourceUpdateCheckService {
 
   private async checkSource(
     source: SourceManifestRecord,
-    state: Awaited<ReturnType<StateStore["readState"]>>,
+    state: StateStoreState,
     options: SourceUpdateCheckOptions,
+    workspace?: string,
   ): Promise<UpdateCheckItem> {
     const checkedAt = new Date().toISOString();
     const lock = state.lockFile.sources[source.id];
@@ -133,6 +155,7 @@ export class SourceUpdateCheckService {
       displayName: candidate.displayName,
     }));
     const prepared = await this.options.checkoutService.prepareSourceCheckout(source.locator, {
+      ...(workspace ? { checkoutPath: path.join(workspace, `.check-${process.pid}-${randomUUID()}`) } : {}),
       options: {
         sourceIdOverride: source.id,
         ...(source.requestedPath ? { path: source.requestedPath } : {}),
@@ -206,7 +229,7 @@ export class SourceUpdateCheckService {
     checkoutPath: string,
     leafs: LeafRecord[],
     lockFile: LockFile,
-    projections: Awaited<ReturnType<StateStore["readState"]>>["lockFile"]["projections"],
+    projections: StateStoreState["lockFile"]["projections"],
     projectIds?: string[],
   ): Promise<LocalChangeEvidence[]> {
     const detectedAt = new Date().toISOString();
