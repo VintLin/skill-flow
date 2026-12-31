@@ -379,4 +379,21 @@ describe.sequential("Git source update checks", () => {
     expect(remoteTransfers(git.mock.calls, locator)).toEqual([]);
     expect((await stateStore.readState()).lockFile.sources["sha256"]).toEqual(before);
   });
+
+  test("clears a stale pending cache after rollback even when installed objects are missing", async () => {
+    const { repo, lock, locator } = await addGitSource();
+    const initialCommit = await gitUtils.git(["rev-parse", "HEAD"], { cwd: repo });
+    await writeRepoFiles(repo, { "skills/alpha/SKILL.md": skillDoc("alpha", "Pending then rolled back") });
+    await commit(repo);
+    expect(unwrap(await checker.check()).items[0]?.status).toBe("update-available");
+    expect(await fs.readdir(cacheRoot())).toHaveLength(1);
+
+    await fs.rm(lock.localPath, { recursive: true, force: true });
+    await gitUtils.git(["reset", "--hard", initialCommit], { cwd: repo });
+    const git = vi.spyOn(gitUtils, "git");
+    const after = unwrap(await checker.check()).items[0]!;
+    expect(after.status).toBe("up-to-date");
+    expect(remoteTransfers(git.mock.calls, locator).length).toBeGreaterThan(0);
+    expect(await fs.readdir(cacheRoot())).toEqual([]);
+  });
 });

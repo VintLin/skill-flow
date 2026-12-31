@@ -3,6 +3,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { describe, expect, test, vi } from "vitest";
 import { git } from "@skill-flow/integration/utils/git";
+import { StateStore } from "@skill-flow/storage/state-store";
 import { SkillFlowApp } from "../runtime.js";
 import { createRepo, skillDoc, useSkillFlowSandbox, writeRepoFiles } from "./test-helpers.js";
 
@@ -94,5 +95,41 @@ describe.sequential("Git update safety", () => {
     );
     expect(result.ok).toBe(false);
     expect(phases).toEqual(["failed"]);
+  });
+
+  test("a failed Git check does not bypass full-batch ownership preflight before another source commits", async () => {
+    const app = new SkillFlowApp();
+    const repoA = await createRepo(sandbox.sandboxRoot, { "alpha/SKILL.md": skillDoc("alpha", "Original A") });
+    const repoB = await createRepo(sandbox.sandboxRoot, { "beta/SKILL.md": skillDoc("beta", "Original B") });
+    for (const [id, repo] of [["good", repoA], ["bad", repoB]] as const) {
+      const added = await app.addSource(pathToFileURL(repo).href, { sourceIdOverride: id });
+      if (!added.ok) throw new Error(JSON.stringify(added.errors));
+    }
+    const goodCheckout = app.store.getSourceCheckoutPath("git", "good");
+    const goodInitial = await git(["rev-parse", "HEAD"], { cwd: goodCheckout });
+    await writeRepoFiles(repoA, { "alpha/SKILL.md": skillDoc("alpha", "Upstream A") });
+    await git(["commit", "-am", "A update"], { cwd: repoA });
+
+    const store = new StateStore(sandbox.stateRoot);
+    const state = await store.readState();
+    const badLock = state.lockFile.sources["bad"]!;
+    await store.writeLock({
+      ...state.lockFile,
+      sources: { ...state.lockFile.sources, bad: { ...badLock, localPath: path.join(sandbox.sandboxRoot, "outside-managed") } },
+    });
+
+    const check = app.sourceUpdateCheckService.check.bind(app.sourceUpdateCheckService);
+    vi.spyOn(app.sourceUpdateCheckService, "check").mockImplementationOnce(async (options) => {
+      const checked = await check(options);
+      if (!checked.ok) throw new Error(JSON.stringify(checked.errors));
+      const bad = checked.data.items.find((item) => item.sourceId === "bad")!;
+      bad.status = "check-failed";
+      bad.diagnostics = [{ code: "UPDATE_CHECK_FAILED", message: "probe failed" }];
+      return checked;
+    });
+    const result = await app.updateSources(["good", "bad"]);
+    expect(result.ok).toBe(false);
+    expect(await git(["rev-parse", "HEAD"], { cwd: goodCheckout })).toBe(goodInitial);
+    await expect(fs.readFile(path.join(goodCheckout, "alpha/SKILL.md"), "utf8")).resolves.toContain("Original A");
   });
 });

@@ -35,7 +35,6 @@ import { SecurityScanner } from "@skill-flow/core-engine/services/security-scann
 import {
   SourceAuthorityService,
   type PreservedSourceBackup,
-  type SourceUpdatePrecheckResult,
 } from "@skill-flow/core-engine/services/source-authority-service";
 import {
   SourceCheckoutService,
@@ -483,18 +482,17 @@ export class SourceLifecycle {
         .filter((source) => source.ownership !== "external")
         .map((source) => source.id);
     const checks = new Map((checked ?? []).map((item) => [item.sourceId, item]));
-    const precheckIds = requestedIds.filter(
-      (sourceId) => !(checks.get(sourceId)?.status === "check-failed"
+    const failedGitSourceIds = new Set(
+      requestedIds.filter((sourceId) =>
+        checks.get(sourceId)?.status === "check-failed"
         && initialState.lockFile.sources[sourceId]?.revision.provider === "git"),
     );
-    const precheck = precheckIds.length > 0
-      ? await sourceAuthorityService.precheckUpdateSources(precheckIds, onProgress)
-      : ok<SourceUpdatePrecheckResult>({
-        unchanged: [],
-        updateRequiredSourceIds: [],
-        remoteChangedSourceIds: [],
-        precheckFallbackSourceIds: [],
-      });
+    const precheck = await sourceAuthorityService.precheckUpdateSources(
+      sourceIds,
+      onProgress
+        ? (progress) => { if (!failedGitSourceIds.has(progress.sourceId)) onProgress(progress); }
+        : undefined,
+    );
     if (!precheck.ok) {
       return fail(precheck.errors, precheck.warnings);
     }

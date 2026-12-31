@@ -336,7 +336,14 @@ export async function checkoutGitUpdate(input: GitUpdateCheckout): Promise<void>
     await initializeCheckout(input);
     await fetchAndCheckout(input);
   }
-  if (input.remoteCommit !== input.lockedCommit) {
+  if (input.remoteCommit === input.lockedCommit) {
+    await discardGitUpdateCache({
+      stateRoot: input.stateRoot,
+      sourceId: input.sourceId,
+      observedAt: input.observedAt,
+      ...(input.persistCache === false ? { persistCache: false } : {}),
+    });
+  } else {
     await publishCache(input).catch(() => {});
   }
 }
